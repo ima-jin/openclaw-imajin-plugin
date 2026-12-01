@@ -212,7 +212,8 @@ describe("two-agent challenge-response wire proof", () => {
     for (const row of wire.filter((row) => row.path === "/probe")) {
       const did = row.headers["X-Agent-DID"];
       expect(row.headers.Cookie).toBe(`session=${did}`);
-      expect(row.headers["X-Acting-For"]).toBe(did.replace("did:imajin:", "did:imajin:org-"));
+      expect(row.headers["X-Acting-As"]).toBe(did.replace("did:imajin:", "did:imajin:org-"));
+      expect(row.headers["X-Acting-For"]).toBeUndefined();
     }
     expect(await main.authenticatedCookie()).toBe("session=did:imajin:main");
     expect(await tenant.authenticatedCookie()).toBe("session=did:imajin:tenant");

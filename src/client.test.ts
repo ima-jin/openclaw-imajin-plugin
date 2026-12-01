@@ -173,6 +173,26 @@ describe("ImajinClient media extensions", () => {
     expect(headers["X-Acting-For"]).toBeUndefined();
     expect(headers["X-Acting-As"]).toBeUndefined();
   });
+
+  it.each([undefined, "did:imajin:org"])(
+    "agent-map JSON and multipart calls use acting identity %s without acting-for", async (actAs) => {
+      const client = new ImajinClient({
+        nodeUrl: BASE_URL, did: "did:imajin:bot", actAs, actAsHeader: "X-Acting-As",
+      });
+      global.fetch = mockFetch({ ok: true });
+      await client.getRaw("/probe");
+      await client.uploadMedia(Buffer.from("fixture"), "fixture.txt", "text/plain");
+      await client.captureInference(Buffer.from("fixture"), "fixture.txt", "text/plain");
+      for (const [, init] of vi.mocked(fetch).mock.calls) {
+        const headers = new Headers(init?.headers);
+        expect(headers.get("x-agent-did")).toBe("did:imajin:bot");
+        expect(headers.get("x-acting-as")).toBe(actAs ?? null);
+        expect(headers.has("x-acting-for")).toBe(false);
+      }
+      await client.getRaw("/self", { onBehalfOf: "self" });
+      expect(new Headers(vi.mocked(fetch).mock.calls.at(-1)?.[1]?.headers).has("x-acting-as")).toBe(false);
+    },
+  );
 });
 
 describe("ImajinClient public DID resolution (#68)", () => {

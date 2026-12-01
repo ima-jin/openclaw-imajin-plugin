@@ -158,7 +158,7 @@ export class AgentIdentities {
         this.identities.set(id, {
           config: entry,
           signer,
-          client: new ImajinClient({ nodeUrl, did: entry.did, actAs: entry.actAs, signer }),
+          client: new ImajinClient({ nodeUrl, did: entry.did, actAs: entry.actAs, actAsHeader: "X-Acting-As", signer }),
         });
       } catch {
         // Provider errors can contain secret values. Deliberately value-free.

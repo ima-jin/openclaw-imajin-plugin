@@ -557,6 +557,55 @@ retirement card. Provider-block cleanup is a separate operator choice.
 Note completions still depend on the kernel passthrough proxy being healthy
 (`imajin-ai#2453`); discovery working does not by itself prove completions do.
 
+## Channel speaker receipts (#156)
+
+In agent-map mode, an org-assigned bot records the speaker during the host's
+`inbound_claim` hook, before provider dispatch. This requires the ingress
+`agentId` (or canonical `agent:<id>:` session key), `senderId`, channel and
+per-turn `runId` supplied by OpenClaw (contract verified with 2026.10.9).
+Group lookup uses the individual sender, never the group/conversation id,
+display name, username or message content.
+
+The plugin calls `POST /auth/api/channel-link/speaker` with
+`{channel, channelUid}` using the bot's own per-agent inference app+JWT and
+`x-acting-as: <configured org DID>`. This supersedes the original app-auth
+`/auth/api/channel-link/resolve` proposal under the issue's 20:42 ruling and
+uses the merged kernel implementation in ima-jin/imajin-ai PR #3290.
+Telegram, WhatsApp and Signal are supported by that kernel route.
+
+`createChannelSpeakerResolver` in `src/channel-speaker.ts` exposes an immutable
+per-invocation `SpeakerResolution`: `status`, `did`, `account`, `admitted`
+and `reason`. Resolution is distinct from admission: a linked non-member has
+a resolved DID and `admitted:false`. No link, invalid input, timeout, invalid
+response or unavailable auth produces `status:"unresolved"` with a bounded
+reason code, never raw error text. There is no speaker or admission cache;
+unlinking/removing membership is reflected on the next call. The route has
+a five-second deadline (credential mint uses the existing bounded auth path).
+
+At ingress the bot signs and posts a `loop.progress` record to `/api/loops`.
+Its `payload.speaker` is the resolution above, `payload.refs.runId` identifies
+the exact host turn, `publisherDid` is the bot, and `principal` is its configured
+org. The session key is hashed into the loop id, never published. The speaker
+is part of the signed payload, not a query to `/api/loops/receipts`. The bot
+needs the existing `loops:publish` authority for that org. This observation
+records receipt of the inbound turn, not completion of the model turn.
+Recording is independent of the optional gateway inventory publisher and
+`loops.enabled`; ingest rejection is logged value-free without a retry or an
+admission decision. A host without a turn id logs a missing-record warning
+rather than fabricating correlation or reusing another turn's speaker.
+
+No speaker is threaded into provider dispatch, tools, MCP or later turns.
+Agent-map tool requests use `X-Acting-As` (including multipart calls);
+legacy top-level client delegation remains unchanged. Cron, heartbeat and
+wake turns have no inbound speaker record. All speaker data stays in the
+ingress invocation and its signed history entry, including concurrent turns
+in the same group/session. Shutdown aborts pending lookup/publication.
+
+Admission/refusal remains #157 under this brief: this hook never claims or
+blocks the message, even when the kernel reports `admitted:false`.
+MCP requesting-agent credentials remain #152; this feature does not claim
+to supply the host-owned MCP transport's caller credential.
+
 ## Kernel MCP tools (#50)
 **Agent-mode cutover warning (#150 / #152):** status probes now authenticate
 as the requesting agent; **OpenClaw's actual MCP tool path remains blocked**.

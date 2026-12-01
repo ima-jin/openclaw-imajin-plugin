@@ -1,0 +1,256 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { generateKeyPairSync, sign, verify } from "node:crypto";
+import type { AgentIdentity } from "./agent-identities.js";
+import { ImajinClient } from "./client.js";
+import { canonicalize } from "./approval-bridge.js";
+import {
+  CHANNEL_SPEAKER_PATH, createChannelIngressHandler, createChannelSpeakerResolver,
+  type ChannelIngressContext,
+} from "./channel-speaker.js";
+
+const account = { channel: "telegram", channelUid: "12345" };
+const linked = { did: "did:imajin:human", admitted: true, reason: null };
+
+function fixture(actAs: string | undefined = "did:imajin:org") {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const signer = {
+    did: "did:imajin:bot",
+    publicKey: (publicKey.export({ type: "spki", format: "der" }) as Buffer).subarray(-32).toString("hex"),
+    signChallenge: vi.fn(async (text: string) => sign(null, Buffer.from(text), privateKey).toString("hex")),
+  };
+  const identity: AgentIdentity = {
+    config: { did: signer.did, actAs, keypair: { source: "store", provider: "sealed", id: "bot" } },
+    signer, client: new ImajinClient({ nodeUrl: "https://kernel.invalid", signer, did: signer.did }),
+  };
+  let current: AgentIdentity | undefined = identity;
+  const auth = {
+    identity: vi.fn((id: string) => {
+      if (id !== "bot" || !current) throw new Error("private identity diagnostic");
+      return current;
+    }),
+    credential: vi.fn(async () => ({ token: "fixture-bot-credential", expiresAt: Date.now() + 600_000 })),
+  };
+  const lookup = vi.fn(async (_url?: unknown, _init?: any) => Response.json(linked));
+  const resolve = createChannelSpeakerResolver("https://kernel.invalid/", auth, lookup);
+  const records: any[] = [];
+  const post = vi.fn(async (_url, init) => {
+    records.push(JSON.parse(init.body));
+    return Response.json({ ok: true });
+  });
+  const abort = new AbortController();
+  const warn = vi.fn();
+  const handler = createChannelIngressHandler({
+    nodeUrl: "https://kernel.invalid", getIdentity: (id) => id === "bot" ? current : undefined,
+    resolveSpeaker: resolve, signal: abort.signal, fetchImpl: post, warn,
+  });
+  const context: ChannelIngressContext = {
+    agentId: "bot", sessionKey: "agent:bot:telegram:group:team",
+    channelId: "telegram", senderId: account.channelUid, runId: "turn-one",
+  };
+  return { identity, publicKey, auth, lookup, resolve, records, post, abort, warn, handler, context,
+    retire: () => { current = undefined; }, replace: () => { current = { ...identity }; } };
+}
+
+afterEach(() => vi.useRealTimers());
+
+describe("channel speaker resolution", () => {
+  it("uses the bot's inference credential, org acting identity, POST body and no human header", async () => {
+    const f = fixture();
+    expect(await f.resolve("bot", account)).toEqual({ account, status: "resolved", ...linked });
+    expect(f.auth.credential).toHaveBeenCalledWith("bot");
+    const [url, init] = f.lookup.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe(`https://kernel.invalid${CHANNEL_SPEAKER_PATH}`);
+    expect(init).toMatchObject({ method: "POST", redirect: "error" });
+    expect(JSON.parse(init.body as string)).toEqual(account);
+    expect(init.headers).toEqual({
+      "Content-Type": "application/json", "Cache-Control": "no-store",
+      Authorization: "Bearer fixture-bot-credential", "x-acting-as": "did:imajin:org",
+    });
+  });
+
+  it("copies and freezes per-turn results without caching links or admission", async () => {
+    const f = fixture();
+    const input = { ...account };
+    const first = await f.resolve("bot", input);
+    input.channelUid = "other";
+    f.lookup.mockResolvedValueOnce(Response.json({ ...linked, admitted: false, reason: "removed" }));
+    expect(await f.resolve("bot", account)).toMatchObject({ status: "resolved", reason: "removed", admitted: false });
+    f.lookup.mockResolvedValueOnce(Response.json({ did: null, admitted: false, reason: "unknown_sender" }));
+    expect(await f.resolve("bot", account)).toMatchObject({ status: "unresolved", did: null, reason: "unknown_sender" });
+    expect(first.account).toEqual(account);
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(Object.isFrozen(first.account)).toBe(true);
+    expect(f.lookup).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["not_member", "removed", "presence_refused", "agent_refused"])(
+    "exposes kernel metadata %s without making a policy decision", async (reason) => {
+      const f = fixture();
+      f.lookup.mockResolvedValue(Response.json({ ...linked, admitted: false, reason }));
+      expect(await f.resolve("bot", account)).toMatchObject({ ...linked, status: "resolved", admitted: false, reason });
+    },
+  );
+
+  it.each([
+    null, [], {}, { ...linked, did: "not-a-did" }, { ...linked, did: "did:imajin:" },
+    { ...linked, did: `did:imajin:${"a".repeat(513)}` },
+    { ...linked, admitted: "true" }, { ...linked, admitted: false }, { ...linked, reason: "not_member" },
+    { did: null, admitted: true, reason: null }, { did: null, admitted: false, reason: "removed" },
+    { ...linked, admitted: false, reason: "private detail" },
+  ])("does not trust an invalid response %#", async (body) => {
+    const f = fixture();
+    f.lookup.mockResolvedValue(Response.json(body));
+    expect(await f.resolve("bot", account)).toMatchObject({ status: "unresolved", reason: "invalid_response" });
+  });
+
+  it.each([401, 403, 404, 500])("HTTP %s does not retry or fall back to app/session auth", async (status) => {
+    const f = fixture();
+    f.lookup.mockResolvedValue(Response.json({ error: "private detail" }, { status }));
+    const result = await f.resolve("bot", account);
+    expect(result).toMatchObject({ status: "unresolved", reason: status < 404 ? "forbidden" : "unavailable" });
+    expect(JSON.stringify(result)).not.toContain("private detail");
+    expect(f.lookup).toHaveBeenCalledOnce();
+  });
+
+  it.each(["", " ", "a\nb", "a".repeat(513)])("rejects invalid channel account %# before auth", async (channelUid) => {
+    const f = fixture();
+    expect(await f.resolve("bot", { ...account, channelUid })).toMatchObject({ reason: "invalid_sender" });
+    expect(f.auth.credential).not.toHaveBeenCalled();
+  });
+
+  it("rejects unsupported channels and missing/mismatched identities without borrowing a key", async () => {
+    const f = fixture();
+    expect(await f.resolve("bot", { ...account, channel: "email" })).toMatchObject({ reason: "unsupported_channel" });
+    expect(await f.resolve("absent", account)).toMatchObject({ reason: "unavailable" });
+    f.identity.config.actAs = undefined;
+    expect(await f.resolve("bot", account)).toMatchObject({ reason: "forbidden" });
+    f.identity.config.actAs = f.identity.config.did;
+    expect(await f.resolve("bot", account)).toMatchObject({ reason: "forbidden" });
+    expect(f.lookup).not.toHaveBeenCalled();
+  });
+
+  it("bounds the resolve request deadline and hides timeout/JSON/auth diagnostics", async () => {
+    const f = fixture();
+    f.lookup.mockImplementationOnce(async (_url?: unknown, init?: any) => new Promise<Response>((_resolve, reject) => {
+      init.signal.addEventListener("abort", () => reject(new Error("private detail")));
+    }));
+    // AbortSignal.timeout uses real time; the request also obeys runtime cancellation.
+    const pending = f.resolve("bot", account, f.abort.signal);
+    await vi.waitFor(() => expect(f.lookup).toHaveBeenCalled());
+    f.abort.abort();
+    expect(await pending).toMatchObject({ reason: "unavailable" });
+    f.lookup.mockResolvedValueOnce(new Response("invalid json"));
+    expect(await f.resolve("bot", account)).toMatchObject({ reason: "unavailable" });
+    f.auth.credential.mockRejectedValueOnce(new Error("private detail"));
+    expect(await f.resolve("bot", account)).toMatchObject({ reason: "unavailable" });
+  });
+
+  it("records a timeout when the route exceeds its five-second deadline", async () => {
+    vi.useFakeTimers();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), ms);
+      return controller.signal;
+    });
+    try {
+      const f = fixture();
+      f.lookup.mockImplementationOnce(async (_url, init) => new Promise<Response>((_resolve, reject) => {
+        init.signal.addEventListener("abort", () => reject(new Error("private timeout detail")));
+      }));
+      const pending = f.resolve("bot", account);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await pending).toMatchObject({ status: "unresolved", reason: "unavailable" });
+      expect(timeout).toHaveBeenCalledWith(5_000);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+});
+
+describe("signed ingress speaker records", () => {
+  it("records the resolved speaker at ingress under the bot signature and org principal", async () => {
+    const f = fixture();
+    expect(await f.handler({}, f.context)).toBeUndefined(); // no claim, refusal or provider override
+    const [record] = f.records;
+    expect(record).toMatchObject({
+      type: "loop.progress", publisherDid: f.identity.config.did,
+      payload: {
+        principal: f.identity.config.actAs, refs: { runId: "turn-one" },
+        speaker: { status: "resolved", did: linked.did, account },
+      },
+    });
+    expect(verify(null, Buffer.from(canonicalize({ type: record.type, payload: record.payload })),
+      f.publicKey, Buffer.from(record.signature.sig, "hex"))).toBe(true);
+    record.payload.speaker.did = "did:imajin:impostor";
+    expect(verify(null, Buffer.from(canonicalize({ type: record.type, payload: record.payload })),
+      f.publicKey, Buffer.from(record.signature.sig, "hex"))).toBe(false);
+    expect(JSON.stringify(record)).not.toContain(f.context.sessionKey);
+    expect(f.post.mock.calls[0][1].headers).toEqual({ "Content-Type": "application/json" });
+  });
+
+  it.each(["unknown_sender", "network", "missing_sender"])("records unresolved %s instead of deciding admission", async (failure) => {
+    const f = fixture();
+    if (failure === "network") f.lookup.mockRejectedValue(new Error("private detail"));
+    else f.lookup.mockResolvedValue(Response.json({ did: null, admitted: false, reason: "unknown_sender" }));
+    const ctx = { ...f.context, senderId: failure === "missing_sender" ? undefined : account.channelUid };
+    expect(await f.handler({}, ctx)).toBeUndefined();
+    expect(f.records[0].payload.speaker).toMatchObject({ status: "unresolved", did: null });
+    expect(JSON.stringify(f.records)).not.toContain("private detail");
+  });
+
+  it("never swaps two concurrent speakers in the same session when lookups complete in reverse order", async () => {
+    const f = fixture();
+    let finishFirst!: (response: Response) => void;
+    f.lookup.mockImplementationOnce(() => new Promise<Response>((resolve) => { finishFirst = resolve; }));
+    f.lookup.mockResolvedValueOnce(Response.json({ ...linked, did: "did:imajin:second" }));
+    const first = f.handler({}, f.context);
+    await vi.waitFor(() => expect(f.lookup).toHaveBeenCalledOnce());
+    await f.handler({}, { ...f.context, senderId: "67890", runId: "turn-two" });
+    finishFirst(Response.json(linked));
+    await first;
+    expect(f.records.map((r) => [r.payload.refs.runId, r.payload.speaker.did, r.payload.speaker.account.channelUid]))
+      .toEqual([["turn-two", "did:imajin:second", "67890"], ["turn-one", linked.did, account.channelUid]]);
+  });
+
+  it("uses context sender in groups, never the group id or event body, and supports event-only facts", async () => {
+    const f = fixture();
+    await f.handler({ senderId: "wrong-event-sender" }, f.context);
+    await f.handler({ channel: "telegram", senderId: "event-sender", runId: "event-turn",
+      sessionKey: f.context.sessionKey });
+    expect(f.records.map((r) => r.payload.speaker.account.channelUid)).toEqual(["12345", "event-sender"]);
+  });
+
+  it("ignores missing/conflicting owners, missing turn ids, autonomous hooks and personal agents", async () => {
+    const f = fixture();
+    await f.handler({}, {});
+    await f.handler({}, { ...f.context, agentId: "other" });
+    await f.handler({}, { ...f.context, runId: undefined });
+    await f.handler({}, { agentId: "bot", runId: "cron" });
+    f.identity.config.actAs = undefined;
+    await f.handler({}, f.context);
+    expect(f.lookup).not.toHaveBeenCalled();
+    expect(f.post).not.toHaveBeenCalled();
+  });
+
+  it.each(["retire", "replace", "abort"] as const)("does not publish after runtime %s", async (action) => {
+    const f = fixture();
+    f.lookup.mockImplementationOnce(async () => {
+      if (action === "abort") f.abort.abort();
+      else f[action]();
+      return Response.json(linked);
+    });
+    await f.handler({}, f.context);
+    expect(f.post).not.toHaveBeenCalled();
+  });
+
+  it("logs only safe failures and never refuses or retries a rejected ingress record", async () => {
+    const f = fixture();
+    f.post.mockResolvedValueOnce(Response.json({ error: "private detail" }, { status: 403 }));
+    await expect(f.handler({}, f.context)).resolves.toBeUndefined();
+    expect(f.post).toHaveBeenCalledOnce();
+    expect(f.warn).toHaveBeenCalledWith("[imajin-speaker] signed ingress record rejected");
+    f.post.mockRejectedValueOnce(new Error("private detail"));
+    await f.handler({}, { ...f.context, runId: "next" });
+    expect(JSON.stringify(f.warn.mock.calls)).not.toContain("private detail");
+  });
+});
