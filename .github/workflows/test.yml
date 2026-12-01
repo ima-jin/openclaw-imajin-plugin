@@ -17,3 +17,18 @@ jobs:
       - run: npm ci --omit=peer --ignore-scripts
       - run: npm run typecheck
       - run: npm test -- --maxWorkers=2 --minWorkers=1
+  provider-auth-compat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.2
+          cache: npm
+      - run: npm ci --omit=peer --ignore-scripts
+      - name: Install pinned published core
+        run: npm install --prefix "$RUNNER_TEMP/provider-auth-core" --ignore-scripts --omit=optional --no-audit --no-fund openclaw@2026.11.13
+      - name: Verify empty-store provider auth
+        env:
+          IMAJIN_OPENCLAW_ROOT: ${{ runner.temp }}/provider-auth-core/node_modules/openclaw
+        run: npx vitest run --config compat/provider-auth.vitest.config.ts --reporter=dot --silent
