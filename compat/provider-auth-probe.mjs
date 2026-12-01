@@ -52,7 +52,7 @@ assert.equal(registry.providers.length, 3, JSON.stringify(registry.diagnostics))
 const provider = registry.providers.find(({ provider }) => provider.id === "imajin").provider;
 assert.equal((await provider.catalog.run()).provider.models[0].id, "claude-sonnet-5-5");
 const marker = provider.resolveSyntheticAuth().apiKey;
-for (const agentId of ["main", "artifact"]) {
+await Promise.all(["main", "artifact"].map(async (agentId) => {
   const agentDir = join(root, "state", "agents", agentId, "agent");
   await mkdir(agentDir, { recursive: true });
   const store = { version: 1, profiles: {} };
@@ -72,6 +72,6 @@ for (const agentId of ["main", "artifact"]) {
     (error) => error.code === "missing-provider-auth",
   );
   assert.deepEqual(store.profiles, {});
-}
+}));
 assert.equal(cfg.models, undefined, "No manual catalog-to-config projection");
 console.log("2026.11.13: main + artifact empty-store synthetic auth passed; restricted-path core gap reproduced");
