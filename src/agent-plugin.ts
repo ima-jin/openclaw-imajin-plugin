@@ -24,6 +24,7 @@ import {
 } from "./tools.js";
 import type { CardContext } from "./identity-card-facts.js";
 import { createSelfAuthorizer } from "./self-authorize.js";
+import { AgentMcpAuth, registerMcpCallerGuard } from "./mcp-auth.js";
 
 interface AgentToolContext extends CardContext {
   runId?: string;
@@ -67,6 +68,9 @@ export function registerAgentPlugin(api: any, config: {
   attestation?: TurnUsageAttestationConfig;
 }): AgentPluginRegistration {
   const identities = new AgentIdentities();
+  const mcpAuth = new AgentMcpAuth(config.nodeUrl, (agentId) => identities.get(agentId));
+  const mcpUrl = resolveImajinMcpUrl(config, config.inferProxyBaseUrl ?? "http://127.0.0.1:8787/openai/v1");
+  registerMcpCallerGuard(api, mcpUrl);
   let gatewayIdentity: GatewayAgentIdentity | undefined;
   const getGatewayIdentity = () => gatewayIdentity;
   const senders = new Map<string, WakeDisclosureSender>();
@@ -99,7 +103,7 @@ export function registerAgentPlugin(api: any, config: {
     getConfig: () => api.runtime?.config?.current?.() ?? api.config ?? {},
   });
   const runtime = new PluginServiceRuntime(api.registrationMode, async (lifecycle, on) => {
-    lifecycle.add(() => { retired = true; identityGeneration++; provider.clearAuth(); identities.clear(); preparing = undefined; senders.clear(); sockets.clear(); gatewayIdentity = undefined; });
+    lifecycle.add(() => { retired = true; identityGeneration++; provider.clearAuth(); mcpAuth.clear(); identities.clear(); preparing = undefined; senders.clear(); sockets.clear(); gatewayIdentity = undefined; });
     on("before_model_resolve", defaultRouter.beforeModelResolve, { name: "imajin-default:model" });
     on("before_agent_run", defaultRouter.beforeAgentRun, { name: "imajin-default:gate" });
     on("agent_end", defaultRouter.onAgentEnd, { name: "imajin-default:end" });
@@ -191,6 +195,7 @@ export function registerAgentPlugin(api: any, config: {
     const status = createImajinStatusTool({
       baseUrl: provider.baseUrl, cache: provider.peekAgentCache(ctx.agentId!), discovery: provider.discovery,
       mcpUrl: resolveImajinMcpUrl(config, provider.baseUrl), nodeUrl: config.nodeUrl,
+      mcpFetch: mcpAuth.probeFetch(ctx.agentId, mcpUrl),
       getConfig: () => api.runtime?.config?.current?.(),
       getIdentity: () => identities.status(
         ctx.agentId!, gatewayIdentity?.agentId === ctx.agentId,

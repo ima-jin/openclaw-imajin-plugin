@@ -100,7 +100,7 @@ function agent(id: string, tools?: string[]): AgentIdentityConfig {
   };
 }
 
-function register(config: any, registrationMode = "full", runtime?: unknown) {
+function register(config: any, registrationMode = "full", runtime?: unknown, apiOverrides: Record<string, unknown> = {}) {
   const tools: any[] = [];
   const services: any[] = [];
   const providers: any[] = [];
@@ -112,6 +112,7 @@ function register(config: any, registrationMode = "full", runtime?: unknown) {
     registerService: (service: any) => services.push(service),
     on: (name: string, handler: any) => hooks.push({ name, handler }),
     registerHook: (name: string, handler: any) => hooks.push({ name, handler }),
+    ...apiOverrides,
   });
   return {
     tools, services, providers,
@@ -531,14 +532,42 @@ describe("agent-signed model discovery (imajin-ai#3198)", () => {
   });
 });
 describe("per-agent plugin registration", () => {
+  it.each([{}, { agents: { artifact: agent("artifact") } }])(
+    "guards declared MCP connections in legacy and agent-map mode %#", (mode) => {
+      const resolver = vi.fn();
+      register({ nodeUrl: "https://kernel.invalid", ...mode }, "full", undefined, {
+        config: { mcp: { servers: { imajin: { url: "http://127.0.0.1:8787/mcp" } } } },
+        registerMcpServerConnectionResolver: resolver,
+      });
+      expect(resolver).toHaveBeenCalledOnce();
+      expect(() => resolver.mock.calls[0][0].resolve({ requesterSenderId: "artifact" })).toThrow("calling agentId");
+    },
+  );
+
   function statusTransport() {
     vi.spyOn(AgentInferenceAuth.prototype, "credential").mockRejectedValue(new Error("test discovery unavailable"));
     vi.spyOn(ImajinClient.prototype, "requestRaw").mockResolvedValue({
       status: 200, contentType: "application/json", text: JSON.stringify({ data: [] }),
     });
-    vi.stubGlobal("fetch", vi.fn(async (url: string) => url.endsWith("/mcp")
-      ? Response.json({ error: "no_route_configured" }, { status: 422 })
-      : Response.json({ status: "ok" })));
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/.well-known/oauth-protected-resource")) return Response.json({
+        resource: "https://mcp.dev.example/mcp", scopes_supported: ["google:gmail:read"],
+      });
+      if (url.endsWith("/auth/api/apps/token")) {
+        const { appDid, aud } = JSON.parse(String(init?.body));
+        const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+        return Response.json({
+          token: `${encode({ typ: "app+jwt", alg: "EdDSA" })}.${encode({
+            azp: appDid, sub: appDid, aud, scope: "google:gmail:read", exp: Date.now() / 1000 + 600,
+          })}.${encode(randomUUID())}`,
+          expiresIn: 600, scopes: ["google:gmail:read"],
+        });
+      }
+      return url.endsWith("/mcp")
+        ? Response.json({ error: "no_route_configured" }, { status: 422 })
+        : Response.json({ status: "ok" });
+    }));
   }
 
   it.each([undefined, "did:imajin:business"])("reports only the caller's map identity with acting principal %s", async (actAs) => {
@@ -582,7 +611,12 @@ describe("per-agent plugin registration", () => {
     }
     expect(mocks.signer).toHaveBeenCalledTimes(2);
     expect(ImajinClient.prototype.requestRaw).not.toHaveBeenCalled(); // discovery never uses a session
-    expect(fetch).toHaveBeenCalledTimes(4); // one existing health + MCP probe per call
+    expect(fetch).toHaveBeenCalledTimes(8); // health, metadata, own mint and authenticated MCP per caller
+    const mcpCalls = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/mcp"));
+    expect(new Set(mcpCalls.map(([, init]) => new Headers(init?.headers).get("authorization"))).size).toBe(2);
+    for (const [, init] of mcpCalls) {
+      expect(new Headers(init?.headers).get("x-acting-as")).toBe(actAs ?? null);
+    }
     await registry.stop();
   });
 
@@ -633,6 +667,8 @@ describe("per-agent plugin registration", () => {
       isGatewayAgent: true, keypairSource: "file", publicKey: null, auth: null,
       ws: { state: "not-started" }, warnings: [],
     });
+    expect(report.details.mcp).toMatchObject({ reachable: false, outcome: "auth-error", agentModeReady: false });
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/mcp"))).toBe(false);
     expect(JSON.stringify(report)).not.toContain("/must-not-read");
     expect(mocks.signer).not.toHaveBeenCalled();
   });

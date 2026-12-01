@@ -5,10 +5,10 @@
  * Architecture (do not bend):
  *  - The kernel never calls into the gateway. OpenClaw's own MCP client talks
  *    to the loopback passthrough (`http://127.0.0.1:8787/mcp` by default);
- *    the passthrough mints the user-delegated app token per call and forwards
- *    to the kernel's `/mcp`. Credentials stay kernel/proxy-side.
- *  - This plugin therefore NEVER sends an `Authorization` header (or any
- *    credential) to `/mcp`, never reads one from config, and never logs one.
+ *    the caller supplies its own agent app token in agent mode and the
+ *    passthrough forwards it unchanged to the kernel's `/mcp`.
+ *  - Agent-mode probes require a caller-bound authenticated transport.
+ *    Credentials are never read from config, persisted there or logged.
  *    Its MCP footprint is (a) a read-only probe for `imajin_status`
  *    (`initialize` + `tools/list`), and (b) inspecting — never writing — the
  *    operator's `mcp.servers` entry so status can flag a misregistration.
@@ -16,6 +16,8 @@
  *    OpenClaw's own MCP registry). The plugin does not write Gateway config
  *    (same posture as the model allow-list, see README).
  */
+
+import { McpAuthError, MCP_CALLER_BLOCKER } from "./mcp-auth.js";
 
 export const IMAJIN_MCP_PATH = "/mcp";
 /** Suggested `mcp.servers.<name>` key. Status matches by URL, not by name. */
@@ -214,7 +216,7 @@ function describeServerEntry(name: string, server: Record<string, unknown>): Mcp
     typeof headers === "object" && headers !== null && Object.keys(headers).length > 0;
   if (hasHeaders) {
     warnings.push(
-      "mcp.servers entry sets headers — remove them: the passthrough mints the app token, " +
+      "mcp.servers entry sets headers — remove them: each caller must mint its own app token, " +
         "no credential belongs in openclaw.json",
     );
   }
@@ -322,30 +324,31 @@ function parseRpcBody(text: string, contentType: string, id: number): RpcReply["
 
 function classifyHttpFailure(status: number, text: string): McpProbeError {
   let code: string | undefined;
-  let detail = text.trim().slice(0, 200);
   try {
-    const body = JSON.parse(text) as { error?: unknown; message?: unknown };
-    if (typeof body.error === "string") code = body.error;
-    if (typeof body.message === "string") detail = body.message.slice(0, 200);
+    const body = JSON.parse(text) as { error?: unknown };
+    if (typeof body.error === "string" && [
+      "no_route_configured", "insufficient_scope", "invalid_agent_credential",
+      "attestation_rejected", "kernel_unavailable",
+    ].includes(body.error)) code = body.error;
   } catch {
-    // keep the text snippet
+    // Upstream bodies may echo credentials; never include them in diagnostics.
   }
-  const suffix = detail ? `: ${detail}` : "";
   if (status === 422 && code === "no_route_configured") {
-    return new McpProbeError("not-configured", `passthrough has no mcp route${suffix}`, status, code);
+    return new McpProbeError("not-configured", "passthrough has no mcp route", status, code);
   }
   if (status === 401 || status === 403) {
-    return new McpProbeError("auth-error", `passthrough refused MCP (${status})${suffix}`, status, code);
+    return new McpProbeError("auth-error", `passthrough refused MCP (${status})`, status, code);
   }
   if (status === 502 || status === 503 || status === 504) {
-    return new McpProbeError("unreachable", `kernel unavailable via passthrough (${status})${suffix}`, status, code);
+    return new McpProbeError("unreachable", `kernel unavailable via passthrough (${status})`, status, code);
   }
-  return new McpProbeError("route-error", `POST /mcp returned ${status}${suffix}`, status, code);
+  return new McpProbeError("route-error", `POST /mcp returned ${status}`, status, code);
 }
 
 function toProbeError(err: unknown): McpProbeError {
   if (err instanceof McpProbeError) return err;
-  return new McpProbeError("unreachable", err instanceof Error ? err.message : String(err));
+  if (err instanceof McpAuthError) return new McpProbeError("auth-error", err.message, err.status);
+  return new McpProbeError("unreachable", "MCP transport unavailable");
 }
 
 interface RpcContext {
@@ -355,7 +358,7 @@ interface RpcContext {
   sessionId?: string;
 }
 
-/** One JSON-RPC POST. Throws McpProbeError; never sends credentials. */
+/** One JSON-RPC POST through the caller-bound transport. */
 async function sendRpc(
   ctx: RpcContext,
   body: Record<string, unknown>,
@@ -371,6 +374,7 @@ async function sendRpc(
   try {
     res = await ctx.fetchImpl(ctx.url, {
       method: "POST",
+      redirect: "error",
       headers,
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(ctx.timeoutMs),
@@ -385,8 +389,7 @@ async function sendRpc(
   const message = parseRpcBody(text, res.headers.get("content-type") ?? "", body.id as number);
   if (!message) throw new McpProbeError("malformed", "POST /mcp returned no JSON-RPC reply", res.status);
   if (message.error) {
-    const detail = `MCP error ${message.error.code ?? ""}: ${message.error.message ?? "unknown"}`;
-    throw new McpProbeError("route-error", detail.slice(0, 240), res.status);
+    throw new McpProbeError("route-error", "MCP JSON-RPC request refused", res.status);
   }
   return { status: res.status, sessionId, message };
 }
@@ -434,7 +437,7 @@ function failedProbe(url: string, failure: McpProbeError): McpProbeResult {
 
 /**
  * Read-only reachability probe: `initialize` -> `notifications/initialized` ->
- * `tools/list` (paginated). Never sends credentials; `Mcp-Session-Id` is
+ * `tools/list` (paginated). Requires caller authentication; `Mcp-Session-Id` is
  * echoed back as the transport requires. Never throws — failures are
  * reported in the returned shape.
  */
@@ -442,9 +445,12 @@ export async function probeKernelMcp(
   url: string,
   options: { fetchImpl?: FetchLike; timeoutMs?: number } = {},
 ): Promise<McpProbeResult> {
+  if (!options.fetchImpl) return failedProbe(url, new McpProbeError(
+    "auth-error", "MCP calling agent identity required; configure agents.<id> with its own sealed identity",
+  ));
   const ctx: RpcContext = {
     url,
-    fetchImpl: options.fetchImpl ?? fetch,
+    fetchImpl: options.fetchImpl,
     timeoutMs: options.timeoutMs ?? DEFAULT_MCP_PROBE_TIMEOUT_MS,
   };
   try {
@@ -462,9 +468,7 @@ export async function probeKernelMcp(
     const serverInfo = (init.message?.result as { serverInfo?: { name?: unknown } } | undefined)
       ?.serverInfo;
     const serverName = typeof serverInfo?.name === "string" ? serverInfo.name : undefined;
-    await sendRpc(ctx, { jsonrpc: "2.0", method: "notifications/initialized" }, false).catch(
-      () => undefined,
-    );
+    await sendRpc(ctx, { jsonrpc: "2.0", method: "notifications/initialized" }, false);
     const tools = await listToolNames(ctx, 2);
     return {
       url,
@@ -483,6 +487,9 @@ export async function probeKernelMcp(
 
 export interface McpStatusBlock {
   url: string;
+  /** Never infer host tool readiness from a successful status probe. */
+  agentModeReady: false;
+  toolPathBlocker: string;
   reachable: boolean;
   outcome: McpProbeOutcome;
   httpStatus?: number;
@@ -502,8 +509,8 @@ export interface McpStatusBlock {
 }
 
 export const MCP_IDENTITY_NOTE =
-  "Two agent identities today: MCP/proxy calls use the app-token lane (azp=<app>, sub=<principal>), " +
-  "while chat/media/warp use this plugin's agent DID. Flagged for unification (out of scope for #50).";
+  "MCP probes require the calling agent's own MCP app token and configured x-acting-as. " +
+  "Probe success does not prove host MCP tool readiness: " + MCP_CALLER_BLOCKER;
 
 export function buildMcpStatusBlock(params: {
   mcpUrl: string;
@@ -544,6 +551,8 @@ export function buildMcpStatusBlock(params: {
 
   return {
     url: mcpUrl,
+    agentModeReady: false,
+    toolPathBlocker: MCP_CALLER_BLOCKER,
     reachable: probe.ok,
     outcome: probe.outcome,
     ...(probe.httpStatus === undefined ? {} : { httpStatus: probe.httpStatus }),
