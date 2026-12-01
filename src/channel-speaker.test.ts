@@ -31,7 +31,7 @@ function fixture(actAs: string | undefined = "did:imajin:org") {
     credential: vi.fn(async () => ({ token: "fixture-bot-credential", expiresAt: Date.now() + 600_000 })),
   };
   const lookup = vi.fn(async (_url?: unknown, _init?: any) => Response.json(linked));
-  const resolve = createChannelSpeakerResolver("https://kernel.invalid/", auth, lookup);
+  const resolve = createChannelSpeakerResolver("https://kernel.invalid///", auth, lookup);
   const records: any[] = [];
   const post = vi.fn(async (_url, init) => {
     records.push(JSON.parse(init.body));

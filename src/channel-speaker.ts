@@ -32,6 +32,9 @@ export function createChannelSpeakerResolver(
   auth: Pick<AgentInferenceAuth, "identity" | "credential">,
   fetcher: typeof fetch = (...args) => fetch(...args),
 ) {
+  let end = nodeUrl.length;
+  while (end > 0 && nodeUrl[end - 1] === "/") end--;
+  const endpoint = `${nodeUrl.slice(0, end)}${CHANNEL_SPEAKER_PATH}`;
   return async (agentId: string, input: ChannelAccount, signal?: AbortSignal): Promise<SpeakerResolution> => {
     const account = Object.freeze({ channel: input.channel, channelUid: input.channelUid });
     const unresolved = (reason: Extract<SpeakerResolution, { status: "unresolved" }>["reason"]): SpeakerResolution =>
@@ -45,7 +48,7 @@ export function createChannelSpeakerResolver(
       const { token } = await auth.credential(agentId);
       signal?.throwIfAborted();
       if (auth.identity(agentId) !== identity) return unresolved("unavailable");
-      const response = await fetcher(`${nodeUrl.replace(/\/+$/, "")}${CHANNEL_SPEAKER_PATH}`, {
+      const response = await fetcher(endpoint, {
         method: "POST", redirect: "error",
         headers: {
           "Content-Type": "application/json", "Cache-Control": "no-store",
