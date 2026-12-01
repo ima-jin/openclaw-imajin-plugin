@@ -34,6 +34,8 @@ export interface ImajinClientConfig {
   did?: string;
   keypairPath?: string;
   actAs?: string;
+  /** Agent-map clients use the assigned-org lane, not legacy acting-for. */
+  actAsHeader?: "X-Acting-As";
   signer?: ImajinSigner;
   /** Optional restricted transport for non-tool secret resolution. */
   transport?: typeof fetch;
@@ -294,6 +296,7 @@ export class ImajinClient {
   private did?: string;
   private keypairPath?: string;
   private actAs?: string;
+  private readonly actAsHeader: "X-Acting-As" | "X-Acting-For";
   private keypair?: Keypair;
   private sessionCookie?: string;
   private sessionExpiresAt?: number;
@@ -307,6 +310,7 @@ export class ImajinClient {
     this.did = config.did;
     this.keypairPath = config.keypairPath;
     this.actAs = config.actAs;
+    this.actAsHeader = config.actAsHeader ?? "X-Acting-For";
     this.signer = config.signer;
     if (this.signer && this.signer.did !== this.did) {
       throw new Error("Imajin signer DID does not match configured identity");
@@ -504,7 +508,7 @@ export class ImajinClient {
       if (!validateDid(delegationTarget)) {
         throw new Error(`Invalid DID format for onBehalfOf: ${delegationTarget}`);
       }
-      headers["X-Acting-For"] = delegationTarget;
+      headers[this.actAsHeader] = delegationTarget;
     }
     return headers;
   }
@@ -691,6 +695,7 @@ export class ImajinClient {
       headers: {
         Cookie: headers["Cookie"] || "",
         ...(headers["X-Agent-DID"] ? { "X-Agent-DID": headers["X-Agent-DID"] } : {}),
+        ...(headers["X-Acting-As"] ? { "X-Acting-As": headers["X-Acting-As"] } : {}),
         ...(headers["X-Acting-For"] ? { "X-Acting-For": headers["X-Acting-For"] } : {}),
       },
       body: formData,
@@ -1168,6 +1173,7 @@ export class ImajinClient {
       headers: {
         Cookie: headers["Cookie"] || "",
         ...(headers["X-Agent-DID"] ? { "X-Agent-DID": headers["X-Agent-DID"] } : {}),
+        ...(headers["X-Acting-As"] ? { "X-Acting-As": headers["X-Acting-As"] } : {}),
         ...(headers["X-Acting-For"] ? { "X-Acting-For": headers["X-Acting-For"] } : {}),
       },
       body: formData,

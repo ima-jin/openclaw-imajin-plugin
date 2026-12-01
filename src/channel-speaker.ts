@@ -1,0 +1,157 @@
+import type { AgentIdentity } from "./agent-identities.js";
+import { validateDid } from "./client.js";
+import type { AgentInferenceAuth } from "./inference-auth.js";
+import { createLoopTransport, deriveLoopId } from "./loop-publisher.js";
+
+export const CHANNEL_SPEAKER_PATH = "/auth/api/channel-link/speaker";
+const CHANNELS = new Set(["telegram", "whatsapp", "signal"]);
+const DENIAL_REASONS = new Set([
+  "not_member", "removed", "presence_refused", "agent_refused",
+]);
+
+export interface ChannelAccount {
+  readonly channel: string;
+  readonly channelUid: string;
+}
+
+export type SpeakerResolution = Readonly<{ account: Readonly<ChannelAccount> } & (
+  | { status: "resolved"; did: string; admitted: boolean; reason: string | null }
+  | { status: "unresolved"; did: null; admitted: false; reason:
+    "unknown_sender" | "invalid_sender" | "unsupported_channel" | "unavailable"
+    | "forbidden" | "invalid_response" }
+)>;
+
+function bounded(value: unknown, limit = 512): value is string {
+  return typeof value === "string" && value.trim().length > 0
+    && value.length <= limit && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+/** One request per invocation, including unknown/revoked links. No speaker cache. */
+export function createChannelSpeakerResolver(
+  nodeUrl: string,
+  auth: Pick<AgentInferenceAuth, "identity" | "credential">,
+  fetcher: typeof fetch = (...args) => fetch(...args),
+) {
+  let end = nodeUrl.length;
+  while (end > 0 && nodeUrl[end - 1] === "/") end--;
+  const endpoint = `${nodeUrl.slice(0, end)}${CHANNEL_SPEAKER_PATH}`;
+  return async (agentId: string, input: ChannelAccount, signal?: AbortSignal): Promise<SpeakerResolution> => {
+    const account = Object.freeze({ channel: input.channel, channelUid: input.channelUid });
+    const unresolved = (reason: Extract<SpeakerResolution, { status: "unresolved" }>["reason"]): SpeakerResolution =>
+      Object.freeze({ account, status: "unresolved", did: null, admitted: false, reason });
+    if (!CHANNELS.has(account.channel)) return unresolved("unsupported_channel");
+    if (!bounded(account.channelUid)) return unresolved("invalid_sender");
+    try {
+      const identity = auth.identity(agentId);
+      const { actAs } = identity.config;
+      if (!actAs || actAs === identity.config.did) return unresolved("forbidden");
+      const { token } = await auth.credential(agentId);
+      signal?.throwIfAborted();
+      if (auth.identity(agentId) !== identity) return unresolved("unavailable");
+      const response = await fetcher(endpoint, {
+        method: "POST", redirect: "error",
+        headers: {
+          "Content-Type": "application/json", "Cache-Control": "no-store",
+          Authorization: `Bearer ${token}`, "x-acting-as": actAs,
+        },
+        body: JSON.stringify(account),
+        signal: AbortSignal.any([AbortSignal.timeout(5_000), ...signal ? [signal] : []]),
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        return unresolved(response.status === 401 || response.status === 403 ? "forbidden" : "unavailable");
+      }
+      const body: unknown = await response.json();
+      if (auth.identity(agentId) !== identity || signal?.aborted) return unresolved("unavailable");
+      return parseResolution(body, account) ?? unresolved("invalid_response");
+    } catch {
+      // Never retain transport/credential exceptions or untrusted response text.
+      return unresolved("unavailable");
+    }
+  };
+}
+
+function parseResolution(body: unknown, account: Readonly<ChannelAccount>): SpeakerResolution | undefined {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return undefined;
+  const { did, admitted, reason } = body as Record<string, unknown>;
+  if (did === null && admitted === false && reason === "unknown_sender") {
+    return Object.freeze({ account, status: "unresolved", did, admitted, reason });
+  }
+  if (!bounded(did) || !validateDid(did) || typeof admitted !== "boolean") return undefined;
+  if (admitted ? reason !== null : typeof reason !== "string" || !DENIAL_REASONS.has(reason)) return undefined;
+  return Object.freeze({ account, status: "resolved", did, admitted, reason: reason as string | null });
+}
+
+/** Minimal ingress facts verified against openclaw@2026.10.9 inbound_claim. */
+export interface ChannelIngressEvent {
+  channel?: string;
+  senderId?: string;
+  sessionKey?: string;
+  runId?: string;
+}
+export interface ChannelIngressContext {
+  agentId?: string;
+  channelId?: string;
+  senderId?: string;
+  sessionKey?: string;
+  runId?: string;
+}
+
+export interface ChannelIngressDeps {
+  nodeUrl: string;
+  getIdentity: (agentId: string) => AgentIdentity | undefined;
+  resolveSpeaker: ReturnType<typeof createChannelSpeakerResolver>;
+  signal: AbortSignal;
+  fetchImpl?: typeof fetch;
+  warn?: (message: string) => void;
+  now?: () => number;
+}
+
+/**
+ * Await resolution and signed loop ingest at ingress. Return no claim/refusal:
+ * #157 consumes the resolver's result for policy. No state reaches inference.
+ */
+export function createChannelIngressHandler(deps: ChannelIngressDeps) {
+  const warn = deps.warn ?? console.warn;
+  return async (event: ChannelIngressEvent, ctx?: ChannelIngressContext): Promise<void> => {
+    const sessionKey = ctx?.sessionKey ?? event?.sessionKey;
+    const sessionAgent = typeof sessionKey === "string" ? /^agent:([a-z0-9][a-z0-9_-]{0,63}):/.exec(sessionKey)?.[1] : undefined;
+    const agentId = ctx?.agentId ?? sessionAgent;
+    if (!agentId || (sessionAgent && sessionAgent !== agentId) || deps.signal.aborted) return;
+    const identity = deps.getIdentity(agentId);
+    if (!identity?.config.actAs || identity.config.actAs === identity.config.did) return;
+    const channel = ctx?.channelId ?? event?.channel;
+    // Autonomous hooks never call this handler. Missing channel is not a human.
+    if (!bounded(channel, 64)) return;
+    const runId = ctx?.runId ?? event?.runId;
+    if (!bounded(runId)) {
+      warn("[imajin-speaker] ingress record unavailable: host runId required");
+      return;
+    }
+    const sender = ctx?.senderId ?? event?.senderId;
+    const account = { channel, channelUid: bounded(sender) ? sender : "" };
+    try {
+      const speaker = await deps.resolveSpeaker(agentId, account, deps.signal);
+      if (deps.signal.aborted || deps.getIdentity(agentId) !== identity) return;
+      const transport = createLoopTransport({
+        nodeUrl: deps.nodeUrl, did: identity.config.did, signer: identity.signer,
+        signal: deps.signal, fetchImpl: deps.fetchImpl,
+      });
+      // A progress observation on the session rail, not a completion of the model
+      // turn. refs.runId binds this signed history entry to exactly one host turn.
+      const request = await transport.sign("loop.progress", {
+        loopId: deriveLoopId(identity.config.did, "openclaw.session", sessionKey ?? runId),
+        kind: "openclaw.session", principal: identity.config.actAs,
+        parentLoopId: null, refs: { runId }, state: "running",
+        summary: "channel turn received", at: new Date((deps.now ?? Date.now)()).toISOString(),
+        agentId, speaker,
+      });
+      if (deps.signal.aborted || deps.getIdentity(agentId) !== identity) return;
+      const response = await transport.post(request);
+      await response.body?.cancel();
+      if (!response.ok) warn("[imajin-speaker] signed ingress record rejected");
+    } catch {
+      warn("[imajin-speaker] signed ingress record unavailable");
+    }
+  };
+}

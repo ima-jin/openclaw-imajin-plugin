@@ -67,6 +67,63 @@ vi.mock("node:fs/promises", async (original) => {
 });
 import plugin from "../index.js";
 
+describe("registered channel speaker ingress (#156)", () => {
+  it("records tenant speakers only at ingress, never for autonomous turns, and retires with the service", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(AgentInferenceAuth.prototype, "credential").mockImplementation(async (id) =>
+      ({ token: `fixture-${id}`, expiresAt: Date.now() + 600_000 }));
+    mocks.signer.mockImplementation(async (_config, _ref, did) => ({
+      did, publicKey: "ab".repeat(32), signChallenge: async () => "cd".repeat(64),
+    }));
+    const wire: Array<{ path: string; body: any; headers: any }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      wire.push({ path, body: init?.body ? JSON.parse(init.body as string) : undefined, headers: init?.headers });
+      if (path === "/auth/api/channel-link/speaker") {
+        return Response.json({ did: "did:imajin:sender", admitted: false, reason: "not_member" });
+      }
+      return Response.json({ data: [] });
+    }));
+    const config = {
+      nodeUrl: "https://kernel.invalid", gatewayAgent: "main",
+      agents: { main: agent("main"), artifact: agent("artifact") },
+      modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
+    };
+    const registry = register(config);
+    await registry.start();
+    const ctx = { agentId: "artifact", channelId: "telegram", senderId: "12345",
+      sessionKey: "agent:artifact:telegram:group:team", runId: "channel-turn" };
+    const event = { channel: "telegram", isGroup: true, content: "do not use this for identity" };
+    expect((await Promise.all(registry.emit("inbound_claim", event, ctx))).every((r) => r === undefined)).toBe(true);
+    const speakerCall = wire.find((r) => r.path.endsWith("/speaker"))!;
+    expect(speakerCall.body).toEqual({ channel: "telegram", channelUid: "12345" });
+    expect(speakerCall.headers).toMatchObject({
+      Authorization: "Bearer fixture-artifact", "x-acting-as": "did:imajin:org-artifact",
+    });
+    const record = wire.find((r) => r.path === "/api/loops")!.body;
+    expect(record).toMatchObject({ publisherDid: "did:imajin:artifact", payload: {
+      principal: "did:imajin:org-artifact", refs: { runId: "channel-turn" },
+      speaker: { status: "resolved", did: "did:imajin:sender", admitted: false },
+    } });
+    // A second full-mode registry forwards to the owner and the same host event
+    // must not produce a second lookup/receipt.
+    const secondRegistry = register(config);
+    await Promise.all(secondRegistry.emit("inbound_claim", event, ctx));
+    expect(wire.filter((r) => r.path.endsWith("/speaker"))).toHaveLength(1);
+    for (const source of ["cron", "heartbeat", "wake"]) {
+      await Promise.all(registry.emit("agent_end", { success: true, runId: source }, {
+        agentId: "artifact", sessionKey: `agent:artifact:${source}:autonomous`,
+      }));
+    }
+    expect(wire.filter((r) => r.path === "/api/loops")).toHaveLength(1);
+    await registry.stop();
+    await Promise.all(registry.emit("inbound_claim", { ...event }, { ...ctx, runId: "retired" }));
+    expect(wire.filter((r) => r.path.endsWith("/speaker"))).toHaveLength(1);
+  });
+});
+
 describe("provider signing lifecycle (#150)", () => {
   it("uses resolved map identities only and retires captured hooks on stop", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -416,7 +473,7 @@ describe("agent-signed model discovery (imajin-ai#3198)", () => {
     await tenantTool.execute("lookup", { action: "lookup", query: "did:imajin:lookup" });
     expect(wire.find((row) => row.path.includes("/lookup/"))!.headers).toMatchObject({
       Cookie: "session=did:imajin:tenant", "X-Agent-DID": "did:imajin:tenant",
-      "X-Acting-For": "did:imajin:org-tenant",
+      "X-Acting-As": "did:imajin:org-tenant",
     });
     expect(wire.filter((row) => row.path === "/custom/models")).toHaveLength(3);
     const tenantCatalog = await catalog.run({ agentDir: "/agents/tenant/agent" });
@@ -802,7 +859,7 @@ describe("per-agent plugin registration", () => {
     expect(wire.filter((row) => row.path.includes("/lookup/")).map((row) => row.headers))
       .toEqual(["main", "tenant"].map((id) => ({
         Accept: "application/json", Cookie: `session=did:imajin:${id}`,
-        "X-Agent-DID": `did:imajin:${id}`, "X-Acting-For": `did:imajin:org-${id}`,
+        "X-Agent-DID": `did:imajin:${id}`, "X-Acting-As": `did:imajin:org-${id}`,
       })));
   });
 
