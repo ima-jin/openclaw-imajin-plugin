@@ -1,6 +1,7 @@
 # @openclaw/imajin-plugin
 
 **identity and authority for AI agents.**
+Calling-agent MCP authentication is tracked in #152; agent-mode readiness remains unverified.
 
 OpenClaw plugin for [Imajin](https://imajin.ai), the trust layer for AI agents.
 Imajin is in alpha.
