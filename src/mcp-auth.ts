@@ -13,9 +13,15 @@ export class McpAuthError extends Error {
   }
 }
 
+function endpointKey(url: URL): string {
+  let end = url.pathname.length;
+  while (end > 0 && url.pathname.codePointAt(end - 1) === 47) end--;
+  return `${url.origin}${url.pathname.slice(0, end)}`;
+}
+
 function sameEndpoint(left: string, right: string): boolean {
   try {
-    return new URL(left).href.replaceAll(/\/$/g, "") === new URL(right).href.replaceAll(/\/$/g, "");
+    return endpointKey(new URL(left)) === endpointKey(new URL(right));
   } catch {
     return false;
   }

@@ -390,11 +390,12 @@ describe("host MCP SDK caller blocker", () => {
   it("registers a denying resolver for each matching server without changing config", () => {
     const register = vi.fn();
     const config = { mcp: { servers: {
-      imajin: { url: `${MCP_URL}/` }, alias: { url: MCP_URL }, unrelated: { url: "https://other.invalid/mcp" },
+      imajin: { url: `${MCP_URL}/` }, alias: { url: MCP_URL }, query: { url: `${MCP_URL}?mode=agent#fragment` },
+      unrelated: { url: "https://other.invalid/mcp" },
     } } };
     const before = JSON.stringify(config);
     registerMcpCallerGuard({ config, registerMcpServerConnectionResolver: register }, MCP_URL);
-    expect(register.mock.calls.map(([resolver]) => resolver.serverName)).toEqual(["imajin", "alias"]);
+    expect(register.mock.calls.map(([resolver]) => resolver.serverName)).toEqual(["imajin", "alias", "query"]);
     for (const [resolver] of register.mock.calls) {
       for (const ctx of [{}, { requesterSenderId: "artifact", agentAccountId: "artifact", agentId: "artifact" }]) {
         expect(() => resolver.resolve(ctx)).toThrow(MCP_CALLER_BLOCKER);
