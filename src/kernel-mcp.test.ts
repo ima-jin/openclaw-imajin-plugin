@@ -209,7 +209,7 @@ describe("inspectMcpRegistration", () => {
 });
 
 describe("probeKernelMcp", () => {
-  it("initializes, lists tools, and never sends credentials", async () => {
+  it("initializes and lists tools through the supplied transport", async () => {
     const { fetchImpl, calls } = fakeKernel(KERNEL_GOOGLE_TOOLS);
     const result = await probeKernelMcp(URL_, { fetchImpl });
     expect(result).toMatchObject({
@@ -261,7 +261,7 @@ describe("probeKernelMcp", () => {
     const fetchImpl = vi.fn().mockRejectedValue(new Error("ECONNREFUSED")) as unknown as typeof fetch;
     const result = await probeKernelMcp(URL_, { fetchImpl });
     expect(result).toMatchObject({ ok: false, outcome: "unreachable", toolCount: 0 });
-    expect(result.error).toMatch(/ECONNREFUSED/);
+    expect(result.error).toBe("MCP transport unavailable");
   });
 
   it("maps the proxy's typed errors", async () => {
@@ -325,7 +325,7 @@ describe("buildMcpStatusBlock", () => {
       toolCount: KERNEL_GOOGLE_TOOLS.length,
       googleToolCount: KERNEL_GOOGLE_TOOLS.length,
     });
-    expect(block.identityNote).toMatch(/two agent identities/i);
+    expect(block.identityNote).toMatch(/does not prove host MCP tool readiness/i);
   });
 
   it("warns that send/write tools are exposed when no filter is set", () => {

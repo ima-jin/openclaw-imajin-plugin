@@ -1577,6 +1577,8 @@ export function createImajinStatusTool(deps: {
   nodeUrl?: string;
   /** Probe override (tests). */
   probeMcp?: (url: string) => Promise<McpProbeResult>;
+  /** Ephemeral transport bound to the trusted host tool context's agentId. */
+  mcpFetch?: typeof fetch;
 }) {
   return {
     name: "imajin_status",
@@ -1627,7 +1629,9 @@ export function createImajinStatusTool(deps: {
       if (!deps.mcpUrl) return jsonResult({
         ...status, sources: { ...sources, kernelMcp: { reachable: null, outcome: "unconfigured" } },
       });
-      const probe = await (deps.probeMcp ?? probeKernelMcp)(deps.mcpUrl);
+      const probe = deps.probeMcp
+        ? await deps.probeMcp(deps.mcpUrl)
+        : await probeKernelMcp(deps.mcpUrl, { fetchImpl: deps.mcpFetch });
       return jsonResult({
         ...status,
         mcp: buildMcpStatusBlock({ mcpUrl: deps.mcpUrl, probe, config }),

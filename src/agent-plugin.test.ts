@@ -536,9 +536,25 @@ describe("per-agent plugin registration", () => {
     vi.spyOn(ImajinClient.prototype, "requestRaw").mockResolvedValue({
       status: 200, contentType: "application/json", text: JSON.stringify({ data: [] }),
     });
-    vi.stubGlobal("fetch", vi.fn(async (url: string) => url.endsWith("/mcp")
-      ? Response.json({ error: "no_route_configured" }, { status: 422 })
-      : Response.json({ status: "ok" })));
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/.well-known/oauth-protected-resource")) return Response.json({
+        resource: "https://mcp.dev.example/mcp", scopes_supported: ["google:gmail:read"],
+      });
+      if (url.endsWith("/auth/api/apps/token")) {
+        const { appDid, aud } = JSON.parse(String(init?.body));
+        const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+        return Response.json({
+          token: `${encode({ typ: "app+jwt", alg: "EdDSA" })}.${encode({
+            azp: appDid, sub: appDid, aud, scope: "google:gmail:read", exp: Date.now() / 1000 + 600,
+          })}.${encode(randomUUID())}`,
+          expiresIn: 600, scopes: ["google:gmail:read"],
+        });
+      }
+      return url.endsWith("/mcp")
+        ? Response.json({ error: "no_route_configured" }, { status: 422 })
+        : Response.json({ status: "ok" });
+    }));
   }
 
   it.each([undefined, "did:imajin:business"])("reports only the caller's map identity with acting principal %s", async (actAs) => {
@@ -582,7 +598,12 @@ describe("per-agent plugin registration", () => {
     }
     expect(mocks.signer).toHaveBeenCalledTimes(2);
     expect(ImajinClient.prototype.requestRaw).not.toHaveBeenCalled(); // discovery never uses a session
-    expect(fetch).toHaveBeenCalledTimes(4); // one existing health + MCP probe per call
+    expect(fetch).toHaveBeenCalledTimes(8); // health, metadata, own mint and authenticated MCP per caller
+    const mcpCalls = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/mcp"));
+    expect(new Set(mcpCalls.map(([, init]) => new Headers(init?.headers).get("authorization"))).size).toBe(2);
+    for (const [, init] of mcpCalls) {
+      expect(new Headers(init?.headers).get("x-acting-as")).toBe(actAs ?? null);
+    }
     await registry.stop();
   });
 
