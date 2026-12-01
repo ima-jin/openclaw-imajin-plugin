@@ -1,7 +1,6 @@
 # @openclaw/imajin-plugin
 
 **identity and authority for AI agents.**
-Calling-agent MCP authentication is tracked in #152; agent-mode readiness remains unverified.
 
 OpenClaw plugin for [Imajin](https://imajin.ai), the trust layer for AI agents.
 Imajin is in alpha.
@@ -559,26 +558,70 @@ Note completions still depend on the kernel passthrough proxy being healthy
 (`imajin-ai#2453`); discovery working does not by itself prove completions do.
 
 ## Kernel MCP tools (#50)
-**Agent-mode cutover warning (#150):** the instructions below describe the
-historical host-static MCP lane, not calling-agent readiness. With the new
-passthrough `INFER_PROXY_AUTH_MODE=agent`, credential-free MCP requests
-(including this plugin's status probe) receive 401. The provider signing
-hook cannot inject credentials into OpenClaw's separate MCP client.
+**Agent-mode cutover warning (#150 / #152):** status probes now authenticate
+as the requesting agent; **OpenClaw's actual MCP tool path remains blocked**.
+The model-provider signing hook cannot authenticate that separate MCP client.
 Do not add a shared token/header or use host-static as an agent-call workaround.
-MCP needs its own per-request caller context and resource audience; native
-sub-issue #152 tracks that remainder. The host-static bridge described in the
-operator rollout is temporary and is not a per-agent acceptance proof.
+`mcp.agentModeReady` is explicitly `false`, even if the probe succeeds.
+
+For a resolved `agents.<id>` identity, `imajin_status` obtains the MCP resource
+audience and scope vocabulary from the configured kernel's
+`/.well-known/oauth-protected-resource`. It signs the app-token challenge
+with that agent's sealed signer, sends `appDid = principalDid = agent DID`
+and the resource `aud` to `/auth/api/apps/token`, and omits `scope` narrowing
+so the kernel returns only that agent's approved scopes. The token must carry
+at least one advertised MCP scope; an inference-only token is refused.
+The token's subject stays the agent, including when acting as an org.
+Only the agent's configured `actAs` is sent as `x-acting-as`.
+
+Credentials stay in a per-agent, in-memory cache, separate from inference.
+A typed `401 invalid_agent_credential` refreshes only that caller once;
+403, untyped 401 and other refusals do not trigger refresh or fallback.
+Redirects are refused. Missing/invalid caller identity, unresolved signers,
+wrong token audience/subject/scopes and legacy shared-key configuration fail
+closed; no credential-free probe is attempted. Probe failures contain no raw
+token-endpoint, transport or upstream error text.
+
+### Host SDK blocker: actual tool authentication (#152)
+Verified against the unchanged OpenClaw source at
+`e51939defcee395b2edbc47bdae6a8765c5c1641`:
+- `src/plugins/types.mcp-connection.ts:8-16` exposes only
+  `requesterSenderId`, `agentAccountId` (channel account) and `messageChannel`.
+  None is the calling `agentId`; sender identity cannot select an agent signer.
+- `src/agents/mcp-connection-resolver.ts:214-238` constructs exactly that
+  context and returns no connections when the sender is absent.
+- `src/agents/agent-bundle-mcp-manager-install.ts:290-317` reuses a resolved
+  connection within its revalidation window and calls the resolver with those
+  same three fields, not a per-request caller or a rejected credential.
+- `src/plugins/types.mcp-connection.ts:20-37` returns only URL/headers;
+  `src/agents/agent-bundle-mcp-runtime.ts:595-630` handles 404 session expiry
+  and timeouts, not a plugin credential-401 refresh callback.
+
+For matching `mcp.servers` declarations the plugin installs a resolver that
+explicitly refuses the unsupported caller binding; it never guesses from
+sender/channel names or mutable global turn state. On older SDKs without the
+resolver API it refuses plugin registration; those hosts cannot enforce
+the plugin's guard on their independent MCP client and must not enable the
+matching MCP server. It does not write config. No upstream issue was filed.
+The required SDK seam must supply trusted calling-agent context and an
+ephemeral per-request auth/credential-rejection callback.
+Registration changes require plugin reload so newly declared matching servers
+also receive the guard.
+
+**Verification still required:** two live agents must each call an actual
+kernel MCP tool and the status probe against dev, with kernel log evidence of
+their own DID and configured selector. Probe tests are not that proof.
+The documented dev host was unreachable over SSH during this run.
 
 The kernel's MCP tools (`google_gmail_*`, `google_calendar_*`, `google_drive_*`,
 `google_meet_*`, …) reach the agent as ordinary OpenClaw tools through the
-local passthrough's `/mcp` (`ima-jin/imajin-ai#2368`, loopback `:8787`). The
-passthrough mints the user-delegated app token per call; **no credential ever
-lives in `openclaw.json` and none passes through this plugin.** The kernel never
-calls into the gateway — OpenClaw's own MCP client calls the passthrough, the
-passthrough calls the kernel.
+local passthrough's `/mcp` (`ima-jin/imajin-ai#2368`, loopback `:8787`).
+In agent mode the passthrough forwards the caller's credential unchanged.
+**No JWT belongs in `openclaw.json`.** The kernel never calls into the gateway:
+OpenClaw's MCP client calls the passthrough, which calls the kernel.
 
-**Operator step — register the server (one line, no headers, send/write tools
-excluded from the start):**
+**Historical registration reference — not an agent-mode enablement step
+until the SDK blocker above is addressed** (no headers, send/write tools excluded):
 
 ```bash
 openclaw mcp add imajin --url http://127.0.0.1:8787/mcp --transport streamable-http --exclude 'google_*_send*,google_*_create*,google_*_update*,google_*_delete*,google_*_trash*,google_*_untrash*,google_*_modify*,google_*_move*,google_*_copy*,google_*_share*,google_*_insert*,google_*_patch*,google_*_draft*,google_*_reply*,google_*_forward*,google_*_archive*,google_*_label*,google_*_upload*,google_*_import*,google_*_append*,google_*_set*,google_*_add*,google_*_remove*,google_*_cancel*,google_*_accept*,google_*_decline*,google_*_watch*,google_*_stop*,google_*_write*'
@@ -602,8 +645,9 @@ in its `INFER_PROXY_ROUTES_CONFIG` (see its README); without one `/mcp` answers
 malformed`), `toolCount`, `googleToolCount`, `registration` (is an
 `mcp.servers` entry pointing at the URL, enabled, `streamable-http`, and — as a
 warning — whether it sets `headers`; values are never read), `allowlist`, and
-`warnings`. The probe is `initialize` + `tools/list` only, sent without any
-credential; it never calls a tool.
+`warnings`, `agentModeReady: false`, and `toolPathBlocker`. The probe is
+`initialize` + `notifications/initialized` + `tools/list`, authenticated as
+the caller; it never calls a tool.
 
 **Tool allowlist guidance.** Read tools (`google_gmail_list_threads`,
 `google_gmail_get_message`, `google_calendar_list_events`,
@@ -634,10 +678,8 @@ every tool the kernel lists is exposed, and status warns
 glob or name from `exclude` (or add its name to `include`). Re-run `imajin_status` after the kernel ships new tools: an
 exact-name allowlist never auto-enables them.
 
-**Two agent identities today** (flagged for unification, out of scope here):
-MCP calls ride the proxy's app-token lane (`azp=<app>`, `sub=<principal>`, the
-`4Mgu…` DID), while chat/media/warp/vault use this plugin's own agent DID
-(`ADEK…`). Attestations granted to one do not apply to the other.
+The historical #50 host-static/proxy app identity design is unchanged.
+It is not used as a fallback for caller-bound probes or host tool calls.
 
 ## Roadmap
 

@@ -100,7 +100,7 @@ function agent(id: string, tools?: string[]): AgentIdentityConfig {
   };
 }
 
-function register(config: any, registrationMode = "full", runtime?: unknown) {
+function register(config: any, registrationMode = "full", runtime?: unknown, apiOverrides: Record<string, unknown> = {}) {
   const tools: any[] = [];
   const services: any[] = [];
   const providers: any[] = [];
@@ -112,6 +112,7 @@ function register(config: any, registrationMode = "full", runtime?: unknown) {
     registerService: (service: any) => services.push(service),
     on: (name: string, handler: any) => hooks.push({ name, handler }),
     registerHook: (name: string, handler: any) => hooks.push({ name, handler }),
+    ...apiOverrides,
   });
   return {
     tools, services, providers,
@@ -531,6 +532,18 @@ describe("agent-signed model discovery (imajin-ai#3198)", () => {
   });
 });
 describe("per-agent plugin registration", () => {
+  it.each([{}, { agents: { artifact: agent("artifact") } }])(
+    "guards declared MCP connections in legacy and agent-map mode %#", (mode) => {
+      const resolver = vi.fn();
+      register({ nodeUrl: "https://kernel.invalid", ...mode }, "full", undefined, {
+        config: { mcp: { servers: { imajin: { url: "http://127.0.0.1:8787/mcp" } } } },
+        registerMcpServerConnectionResolver: resolver,
+      });
+      expect(resolver).toHaveBeenCalledOnce();
+      expect(() => resolver.mock.calls[0][0].resolve({ requesterSenderId: "artifact" })).toThrow("calling agentId");
+    },
+  );
+
   function statusTransport() {
     vi.spyOn(AgentInferenceAuth.prototype, "credential").mockRejectedValue(new Error("test discovery unavailable"));
     vi.spyOn(ImajinClient.prototype, "requestRaw").mockResolvedValue({
@@ -654,6 +667,8 @@ describe("per-agent plugin registration", () => {
       isGatewayAgent: true, keypairSource: "file", publicKey: null, auth: null,
       ws: { state: "not-started" }, warnings: [],
     });
+    expect(report.details.mcp).toMatchObject({ reachable: false, outcome: "auth-error", agentModeReady: false });
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/mcp"))).toBe(false);
     expect(JSON.stringify(report)).not.toContain("/must-not-read");
     expect(mocks.signer).not.toHaveBeenCalled();
   });

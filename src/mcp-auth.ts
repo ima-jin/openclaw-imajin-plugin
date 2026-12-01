@@ -212,7 +212,7 @@ export function registerMcpCallerGuard(api: any, mcpUrl: string): void {
     const server = raw as { url?: unknown } | null;
     if (typeof server?.url !== "string" || !sameEndpoint(server.url, mcpUrl)) continue;
     if (typeof api.registerMcpServerConnectionResolver !== "function") {
-      throw new Error(MCP_CALLER_BLOCKER);
+      throw new TypeError(MCP_CALLER_BLOCKER);
     }
     api.registerMcpServerConnectionResolver({
       serverName,

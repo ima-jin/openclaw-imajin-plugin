@@ -115,6 +115,24 @@ describe("caller-bound MCP probe", () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
+  it.each(["signer", "sealed-ref", "act-as"])("invalid %s fails before network access", async (kind) => {
+    const f = fixture();
+    const identity = f.identities.get("artifact")!;
+    if (kind === "signer") identity.signer.did = "did:imajin:other";
+    if (kind === "sealed-ref") identity.config.keypair = { source: "env", provider: "plain", id: "key" } as any;
+    if (kind === "act-as") identity.config.actAs = "invalid";
+    expect(await f.probe("artifact")).toMatchObject({ outcome: "auth-error" });
+    expect(f.fetcher).not.toHaveBeenCalled();
+  });
+
+  it("missing kernel URL cannot mint or fall back to a host credential", async () => {
+    const f = fixture();
+    const auth = new AgentMcpAuth(undefined, (id) => f.identities.get(id), f.fetcher);
+    expect(await probeKernelMcp(MCP_URL, { fetchImpl: auth.probeFetch("artifact", MCP_URL) }))
+      .toMatchObject({ outcome: "auth-error" });
+    expect(f.fetcher).not.toHaveBeenCalled();
+  });
+
   it("refreshes one agent after a credential 401 without disturbing the other agent", async () => {
     const f = fixture();
     await Promise.all([f.probe("personal"), f.probe("artifact")]);
@@ -200,11 +218,21 @@ describe("caller-bound MCP probe", () => {
     expect(f.calls).toHaveLength(0);
   });
 
-  it.each([[], ["infer:completions"], [1], null])("rejects missing or non-MCP approved scopes %#", async (scopes) => {
+  it.each([[], ["infer:completions"], [1], null].map((scopes) => ({ scopes })))(
+    "rejects missing or non-MCP approved scopes %#", async ({ scopes }) => {
+      const f = fixture();
+      f.state.scopes = scopes;
+      expect(await f.probe("artifact")).toMatchObject({ outcome: "auth-error" });
+      expect(f.calls).toHaveLength(0);
+    },
+  );
+
+  it("accepts the kernel-approved scope set without adding or narrowing scopes", async () => {
     const f = fixture();
-    f.state.scopes = scopes;
-    expect(await f.probe("artifact")).toMatchObject({ outcome: "auth-error" });
-    expect(f.calls).toHaveLength(0);
+    f.state.scopes = [SCOPE, "infer:completions"];
+    f.state.claims.scope = `${SCOPE} infer:completions`;
+    expect((await f.probe("artifact")).ok).toBe(true);
+    expect(f.mints[0]).not.toHaveProperty("scope");
   });
 
   it.each([0, -1, "600", null])("rejects invalid expiry %#", async (expiresIn) => {
@@ -273,6 +301,71 @@ describe("caller-bound MCP probe", () => {
     expect(JSON.stringify(result)).not.toContain(marker);
   });
 
+  it.each(["http", "rpc"])("does not echo credential-bearing upstream %s errors", async (kind) => {
+    const f = fixture();
+    const marker = randomUUID();
+    const fetcher: typeof fetch = async (url, init) => {
+      if (String(url) !== MCP_URL) return f.fetcher(url, init);
+      return kind === "http" ? Response.json({ error: marker, message: marker }, { status: 403 })
+        : Response.json({ error: { code: -32000, message: marker } });
+    };
+    const auth = new AgentMcpAuth("https://kernel.invalid", (id) => f.identities.get(id), fetcher);
+    const result = await probeKernelMcp(MCP_URL, { fetchImpl: auth.probeFetch("artifact", MCP_URL) });
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).not.toContain(marker);
+  });
+
+  it.each(["metadata", "mint"])("refuses malformed JSON from %s without forwarding", async (stage) => {
+    const f = fixture();
+    const fetcher: typeof fetch = async (url, init) => {
+      if ((stage === "metadata" && String(url).includes(".well-known"))
+        || (stage === "mint" && String(url).includes("/token"))) return new Response("{");
+      return f.fetcher(url, init);
+    };
+    const auth = new AgentMcpAuth("https://kernel.invalid", (id) => f.identities.get(id), fetcher);
+    expect(await probeKernelMcp(MCP_URL, { fetchImpl: auth.probeFetch("artifact", MCP_URL) }))
+      .toMatchObject({ outcome: "auth-error" });
+    expect(f.calls).toHaveLength(0);
+  });
+
+  it("a late credential 401 reuses a newer token rather than evicting it", async () => {
+    const f = fixture();
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => { release = resolve; });
+    let isLate = true;
+    const fetcher: typeof fetch = async (url, init) => {
+      if (String(url) === MCP_URL && isLate) {
+        isLate = false;
+        await waiting;
+        return Response.json({ error: "invalid_agent_credential" }, { status: 401 });
+      }
+      return f.fetcher(url, init);
+    };
+    const auth = new AgentMcpAuth("https://kernel.invalid", (id) => f.identities.get(id), fetcher);
+    const call = () => probeKernelMcp(MCP_URL, { fetchImpl: auth.probeFetch("artifact", MCP_URL) });
+    const late = call();
+    await vi.waitFor(() => expect(isLate).toBe(false));
+    f.statuses.push({ status: 401, error: "invalid_agent_credential" });
+    expect((await call()).ok).toBe(true);
+    const mintCount = f.mints.length;
+    release();
+    expect((await late).ok).toBe(true);
+    expect(f.mints).toHaveLength(mintCount);
+  });
+
+  it("retirement during an RPC does not report probe success or send subsequent RPCs", async () => {
+    const f = fixture();
+    const fetcher: typeof fetch = async (url, init) => {
+      const response = await f.fetcher(url, init);
+      if (String(url) === MCP_URL) f.identities.delete("artifact");
+      return response;
+    };
+    const auth = new AgentMcpAuth("https://kernel.invalid", (id) => f.identities.get(id), fetcher);
+    expect(await probeKernelMcp(MCP_URL, { fetchImpl: auth.probeFetch("artifact", MCP_URL) }))
+      .toMatchObject({ outcome: "auth-error" });
+    expect(f.calls).toHaveLength(1);
+  });
+
   it.each(["personal", "artifact"])("status tool uses authenticated actual probe for %s without persisting JWTs", async (id) => {
     const f = fixture();
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: true })));
@@ -285,7 +378,7 @@ describe("caller-bound MCP probe", () => {
     });
     const result = await tool.execute();
     const status = JSON.parse(result.content[0].text);
-    expect(status.mcp).toMatchObject({ reachable: true, toolCount: 1 });
+    expect(status.mcp).toMatchObject({ reachable: true, toolCount: 1, agentModeReady: false });
     expect(status.mcp.identityNote).toContain("not ready");
     expect(f.calls).toHaveLength(3);
     expect(JSON.stringify(config)).toBe(before);

@@ -216,7 +216,7 @@ function describeServerEntry(name: string, server: Record<string, unknown>): Mcp
     typeof headers === "object" && headers !== null && Object.keys(headers).length > 0;
   if (hasHeaders) {
     warnings.push(
-      "mcp.servers entry sets headers — remove them: the passthrough mints the app token, " +
+      "mcp.servers entry sets headers — remove them: each caller must mint its own app token, " +
         "no credential belongs in openclaw.json",
     );
   }
@@ -487,6 +487,9 @@ export async function probeKernelMcp(
 
 export interface McpStatusBlock {
   url: string;
+  /** Never infer host tool readiness from a successful status probe. */
+  agentModeReady: false;
+  toolPathBlocker: string;
   reachable: boolean;
   outcome: McpProbeOutcome;
   httpStatus?: number;
@@ -506,7 +509,7 @@ export interface McpStatusBlock {
 }
 
 export const MCP_IDENTITY_NOTE =
-  "The probe uses the calling agent's own MCP app token and configured x-acting-as. " +
+  "MCP probes require the calling agent's own MCP app token and configured x-acting-as. " +
   "Probe success does not prove host MCP tool readiness: " + MCP_CALLER_BLOCKER;
 
 export function buildMcpStatusBlock(params: {
@@ -548,6 +551,8 @@ export function buildMcpStatusBlock(params: {
 
   return {
     url: mcpUrl,
+    agentModeReady: false,
+    toolPathBlocker: MCP_CALLER_BLOCKER,
     reachable: probe.ok,
     outcome: probe.outcome,
     ...(probe.httpStatus === undefined ? {} : { httpStatus: probe.httpStatus }),

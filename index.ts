@@ -66,6 +66,7 @@ import { registerGatewayFeatures, type ApprovalBridgeSettings, type SessionComma
 import type { ApprovalsBridgePluginConfig } from "./src/gateway-approvals-bridge.js";
 import type { AgentIdentityConfig } from "./src/agent-identities.js";
 import { buildStatusIdentity } from "./src/status-identity.js";
+import { registerMcpCallerGuard } from "./src/mcp-auth.js";
 
 interface PluginConfig {
   agents?: Record<string, AgentIdentityConfig>;
@@ -331,6 +332,9 @@ export default definePluginEntry({
       registerAgentPlugin(api, config);
       return;
     }
+    registerMcpCallerGuard(api, resolveImajinMcpUrl(
+      config, config?.inferProxyBaseUrl ?? "http://127.0.0.1:8787/openai/v1",
+    ));
 
     // The one kernel client (agent DID challenge-response session) shared by
     // the primitive tools AND model discovery (#55). Built before the provider
@@ -383,9 +387,8 @@ export default definePluginEntry({
         baseUrl: imajinProvider.baseUrl,
         cache: imajinProvider.cache,
         discovery: imajinProvider.discovery,
-        // #50: kernel MCP tools arrive via OpenClaw's own `mcp.servers` entry
-        // pointing at the local passthrough `/mcp` (no headers — the proxy mints
-        // the token). The plugin only probes it and reads (never writes) config.
+        // Legacy host identity cannot establish caller-bound MCP authentication.
+        // Without a per-agent transport the probe reports auth-error locally.
         mcpUrl: resolveImajinMcpUrl(config, imajinProvider.baseUrl),
         getConfig: () => api.runtime?.config?.current?.(),
         getDefaultRouting: () => (PluginServiceRuntime.owner() ?? runtime).defaultRoutingStatus?.(),
