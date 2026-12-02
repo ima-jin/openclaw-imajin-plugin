@@ -106,7 +106,7 @@ function groupedGrants(grants: Grant[], scope = "") {
   for (const entry of grants) {
     if (entry.status !== "active" || entry.revokedAt !== null || Date.parse(entry.expiresAt) <= Date.now()) continue;
     const capabilities = entry.capabilities.filter((capability) => capability.startsWith(scope));
-    if (!capabilities.length) continue;
+    if (scope && !capabilities.length) continue;
     const key = JSON.stringify([entry.delegatorDid, entry.onBehalfOf]);
     const group = groups.get(key) ?? { delegatorDid: entry.delegatorDid, onBehalfOf: entry.onBehalfOf, grants: [] };
     group.grants.push({ ...entry, capabilities });

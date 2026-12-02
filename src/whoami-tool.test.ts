@@ -141,10 +141,16 @@ describe("imajin_whoami", () => {
 
   it.each([
     { status: "expired" }, { status: "revoked" }, { expiresAt: NOW },
-    { revokedAt: NOW }, { capabilities: [] },
+    { revokedAt: NOW },
   ])("never presents non-live grants: %j", async (overrides) => {
     envelope = { agentDid: AGENT, grants: [grant(overrides)] };
     expect((await call()).groups).toEqual([]);
+  });
+
+  it("retains live grants with no remaining capabilities unless a prefix was requested", async () => {
+    envelope = { agentDid: AGENT, grants: [grant({ capabilities: [] })] };
+    expect((await call()).groups[0].grants[0].capabilities).toEqual([]);
+    expect((await call({ scope: "corpus:" })).groups).toEqual([]);
   });
 
   it("only projects public metadata at every object level", async () => {
