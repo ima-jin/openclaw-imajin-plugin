@@ -24,6 +24,7 @@ import { createNotificationInjector, WAKE_RUNTIME_HOOKS, type WsNotificationsCon
 import { createReachEventHandler, isReachFrame } from "./src/reach-events.js";
 import {
   createIdentityTool,
+  createWhoamiTool,
   createIdentityCardTool,
   createAttestTool,
   createTransactTool,
@@ -417,6 +418,7 @@ export default definePluginEntry({
 
     // Register primitive tools
     api.registerTool(createIdentityTool(client));
+    api.registerTool(createWhoamiTool(client));
     api.registerTool(createAttestTool(client));
     api.registerTool(createTransactTool(client));
     api.registerTool(createFairTool(client));

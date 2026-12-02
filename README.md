@@ -1,10 +1,29 @@
-`imajin_whoami` reads the calling agent's live grant metadata; it never issues or changes grants.
 # @openclaw/imajin-plugin
 
 **identity and authority for AI agents.**
 
 OpenClaw plugin for [Imajin](https://imajin.ai), the trust layer for AI agents.
 Imajin is in alpha.
+
+## Live grant introspection
+
+Call `imajin_whoami` with `{}` to read the authenticated agent DID and its live
+grants in one tool call. Pass `{ "scope": "corpus:" }` to return only matching
+capabilities (prefix match, not a separate grant). Results are available as both
+text and structured `details`: `{ agentDid, groups }`, grouped by `delegatorDid`
+and `onBehalfOf` target chain. Each grant includes its audience, issue/expiry
+timestamps and renewal eligibility; eligibility does not authorize renewal.
+
+Every call reads `/auth/api/agents/me/grants` afresh, so revoked/expired grants
+disappear on the next call. This always authenticates as the agent itself,
+including when personal/org acting context is configured; it cannot select
+another grantee. Issuers and target DIDs come from the kernel, never session
+labels. HTTP failures explicitly name the status; authentication, network and
+malformed-response failures are errors, not empty grant lists.
+
+Read-only and metadata-only: no grant issuance, mutation or renewal, and no
+secret fields. Vault secrets stay behind `imajin_vault`. Available in legacy and
+per-agent identity modes; include `imajin_whoami` in an explicit tool allowlist.
 
 Release ordering (#161): ship the clean loop/exec publisher before deploying imajin-ai PR #3265 so newly started loops retain native command authority; keep the session-to-loop map private to the harness.
 
