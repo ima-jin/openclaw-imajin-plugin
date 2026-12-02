@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Preserve the kernel's revoked-grant classification for vault fetch failures (imajin-ai#3429).
 - **Agent-signed Anthropic doorway (imajin-ai#3198).** Kernel connector metadata
   selects OpenAI-compatible or Anthropic-messages passthrough routes in the
   `imajin/*` catalog. Discovery uses each agent's own app JWT and configured
