@@ -1,3 +1,4 @@
+`imajin_whoami` reads the calling agent's live grant metadata; it never issues or changes grants.
 # @openclaw/imajin-plugin
 
 **identity and authority for AI agents.**
