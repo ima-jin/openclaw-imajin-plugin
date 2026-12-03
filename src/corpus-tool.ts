@@ -91,7 +91,8 @@ function request(params: CorpusParams, target: string | undefined) {
     return { path: "/auth/api/corpus/source", method: "DELETE" as const, body };
   }
   const query = new URLSearchParams(target === undefined ? {} : { onBehalfOf: target }).toString();
-  return { path: `/auth/api/corpus/${params.action}${query ? `?${query}` : ""}`, method: "GET" as const };
+  const suffix = query ? "?" + query : "";
+  return { path: `/auth/api/corpus/${params.action}${suffix}`, method: "GET" as const };
 }
 
 /** The kernel alone authorizes corpus grants, mints claims and attests changes. */
