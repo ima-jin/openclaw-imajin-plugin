@@ -100,6 +100,8 @@ export interface ChannelIngressContext {
 export interface ChannelIngressDeps {
   nodeUrl: string;
   getIdentity: (agentId: string) => AgentIdentity | undefined;
+  /** Configured org agents stay protected even when their signer is unavailable. */
+  requiresAdmission?: (agentId: string) => boolean;
   resolveSpeaker: ReturnType<typeof createChannelSpeakerResolver>;
   signal: AbortSignal;
   fetchImpl?: typeof fetch;
@@ -107,10 +109,51 @@ export interface ChannelIngressDeps {
   now?: () => number;
 }
 
+export interface ChannelIngressRefusal {
+  handled: true;
+  text: string;
+}
+
+function refuseChannelTurn(): ChannelIngressRefusal {
+  return { handled: true, text: "This bot could not admit your message. Link your channel account and check your org membership, or contact the org operator." };
+}
+
 /**
- * Await resolution and signed loop ingest at ingress. Return no claim/refusal:
- * #157 consumes the resolver's result for policy. No state reaches inference.
+ * before_dispatch is the global hook for ordinary agent bindings. inbound_claim
+ * is targeted to plugin-owned conversations and is not an admission middleware.
  */
+export function createChannelAdmissionHandler(deps: Pick<ChannelIngressDeps,
+  "getIdentity" | "requiresAdmission" | "resolveSpeaker" | "signal">) {
+  const requiresAdmission = (agentId: string) => {
+    const config = deps.getIdentity(agentId)?.config;
+    return deps.requiresAdmission?.(agentId) ?? Boolean(config?.actAs && config.actAs !== config.did);
+  };
+  return async (event: ChannelIngressEvent, ctx?: ChannelIngressContext): Promise<ChannelIngressRefusal | undefined> => {
+    const sessionKey = ctx?.sessionKey ?? event?.sessionKey;
+    const sessionAgent = typeof sessionKey === "string" ? /^agent:([a-z0-9][a-z0-9_-]{0,63}):/.exec(sessionKey)?.[1] : undefined;
+    const agentId = ctx?.agentId ?? sessionAgent;
+    if (!agentId) return;
+    if (!requiresAdmission(agentId) && !(sessionAgent && requiresAdmission(sessionAgent))) return;
+    if ((sessionAgent && sessionAgent !== agentId) || deps.signal.aborted) return refuseChannelTurn();
+    const identity = deps.getIdentity(agentId);
+    if (!identity?.config.actAs || identity.config.actAs === identity.config.did) return refuseChannelTurn();
+    const channel = ctx?.channelId ?? event?.channel;
+    if (!bounded(channel, 64)) return refuseChannelTurn();
+    const sender = ctx?.senderId ?? event?.senderId;
+    try {
+      const speaker = await deps.resolveSpeaker(agentId, {
+        channel, channelUid: bounded(sender) ? sender : "",
+      }, deps.signal);
+      if (!deps.signal.aborted && deps.getIdentity(agentId) === identity
+        && speaker.status === "resolved" && speaker.admitted === true) return undefined;
+    } catch {
+      // A resolver exception is not permission; never expose diagnostic text.
+    }
+    return refuseChannelTurn();
+  };
+}
+
+/** Await resolution and signed loop ingest at the host's targeted receipt hook. */
 export function createChannelIngressHandler(deps: ChannelIngressDeps) {
   const warn = deps.warn ?? console.warn;
   return async (event: ChannelIngressEvent, ctx?: ChannelIngressContext): Promise<void> => {
