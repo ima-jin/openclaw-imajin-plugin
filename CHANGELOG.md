@@ -2,6 +2,13 @@
 
 ## Unreleased
 - Vault fetch preserves `grant_revoked` from bounded HTTP 403 bodies; all other error mappings stay unchanged (imajin-ai#3429).
+- **Agent identity recovery (#178).** Failed sealed-key resolutions retry with
+  exponential backoff capped at 30 seconds and a 20-second attempt deadline.
+  Runtime snapshot observation and a 60-second same-snapshot refresh backstop
+  re-read identities after secrets reload without restarting the gateway.
+  Unavailable agents fail closed with agent-specific safe diagnostics; old
+  sockets/resources retire, recovered agents regain their own resources, and
+  admitted HTTP/inference requests retain their original identity.
 - **Agent-signed Anthropic doorway (imajin-ai#3198).** Kernel connector metadata
   selects OpenAI-compatible or Anthropic-messages passthrough routes in the
   `imajin/*` catalog. Discovery uses each agent's own app JWT and configured
@@ -243,4 +250,3 @@
   not touch Gateway config; see README "Retiring the static provider blocks".
 
 
-<!-- Track identity reload and retry coverage for #178. -->

@@ -51,6 +51,21 @@ export class AgentInferenceAuth {
     return identity;
   }
 
+  /** Request-local ownership: rotation affects the next call, not an admitted one. */
+  forRequest(agentId: string): AgentInferenceAuth {
+    const identity = this.identity(agentId);
+    const request = new AgentInferenceAuth(this.nodeUrl,
+      (id) => id === agentId ? identity : undefined, this.fetcher, this.now);
+    const key = JSON.stringify([identity.config.did, identity.config.actAs ?? null, AUDIENCE]);
+    let entry = this.entries.get(key);
+    if (entry?.identity !== identity) {
+      entry = { identity };
+      this.entries.set(key, entry);
+    }
+    request.entries.set(key, entry);
+    return request;
+  }
+
   async credential(agentId: string, rejectedToken?: string): Promise<InferenceCredential> {
     const identity = this.identity(agentId);
     const { did, actAs } = identity.config;
@@ -65,13 +80,14 @@ export class AgentInferenceAuth {
     if ((entry.cached?.expiresAt ?? 0) - REFRESH_SKEW_MS > this.now()) return entry.cached!;
     const current = entry;
     current.pending ??= this.mint(agentId, identity).then((credential) => {
-      if (this.identity(agentId) !== identity || this.entries.get(key) !== current) {
-        throw new InferenceAuthError(agentId, "identity runtime changed during token mint");
-      }
       current.cached = credential;
       return credential;
     }).finally(() => { current.pending = undefined; });
-    return current.pending;
+    const credential = await current.pending;
+    if (this.identity(agentId) !== identity || this.entries.get(key) !== current) {
+      throw new InferenceAuthError(agentId, "identity runtime changed during token mint");
+    }
+    return credential;
   }
 
   clear(): void {
