@@ -42,7 +42,7 @@ export function createSessionResetApprovals(opts: {
   const now = opts.now ?? Date.now;
   const pending = new Map<string, {
     pin: ResetPin; card: ApprovalSourceRequest;
-    finish: (error?: unknown) => void;
+    finish: (error?: Error) => void;
     consume: () => boolean;
   }>();
   const activeCommands = new Set<string>();
@@ -50,10 +50,14 @@ export function createSessionResetApprovals(opts: {
   let disposed = false;
 
   async function current(pin: ResetPin): Promise<boolean> {
-    if (disposed || pin.expiresAtMs <= now() || !await opts.isServiceOf(pin.principal)) return false;
-    const rows = await opts.gateway.list();
-    return !disposed && pin.expiresAtMs > now() && rows.some((row) =>
-      row.key === pin.sessionKey && row.sessionId === pin.expectedSessionId && !row.archived);
+    try {
+      if (disposed || pin.expiresAtMs <= now() || !await opts.isServiceOf(pin.principal)) return false;
+      const rows = await opts.gateway.list();
+      return !disposed && pin.expiresAtMs > now() && rows.some((row) =>
+        row.key === pin.sessionKey && row.sessionId === pin.expectedSessionId && !row.archived);
+    } catch {
+      return false; // An unverifiable binding cannot authorize a reset.
+    }
   }
 
   const source: ApprovalSource = {
@@ -90,8 +94,9 @@ export function createSessionResetApprovals(opts: {
         entry.finish();
         return { applied: true };
       } catch (error) {
-        entry.finish(error);
-        throw error;
+        const failure = error instanceof SessionGatewayFailure ? error : new Error("approved reset execution failed");
+        entry.finish(failure);
+        throw failure;
       }
     },
   };
@@ -126,7 +131,7 @@ export function createSessionResetApprovals(opts: {
         await new Promise<void>((resolve, reject) => {
           const timer = setTimeout(() => finish(refusal("operator approval expired without a grant")), pin.expiresAtMs - now());
           timer.unref?.();
-          const finish = (error?: unknown): void => {
+          const finish = (error?: Error): void => {
             clearTimeout(timer);
             pending.delete(card.proposalId);
             if (error) reject(error);
@@ -168,6 +173,8 @@ export async function executeApprovedSessionReset(
   const client = await createOperatorGatewayClient({
     config: opts.getConfig(), scopes: ["operator.admin"],
     clientDisplayName: "Imajin approved session reset (once)",
+  }).catch(() => {
+    throw new Error("reset Gateway connection unavailable");
   });
   const stop = () => client.stop();
   opts.signal.addEventListener("abort", stop, { once: true });
@@ -180,6 +187,12 @@ export async function executeApprovedSessionReset(
       key: pin.sessionKey, expectedSessionId: pin.expectedSessionId, reason: "reset",
     });
     if (result?.ok !== true) throw new Error("Gateway did not confirm reset");
+  } catch (error) {
+    if (error instanceof SessionGatewayFailure) throw error;
+    if (error instanceof Error && /missing scope:?\s*operator\.admin/i.test(error.message)) {
+      throw refusal("Gateway refused operator.admin for this request");
+    }
+    throw new Error("approved reset Gateway execution failed");
   } finally {
     opts.signal.removeEventListener("abort", stop);
     stop();

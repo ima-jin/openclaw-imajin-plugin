@@ -15,7 +15,8 @@
  *
  * `sessions.create` is only ever sent params that keep it on `operator.write`
  * (never `permissionMode`, `toolOverrides`, `execNode`, `incognito`), so a
- * remote command can never request the broader `operator.admin` scope.
+ * spawn can never request the broader `operator.admin` scope. Reset uses a
+ * separate per-request approval connection, never this shared client.
  * `allow-always` is intentionally unreachable: a standing approval is a
  * separate delegation-grant feature, never a one-shot remote command.
  *
@@ -198,7 +199,8 @@ export interface LoopbackSessionGateway {
 /**
  * Shared loopback client with the existing write + approvals scope ceiling.
  * Inventory explicitly starts it when loops are enabled; otherwise the first
- * request connects lazily. Reset requires admin and is rejected, not escalated.
+ * request connects lazily. Reset is rejected here; only the separate verified
+ * operator approval source may open a one-shot admin connection.
  */
 export function createLoopbackSessionGateway(opts: {
   getConfig: () => Record<string, unknown>;

@@ -7,6 +7,7 @@ import { createSessionResetApprovals, executeApprovedSessionReset, type SessionR
 import { createSessionGateway, type GatewaySession } from "./session-command-gateway.js";
 import { buildSessionCommandBody, createSessionCommandAttester, createSessionCommandExecutor, signSessionCommandBody, type SessionCommandFrame } from "./session-commands.js";
 import { createLoopTracker } from "./loop-tracker.js";
+import type { ApprovalSourceRequest } from "./sources/types.js";
 
 const mocks = vi.hoisted(() => ({ create: vi.fn(), ready: vi.fn(), request: vi.fn(), stop: vi.fn() }));
 vi.mock("./gateway-operator-client.js", () => ({ createOperatorGatewayClient: mocks.create }));
@@ -17,6 +18,37 @@ beforeEach(() => {
   mocks.create.mockResolvedValue({ request: mocks.request, stop: mocks.stop });
   mocks.ready.mockResolvedValue({ ready: true });
   mocks.request.mockResolvedValue({ ok: true });
+});
+
+describe("approved reset connection lifetime", () => {
+  const pin = () => ({
+    commandId: "c", agentDid, principal: orgDid, loopId: "loop", sessionKey,
+    expectedSessionId: "native", expiresAtMs: Date.now() + 60_000,
+  });
+
+  it.each(["aborted", "expired"])("never opens a connection for a grant already %s", async (fault) => {
+    const controller = new AbortController();
+    const grant = pin();
+    if (fault === "aborted") controller.abort();
+    else grant.expiresAtMs = Date.now() - 1;
+    await expect(executeApprovedSessionReset(grant, { getConfig: () => ({}), signal: controller.signal }))
+      .rejects.toMatchObject({ reason: "missing_scope" });
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it.each(["aborted", "expired", "throws"])("stops a connection whose startup %s before any privileged RPC", async (fault) => {
+    const controller = new AbortController();
+    const grant = pin();
+    mocks.ready.mockImplementation(async () => {
+      if (fault === "aborted") controller.abort();
+      if (fault === "expired") grant.expiresAtMs = Date.now() - 1;
+      if (fault === "throws") throw new Error("startup unavailable");
+      return { ready: true };
+    });
+    await expect(executeApprovedSessionReset(grant, { getConfig: () => ({}), signal: controller.signal })).rejects.toThrow();
+    expect(mocks.request).not.toHaveBeenCalled();
+    expect(mocks.stop).toHaveBeenCalled();
+  });
 });
 afterEach(() => {
   for (const dispose of cleanup.splice(0)) dispose();
@@ -84,8 +116,8 @@ async function fixture(principal = personalDid) {
     frame.countersignature = await signSessionCommandBody(buildSessionCommandBody(frame), ownerKey);
     return frame;
   }
-  async function start() {
-    const frame = await command();
+  async function start(overrides: Partial<SessionCommandFrame> = {}) {
+    const frame = await command(overrides);
     const outcome = executor.handleFrame(frame);
     await vi.waitFor(() => expect(published).toHaveBeenCalled());
     return { outcome, frame, card: published.mock.calls.at(-1)![0] };
@@ -116,6 +148,34 @@ async function fixture(principal = personalDid) {
 }
 
 describe("per-request reset operator approval", () => {
+  it.each(["unsigned", "expired", "misaddressed", "principal_mismatch", "missing_countersignature", "invalid_payload"])(
+    "does not stage authority for a command rejected as %s", async (reason) => {
+      const h = await fixture();
+      const overrides: Partial<SessionCommandFrame> = {};
+      if (reason === "expired") overrides.issuedAt = new Date(Date.now() - 600_000).toISOString();
+      if (reason === "misaddressed") overrides.to = "did:imajin:other-agent";
+      if (reason === "principal_mismatch") overrides.principal = orgDid;
+      if (reason === "invalid_payload") overrides.payload = { loopId: "loop", scope: "operator.admin" };
+      const frame = await h.command(overrides);
+      if (reason === "unsigned") delete frame.signature;
+      if (reason === "missing_countersignature") delete frame.countersignature;
+      expect(await h.executor.handleFrame(frame)).toMatchObject({ ok: false, reason });
+      expect(h.published).not.toHaveBeenCalled();
+      expect(mocks.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([10_000, 3_600_000])("caps a signed %dms request at the earlier command deadline or five minutes", async (ttl) => {
+    const h = await fixture();
+    const issuedAt = new Date().toISOString();
+    const expiresAt = new Date(Date.parse(issuedAt) + ttl).toISOString();
+    const { card, outcome } = await h.start({ issuedAt, expiresAt });
+    expect(card.detail.expiresAt).toBe(new Date(Date.parse(issuedAt) + Math.min(ttl, 300_000)).toISOString());
+    h.reset.dispose();
+    expect(await outcome).toMatchObject({ reason: "missing_scope" });
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
   it.each([personalDid, orgDid])("resets only after the acting operator %s signs this card, then retires admin", async (principal) => {
     const h = await fixture(principal);
     const { outcome, card, frame } = await h.start();
@@ -175,13 +235,14 @@ describe("per-request reset operator approval", () => {
     await h.signedOutcome("missing_scope");
   });
 
-  it.each(["replaced", "archived", "gone", "unserved"])("refuses a grant after its target or authority is %s", async (change) => {
+  it.each(["replaced", "archived", "gone", "unserved", "unverifiable"])("refuses a grant after its target or authority is %s", async (change) => {
     const h = await fixture();
     const { card, outcome } = await h.start();
     if (change === "replaced") h.rows[0].sessionId = "changed";
     if (change === "archived") h.rows[0].archived = true;
     if (change === "gone") h.rows.length = 0;
     if (change === "unserved") h.serviceOf.mockResolvedValue(false);
+    if (change === "unverifiable") h.serviceOf.mockRejectedValue(new Error("identity lookup unavailable"));
     await h.bridge.handleKernelDecision(await h.decision(card));
     expect(await outcome).toMatchObject({ reason: "missing_scope" });
     await h.signedOutcome("missing_scope");
@@ -208,16 +269,17 @@ describe("per-request reset operator approval", () => {
     expect(mocks.create).not.toHaveBeenCalled();
   });
 
-  it.each(["ready", "rpc", "unconfirmed"])("retires the request connection on %s failure and signs the refusal", async (fault) => {
+  it.each(["ready", "scope", "rpc", "unconfirmed"])("retires the request connection on %s failure and signs the refusal", async (fault) => {
     const h = await fixture();
     if (fault === "ready") mocks.ready.mockResolvedValue({ ready: false });
+    if (fault === "scope") mocks.request.mockRejectedValue(new Error("FORBIDDEN: missing scope: operator.admin"));
     if (fault === "rpc") mocks.request.mockRejectedValue(new Error("private gateway diagnostic"));
     if (fault === "unconfirmed") mocks.request.mockResolvedValue({});
     const { card, outcome } = await h.start();
     await h.bridge.handleKernelDecision(await h.decision(card));
     expect(await outcome).toMatchObject({ ok: false });
     expect(mocks.stop).toHaveBeenCalledOnce();
-    const payload = await h.signedOutcome(fault === "ready" ? "missing_scope" : "gateway_error");
+    const payload = await h.signedOutcome(fault === "ready" || fault === "scope" ? "missing_scope" : "gateway_error");
     expect(JSON.stringify(payload)).not.toContain("private gateway diagnostic");
   });
 });
@@ -229,7 +291,7 @@ describe("reset source guards", () => {
     const reset = createSessionResetApprovals({ agentDid, operatorDid: orgDid,
       gateway: { list: async () => rows }, isServiceOf: async () => true, execute });
     cleanup.push(() => reset.dispose());
-    const cards: any[] = [];
+    const cards: ApprovalSourceRequest[] = [];
     const input: SessionResetRequest = { commandId: "c", agentDid, principal: orgDid,
       loopId: "loop", sessionKey, expiresAtMs: Date.now() + 60_000 };
     return { reset, execute, rows, cards, input };
@@ -274,6 +336,18 @@ describe("reset source guards", () => {
     expect(await h.reset.source.resolve(card.proposalId, "approve", "other-revision")).toEqual({ applied: true });
     expect(await outcome).toMatchObject({ reason: "missing_scope" });
     expect(await h.reset.source.resolve(card.proposalId, "approve", card.sourceRevision)).toEqual({ applied: false });
+    expect(h.execute).not.toHaveBeenCalled();
+  });
+
+  it("bounds the pending queue and fails closed when capacity is reached", async () => {
+    const h = source();
+    h.reset.source.subscribe((card) => h.cards.push(card));
+    const outcomes = Array.from({ length: 128 }, (_, i) =>
+      h.reset.request({ ...h.input, commandId: `pending-${i}` }).catch((error: unknown) => error));
+    await vi.waitFor(() => expect(h.cards).toHaveLength(128));
+    await expect(h.reset.request(h.input)).rejects.toMatchObject({ reason: "missing_scope" });
+    h.reset.dispose();
+    await Promise.all(outcomes);
     expect(h.execute).not.toHaveBeenCalled();
   });
 });

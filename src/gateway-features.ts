@@ -117,10 +117,13 @@ function createSessionCommands(
   loopLifecycle: LoopLifecycle | undefined,
   wsService: ImajinWsService,
   approvalExecutions: ApprovalExecutionRegistry,
-  sessionGateway: LoopbackSessionGateway | undefined,
-  inventory: SessionInventory | undefined,
-  resetApprovals: SessionResetApprovals | undefined,
+  local: {
+    sessionGateway?: LoopbackSessionGateway;
+    inventory?: SessionInventory;
+    resetApprovals?: SessionResetApprovals;
+  },
 ): SessionCommandExecutor | undefined {
+  const { sessionGateway, inventory, resetApprovals } = local;
   const keypairPath = config.keypairPath;
   if (!keypairPath && !config.signer) return undefined;
   let sessionCommandExecutor: SessionCommandExecutor | undefined;
@@ -207,7 +210,7 @@ export function registerGatewayFeatures(
   // Opt-in; needs the agent DID + a pinned kernel command-signing key.
   const sessionCommandExecutor = createSessionCommands(
     config, client, loopLifecycle, wsService, approvalExecutions,
-    sessionGateway, inventory, resetApprovals,
+    { sessionGateway, inventory, resetApprovals },
   );
 
   // Gateway approvals bridge (#24): publishes staged Gateway system-agent

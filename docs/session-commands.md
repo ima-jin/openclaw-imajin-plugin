@@ -66,7 +66,7 @@ defaults to `issuedAt + 5 min`.
 | `session.abort` | `{ loopId, runId? }` | locally resolved `chat.abort` (`operator.write`) |
 | `session.spawn` | `{ task, parentLoopId?, label?, agentId?, group?, model? }` | `sessions.create` (`operator.write`), `idempotencyKey = commandId` |
 | `session.archive` | `{ loopId }` | `sessions.patch({key,expectedSessionId,archived:true})` (`operator.write`) |
-| `session.reset` | `{ loopId }` | `sessions.reset({key,expectedSessionId,reason:"reset"})` (`operator.admin`; rejected on the production connection) |
+| `session.reset` | `{ loopId }` | per-request /jin operator approval, then `sessions.reset({key,expectedSessionId,reason:"reset"})` on a one-shot `operator.admin` connection |
 | `session.label` | `{ loopId, label }` | `sessions.patch({key,expectedSessionId,label})` (`operator.write`) |
 | `session.history` | `{ loopId }` | local `chat.history({sessionKey,limit:20,maxBytes:65536})`, publishes typed signed loop output |
 
@@ -91,7 +91,7 @@ lineage registration and produces a failure, not a claim that no child ran.
 
 `allow-always` is unreachable, and `sessions.create` is never sent
 `permissionMode` / `toolOverrides` / `execNode` / `incognito`, so a remote command
-does not request `operator.admin`. The shared loopback connection starts for
+does not request `operator.admin` on the shared connection. That connection starts for
 inventory when loops are enabled, retaining scopes `operator.write` +
 `operator.approvals` (`operator.write` implies read in OpenClaw).
 
@@ -116,17 +116,48 @@ a missing session. Extra payload fields (including local session keys) are
 rejected for the four new command types. Labels must be nonblank, at most 256
 characters. Every success/rejection uses the same signed attestation chain.
 
-**Reset limitation:** published `openclaw@2026.9.5` and `@2026.10.5` classify
+### Per-request reset approval (#115)
+
+Published `openclaw@2026.9.5` and `@2026.10.5` classify
 `sessions.reset` as `operator.admin` (`dist/method-scopes-*.mjs` and
-`core-method-policy-*.mjs`). The plugin does **not** hold or request that scope:
-reset attests `missing_scope` with a static, explicit reason and makes no reset
-RPC. Archive/label are verified write-scope mutations in
-`session-method-scopes-base-*.mjs`. No scope escalation or `sessions.delete`.
-`session.reset` remains registered and returns the signed refusal; a successful
-operator-approved reset path waits on
-[plugin#115](https://github.com/ima-jin/openclaw-imajin-plugin/issues/115),
-a native sub-issue of #109. Tests use only the production
-`["operator.write","operator.approvals"]` scopes, never an admin-enabled fake.
+`core-method-policy-*.mjs`). The shared session connection remains exactly
+`operator.write` + `operator.approvals`; even an injected scope list cannot
+enable reset there. No new standing config scope is introduced.
+
+With both `sessionCommands.enabled` and the existing approvals bridge enabled,
+each verified reset stages a `session-reset:once` card on **/jin → Operator
+approvals**. This internal source needs no `approvals.sources` entry. The
+command's acting `principal` must equal `approvals.operatorDid` (an organization
+DID when acting as that organization), in addition to the existing `actAs` and
+`serviceOf` checks. A personal-session DID is never substituted for an acting
+organization.
+
+The signed card binds the command ID, agent DID, acting principal, loop ID,
+method/scope, native `expectedSessionId`, target-key hash and expiry. Raw local
+session keys never leave the plugin. The bridge requires the operator's own
+Ed25519 countersignature for this source **even when**
+`requireOperatorCountersignature` is false, checks the exact staged content hash,
+and recomputes the current hash. The source rechecks service ownership and the
+active native session immediately before consuming the grant.
+
+Only that approve leg opens a dedicated loopback `operator.admin` connection,
+issues **one** `sessions.reset` with the reviewed native ID and `reason:"reset"`,
+and closes the connection in `finally` on success or failure. There is no config
+write, shell command, standing admin client or grant reusable by a later reset.
+The Gateway's `expectedSessionId` guard rejects replacement between recheck and
+RPC. Archive/label still use their existing write-scope paths; no
+`sessions.delete` call is added.
+
+A request waits at most until the earlier of its signed expiry and
+`issuedAt + 5 min`. Denial, withdrawal, expiry, changed target/ownership,
+unavailable bridge and card-publication failure never open admin and attest
+`loop.session.reset.failed` with `reason:"missing_scope"` and actionable
+`detail` pointing to /jin Operator approvals. A missing native session is
+`session_not_found`; other Gateway execution errors remain redacted
+`gateway_error`. Both success and refusal use the existing signed command
+attestation, with `commandId` joining the approval card to its outcome.
+Pending requests are bounded to 128 and memory-only: plugin replacement or
+restart cannot restore privileged authority; submit a fresh reset wish.
 
 When an active thread is first inventoried (or reset to a new native ID),
 recent history is backfilled. On thread open, the kernel can send a signed

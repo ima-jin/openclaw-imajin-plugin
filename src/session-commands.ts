@@ -622,6 +622,18 @@ export function createSessionCommandExecutor(
     result.childLoopId = child.loopId;
   }
 
+  async function reset(command: SessionCommandFrame, sessionKey: string, loopId: string): Promise<void> {
+    if (!deps.resetWithApproval) return deps.gateway.reset({ sessionKey });
+    await deps.resetWithApproval({
+      commandId: command.commandId, agentDid: config.agentDid, principal: command.principal,
+      loopId, sessionKey,
+      expiresAtMs: Math.min(
+        command.expiresAt ? Date.parse(command.expiresAt) : Infinity,
+        Date.parse(command.issuedAt) + DEFAULT_COMMAND_TTL_MS,
+      ),
+    });
+  }
+
   async function lifecycle(command: SessionCommandFrame, p: CommandPayload, result: ExecutionResult): Promise<void> {
     const allowed = command.type === "session.label" ? ["loopId", "label"] : ["loopId"];
     if (Object.keys(p).some((key) => !allowed.includes(key))) invalid("unsupported lifecycle payload field");
@@ -643,18 +655,7 @@ export function createSessionCommandExecutor(
     } else if (command.type === "session.label") {
       await deps.gateway.label({ sessionKey: target.sessionKey, label: p.label as string });
     } else {
-      if (deps.resetWithApproval) {
-        await deps.resetWithApproval({
-          commandId: command.commandId, agentDid: config.agentDid, principal: command.principal,
-          loopId: target.loopId, sessionKey: target.sessionKey,
-          expiresAtMs: Math.min(
-            command.expiresAt ? Date.parse(command.expiresAt) : Infinity,
-            Date.parse(command.issuedAt) + DEFAULT_COMMAND_TTL_MS,
-          ),
-        });
-      } else {
-        await deps.gateway.reset({ sessionKey: target.sessionKey });
-      }
+      await reset(command, target.sessionKey, target.loopId);
     }
     // A refresh failure cannot turn a committed mutation into a failed command.
     void deps.refreshInventory?.().catch(() => log.warn("session inventory refresh unavailable"));
