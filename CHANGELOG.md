@@ -242,3 +242,5 @@
   `imajin_status` shows `outcome: ok` with your brains listed. This release does
   not touch Gateway config; see README "Retiring the static provider blocks".
 
+
+<!-- Track identity reload and retry coverage for #178. -->
