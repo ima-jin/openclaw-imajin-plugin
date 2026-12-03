@@ -135,6 +135,81 @@ describe("decision-child merge-side permission boundary (#101)", () => {
   });
 });
 
+describe("curl/raw HTTP wake merge gate (#149)", () => {
+  const api = "https://api.github.com";
+  const merge = `${api}/repos/fixture/repo/pulls/101/merge`;
+  const curlGraph = (document: string) =>
+    `curl --request POST ${api}/graphql --data '${JSON.stringify({ query: document })}'`;
+  const mutations = [
+    `curl -X PUT ${merge}`,
+    `curl --request=PUT ${merge}`,
+    curlGraph(query("mergePullRequest")),
+    curlGraph(query("enqueuePullRequest")),
+  ];
+  const documents = [
+    `query { viewer { login } } ${query("mergePullRequest")}`,
+    `{ viewer { login } } ${query("enqueuePullRequest")}`,
+    `query { viewer { login } } ${query("mergePullRequest").replace("mutation", "MUTATION")}`,
+    `# comment\n${query("enqueuePullRequest")}`,
+    `query { viewer { login } }\n# comment\n${query("mergePullRequest")}`,
+    "query { viewer { ...Rule } } fragment Rule on User { mutation { login } }",
+    "query { viewer { ...Rule } } fragment Rule on User { MUTATION { login } }",
+    "query { viewer { login } }\n# mutation",
+    "subscription { viewer { login } }",
+    "query { viewer { login } } SUBSCRIPTION S { viewer { login } }",
+  ];
+
+  describe.each([
+    { context: "without a ticket grading block", resolved: false },
+    { context: "with a resolved ticket grading block", resolved: true },
+  ])("$context", ({ resolved }) => {
+    async function curlGate(command: string) {
+      const { source, block } = await fixture();
+      source.pullRequest.mockClear();
+      const result = await gateDecisionMutation(exec(command), resolved ? [block] : undefined, source, "/usr/bin/gh");
+      expect(source.pullRequest).not.toHaveBeenCalled();
+      return result;
+    }
+
+    it.each(mutations)("refuses REST merge and GraphQL merge/enqueue: %s", async (command) => {
+      expect(await curlGate(command)).toMatchObject({ block: true });
+    });
+
+    it.each(documents)("refuses mutation/subscription words anywhere in a GraphQL document: %s", async (document) => {
+      expect(await curlGate(curlGraph(document))).toMatchObject({ block: true });
+    });
+  });
+
+  it.each([
+    {
+      curl: `curl ${api}/repos/fixture/repo/pulls/101`,
+      gh: "gh api repos/fixture/repo/pulls/101",
+    },
+    {
+      curl: `curl -X GET ${merge}`,
+      gh: "gh api repos/fixture/repo/pulls/101/merge -X GET",
+    },
+    {
+      curl: `curl --request=GET ${merge}`,
+      gh: "gh api repos/fixture/repo/pulls/101/merge --method=GET",
+    },
+    {
+      curl: curlGraph("query { viewer { login } }"),
+      gh: "gh api graphql -f 'query=query { viewer { login } }'",
+    },
+    {
+      curl: curlGraph("{ viewer { login } }"),
+      gh: "gh api graphql -f 'query={ viewer { login } }'",
+    },
+  ])("leaves read-only curl calls alone like the gh branch, without a ticket: $curl", async ({ curl, gh }) => {
+    const { source } = gradingFixture();
+    const gate = (command: string) => gateDecisionMutation(exec(command), undefined, source, "/usr/bin/gh");
+    expect(await gate(gh)).toBeUndefined();
+    expect(await gate(curl)).toBeUndefined();
+    expect(source.pullRequest).not.toHaveBeenCalled();
+  });
+});
+
 describe("1. GraphQL endpoint goes through the strict GraphQL check only", () => {
   const document = 'mutation{addPullRequestReview(input:{pullRequestId:"PR_fixture101",event:APPROVE}){clientMutationId}}';
   const endpoints = ["graphql", "/graphql", "https://api.github.com/graphql"];
