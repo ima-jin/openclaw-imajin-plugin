@@ -9,6 +9,7 @@
   Unavailable agents fail closed with agent-specific safe diagnostics; old
   sockets/resources retire, recovered agents regain their own resources, and
   admitted HTTP/inference requests retain their original identity.
+- Per-request operator approval for session reset is being implemented (#115).
 - **Agent-signed Anthropic doorway (imajin-ai#3198).** Kernel connector metadata
   selects OpenAI-compatible or Anthropic-messages passthrough routes in the
   `imajin/*` catalog. Discovery uses each agent's own app JWT and configured
