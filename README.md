@@ -1,5 +1,7 @@
 # @openclaw/imajin-plugin
 
+Licensed under [Apache-2.0](LICENSE).
+
 **identity and authority for AI agents.**
 
 OpenClaw plugin for [Imajin](https://imajin.ai), the trust layer for AI agents.
