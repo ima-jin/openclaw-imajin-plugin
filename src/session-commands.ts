@@ -53,6 +53,7 @@ import { SessionGatewayFailure } from "./session-command-gateway.js";
 import { createLoopTracker, type LoopTracker, type LocalLoopTarget, isPrimarySessionKey } from "./loop-tracker.js";
 import { ApprovalExecutionRegistry } from "./approval-execution.js";
 import type { ImajinSigner } from "./client.js";
+import type { SessionResetRequest } from "./session-reset-approval.js";
 
 export const SESSION_COMMAND_TYPES = [
   "session.send",
@@ -320,6 +321,7 @@ export interface SessionCommandExecutorConfig {
 
 export interface SessionCommandExecutorDeps {
   gateway: SessionGateway;
+  resetWithApproval?: (request: SessionResetRequest) => Promise<void>;
   publishHistory?: (loopId: string) => Promise<void>;
   refreshInventory?: () => Promise<void>;
   /** The plugin's live, local-only lifecycle registry. */
@@ -641,7 +643,18 @@ export function createSessionCommandExecutor(
     } else if (command.type === "session.label") {
       await deps.gateway.label({ sessionKey: target.sessionKey, label: p.label as string });
     } else {
-      await deps.gateway.reset({ sessionKey: target.sessionKey });
+      if (deps.resetWithApproval) {
+        await deps.resetWithApproval({
+          commandId: command.commandId, agentDid: config.agentDid, principal: command.principal,
+          loopId: target.loopId, sessionKey: target.sessionKey,
+          expiresAtMs: Math.min(
+            command.expiresAt ? Date.parse(command.expiresAt) : Infinity,
+            Date.parse(command.issuedAt) + DEFAULT_COMMAND_TTL_MS,
+          ),
+        });
+      } else {
+        await deps.gateway.reset({ sessionKey: target.sessionKey });
+      }
     }
     // A refresh failure cannot turn a committed mutation into a failed command.
     void deps.refreshInventory?.().catch(() => log.warn("session inventory refresh unavailable"));

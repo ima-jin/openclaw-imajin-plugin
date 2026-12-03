@@ -11,6 +11,7 @@ import { createLoopbackSessionGateway, type LoopbackSessionGateway } from "./ses
 import type { SessionInventory } from "./session-inventory.js";
 import { ApprovalExecutionRegistry } from "./approval-execution.js";
 import type { RegistrationLifecycle } from "./registration-lifecycle.js";
+import { createSessionResetApprovals, executeApprovedSessionReset, type SessionResetApprovals } from "./session-reset-approval.js";
 
 /** `plugins.entries.imajin.config.approvalBridge` (openclaw.json, #1816). */
 export interface ApprovalBridgeSettings {
@@ -118,6 +119,7 @@ function createSessionCommands(
   approvalExecutions: ApprovalExecutionRegistry,
   sessionGateway: LoopbackSessionGateway | undefined,
   inventory: SessionInventory | undefined,
+  resetApprovals: SessionResetApprovals | undefined,
 ): SessionCommandExecutor | undefined {
   const keypairPath = config.keypairPath;
   if (!keypairPath && !config.signer) return undefined;
@@ -142,6 +144,7 @@ function createSessionCommands(
         },
         {
           gateway: sessionGateway.gateway,
+          resetWithApproval: resetApprovals?.request,
           publishHistory: inventory?.history,
           refreshInventory: inventory?.refresh,
           loopTracker: loopLifecycle?.tracker,
@@ -186,6 +189,17 @@ export function registerGatewayFeatures(
   }
   const approvalExecutions = new ApprovalExecutionRegistry();
   const approvalBridge = createApprovalBridge(api, config, wsService, approvalExecutions);
+  const resetApprovals = sessionGateway && config.did && config.sessionCommands?.enabled &&
+    config.sessionCommands.kernelPublicKeyHex && config.approvals?.enabled && config.approvals.operatorDid
+    ? createSessionResetApprovals({
+      agentDid: config.did, operatorDid: config.approvals.operatorDid, gateway: sessionGateway.gateway,
+      isServiceOf: async (principal) => (await client.getServiceOf(config.did!))?.includes(principal) === true,
+      execute: (pin) => executeApprovedSessionReset(pin, {
+        getConfig: () => api.runtime?.config?.current?.() ?? api.config ?? {},
+        signal: lifecycle.signal,
+      }),
+    }) : undefined;
+  if (resetApprovals) lifecycle.add(() => resetApprovals.dispose());
 
   // Session command executor (#51): signed, DID-addressed session commands
   // arrive over this same outbound WS, are verified, executed against the
@@ -193,7 +207,7 @@ export function registerGatewayFeatures(
   // Opt-in; needs the agent DID + a pinned kernel command-signing key.
   const sessionCommandExecutor = createSessionCommands(
     config, client, loopLifecycle, wsService, approvalExecutions,
-    sessionGateway, inventory,
+    sessionGateway, inventory, resetApprovals,
   );
 
   // Gateway approvals bridge (#24): publishes staged Gateway system-agent
@@ -206,6 +220,7 @@ export function registerGatewayFeatures(
   let approvalsBridgeFrameHandler: ((frame: unknown) => void) | undefined;
   const approvalsBridgeReady = startGatewayApprovalsBridge(api, config.approvals, {
     signal: lifecycle.signal,
+    sessionResetSource: resetApprovals?.source,
     did: config.did,
     keypairPath: config.keypairPath,
     signer: config.signer,

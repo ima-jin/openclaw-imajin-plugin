@@ -1,0 +1,279 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { randomBytes } from "node:crypto";
+import * as ed from "@noble/ed25519";
+import { canonicalize, verifyMessage } from "./approval-bridge.js";
+import { GatewayApprovalsBridge, KernelNotifyError, type KernelApprovalRequestedPayload, type KernelBusEventFrame } from "./gateway-approvals-bridge.js";
+import { createSessionResetApprovals, executeApprovedSessionReset, type SessionResetRequest } from "./session-reset-approval.js";
+import { createSessionGateway, type GatewaySession } from "./session-command-gateway.js";
+import { buildSessionCommandBody, createSessionCommandAttester, createSessionCommandExecutor, signSessionCommandBody, type SessionCommandFrame } from "./session-commands.js";
+import { createLoopTracker } from "./loop-tracker.js";
+
+const mocks = vi.hoisted(() => ({ create: vi.fn(), ready: vi.fn(), request: vi.fn(), stop: vi.fn() }));
+vi.mock("./gateway-operator-client.js", () => ({ createOperatorGatewayClient: mocks.create }));
+vi.mock("openclaw/plugin-sdk/gateway-runtime", () => ({ startGatewayClientWhenEventLoopReady: mocks.ready }));
+const cleanup: Array<() => void> = [];
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.create.mockResolvedValue({ request: mocks.request, stop: mocks.stop });
+  mocks.ready.mockResolvedValue({ ready: true });
+  mocks.request.mockResolvedValue({ ok: true });
+});
+afterEach(() => {
+  for (const dispose of cleanup.splice(0)) dispose();
+  vi.useRealTimers();
+});
+
+const agentDid = "did:imajin:agent";
+const personalDid = "did:imajin:person";
+const orgDid = "did:imajin:business";
+const sessionKey = "agent:main:dashboard";
+const silent = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+async function fixture(principal = personalDid) {
+  const ownerKey = randomBytes(32).toString("hex");
+  const kernelKey = randomBytes(32).toString("hex");
+  const agentKey = randomBytes(32).toString("hex");
+  const rows: GatewaySession[] = [{ key: sessionKey, sessionId: "native-before" }];
+  const tracker = createLoopTracker({ did: agentDid, emit: () => {} });
+  tracker.onSessionSnapshot(rows[0]);
+  const loopId = tracker.lookupSession(sessionKey)!.loopId;
+  const read = vi.fn(async () => ({ sessions: structuredClone(rows) }));
+  const gateway = createSessionGateway(read);
+  const signal = new AbortController();
+  const serviceOf = vi.fn(async () => true);
+  const reset = createSessionResetApprovals({
+    agentDid, operatorDid: principal, gateway, isServiceOf: serviceOf,
+    execute: (pin) => executeApprovedSessionReset(pin, { getConfig: () => ({}), signal: signal.signal }),
+  });
+  cleanup.push(() => { reset.dispose(); signal.abort(); });
+  mocks.request.mockImplementation(async (_method: string, params: Record<string, unknown>) => {
+    expect(params.expectedSessionId).toBe(rows[0].sessionId);
+    rows[0].sessionId = "native-after";
+    return { ok: true };
+  });
+  const sent = vi.fn();
+  const signer = { did: agentDid, signChallenge: async (message: string) =>
+    Buffer.from(await ed.signAsync(new TextEncoder().encode(message), Buffer.from(agentKey, "hex"))).toString("hex") };
+  const attester = createSessionCommandAttester({ did: agentDid, signer, send: sent });
+  const probe: SessionCommandFrame = {
+    type: "session.reset", commandId: "reset-1", to: agentDid, principal,
+    issuer: "did:imajin:kernel", issuedAt: new Date().toISOString(), payload: { loopId },
+  };
+  const kernelSignature = await signSessionCommandBody(buildSessionCommandBody(probe), kernelKey);
+  const ownerSignature = await signSessionCommandBody(buildSessionCommandBody(probe), ownerKey);
+  const executor = createSessionCommandExecutor({
+    agentDid, kernelPublicKeyHex: kernelSignature.keyId, allowedPrincipal: principal,
+  }, {
+    gateway, loopTracker: tracker, resetWithApproval: reset.request, attest: attester,
+    resolveServiceOf: async () => [principal], resolvePublicKey: async () => ownerSignature.keyId, logger: silent,
+  });
+  const published = vi.fn(async (_payload: KernelApprovalRequestedPayload) => {});
+  const bridge = new GatewayApprovalsBridge({
+    agentDid, operatorDid: principal, agentPrivateKeyHex: agentKey,
+    // Legacy bridge setting must NEVER permit an unsigned reset grant.
+    requireOperatorCountersignature: false,
+  }, new Map([[reset.source.id, reset.source]]), {
+    publishApprovalRequested: published, publishMismatch: vi.fn(),
+  }, silent, { resolveOperatorPublicKey: async () => ownerSignature.keyId }, undefined,
+  { publishRetryDelaysMs: [] });
+  cleanup.push(() => bridge.dispose());
+  let sequence = 0;
+  async function command(overrides: Partial<SessionCommandFrame> = {}) {
+    const frame = { ...probe, commandId: `reset-${++sequence}`, issuedAt: new Date().toISOString(), ...overrides };
+    frame.signature = await signSessionCommandBody(buildSessionCommandBody(frame), kernelKey);
+    frame.countersignature = await signSessionCommandBody(buildSessionCommandBody(frame), ownerKey);
+    return frame;
+  }
+  async function start() {
+    const frame = await command();
+    const outcome = executor.handleFrame(frame);
+    await vi.waitFor(() => expect(published).toHaveBeenCalled());
+    return { outcome, frame, card: published.mock.calls.at(-1)![0] };
+  }
+  async function decision(card: KernelApprovalRequestedPayload, decision = "approve"): Promise<KernelBusEventFrame> {
+    const fields = { contentHash: card.contentHash.slice(7), decision, decidedAt: new Date().toISOString() };
+    const sig = Buffer.from(await ed.signAsync(
+      new TextEncoder().encode(canonicalize(fields)), Buffer.from(ownerKey, "hex"),
+    )).toString("hex");
+    return {
+      type: "bus_event", eventType: "operator.approval.decided", issuer: principal, subject: agentDid, scope: "operator",
+      payload: { ...fields, contentHash: card.contentHash, proposalId: card.proposalId, decidedBy: principal,
+        operatorSignature: { keyId: ownerSignature.keyId, alg: "ed25519", sig } },
+    };
+  }
+  async function signedOutcome(reason?: string) {
+    await vi.waitFor(() => expect(sent).toHaveBeenCalledOnce());
+    const attestation = sent.mock.calls[0][0].attestation;
+    expect(attestation.payload).toMatchObject({
+      command: "session.reset", principal, loopId, outcome: reason ? "failed" : "completed",
+      ...(reason ? { reason } : {}),
+    });
+    const pub = Buffer.from(await ed.getPublicKeyAsync(Buffer.from(agentKey, "hex"))).toString("hex");
+    expect(await verifyMessage(attestation, pub)).toBe(true);
+    return attestation.payload;
+  }
+  return { reset, bridge, start, decision, rows, sent, read, serviceOf, command, executor, published, signedOutcome };
+}
+
+describe("per-request reset operator approval", () => {
+  it.each([personalDid, orgDid])("resets only after the acting operator %s signs this card, then retires admin", async (principal) => {
+    const h = await fixture(principal);
+    const { outcome, card, frame } = await h.start();
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(h.sent).not.toHaveBeenCalled();
+    expect(card).toMatchObject({
+      source: "session-reset", kind: "session-reset:once",
+      detail: { commandId: frame.commandId, principal, method: "sessions.reset", requiredScope: "operator.admin",
+        expectedSessionId: "native-before" },
+    });
+    expect(JSON.stringify(card)).not.toContain(sessionKey);
+    const grant = await h.decision(card);
+    await Promise.all([h.bridge.handleKernelDecision(grant), h.bridge.handleKernelDecision(grant)]);
+    expect(await outcome).toMatchObject({ ok: true });
+    expect(h.rows[0].sessionId).toBe("native-after");
+    expect(mocks.create).toHaveBeenCalledOnce();
+    expect(mocks.create.mock.calls[0][0].scopes).toEqual(["operator.admin"]);
+    expect(mocks.request).toHaveBeenCalledOnce();
+    expect(mocks.request).toHaveBeenCalledWith("sessions.reset", {
+      key: sessionKey, expectedSessionId: "native-before", reason: "reset",
+    });
+    expect(mocks.stop).toHaveBeenCalledOnce();
+    await h.signedOutcome();
+    await h.bridge.handleKernelDecision(grant);
+    expect(await h.executor.handleFrame(frame)).toMatchObject({ reason: "replayed" });
+    expect(mocks.create).toHaveBeenCalledOnce();
+    const second = h.executor.handleFrame(await h.command());
+    await vi.waitFor(() => expect(h.published).toHaveBeenCalledTimes(2));
+    expect(mocks.create).toHaveBeenCalledOnce(); // no standing grant for the next reset
+    h.reset.dispose();
+    expect(await second).toMatchObject({ reason: "missing_scope" });
+  });
+
+  it.each(["deny", "withdrawn"])("preserves a signed missing_scope with actionable /jin detail after %s", async (decision) => {
+    const h = await fixture();
+    const { card, outcome } = await h.start();
+    await h.bridge.handleKernelDecision(await h.decision(card, decision));
+    expect(await outcome).toMatchObject({ reason: "missing_scope" });
+    expect(await h.signedOutcome("missing_scope")).toMatchObject({ detail: expect.stringContaining("/jin") });
+    expect(h.rows[0].sessionId).toBe("native-before");
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it.each(["unsigned", "wrong operator", "wrong key", "wrong hash", "wrong proposal"])("refuses a %s approval without admin authority", async (fault) => {
+    const h = await fixture(orgDid);
+    const { card, outcome } = await h.start();
+    const grant = await h.decision(card);
+    if (fault === "unsigned") delete grant.payload!.operatorSignature;
+    if (fault === "wrong operator") grant.issuer = personalDid;
+    if (fault === "wrong key") (grant.payload!.operatorSignature as { keyId: string }).keyId = randomBytes(32).toString("hex");
+    if (fault === "wrong hash") grant.payload!.contentHash = `sha256:${"0".repeat(64)}`;
+    if (fault === "wrong proposal") grant.payload!.proposalId = "another-request";
+    await h.bridge.handleKernelDecision(grant);
+    expect(mocks.create).not.toHaveBeenCalled();
+    h.reset.dispose();
+    expect(await outcome).toMatchObject({ reason: "missing_scope" });
+    await h.signedOutcome("missing_scope");
+  });
+
+  it.each(["replaced", "archived", "gone", "unserved"])("refuses a grant after its target or authority is %s", async (change) => {
+    const h = await fixture();
+    const { card, outcome } = await h.start();
+    if (change === "replaced") h.rows[0].sessionId = "changed";
+    if (change === "archived") h.rows[0].archived = true;
+    if (change === "gone") h.rows.length = 0;
+    if (change === "unserved") h.serviceOf.mockResolvedValue(false);
+    await h.bridge.handleKernelDecision(await h.decision(card));
+    expect(await outcome).toMatchObject({ reason: "missing_scope" });
+    await h.signedOutcome("missing_scope");
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("expires without a grant and never accepts a late decision", async () => {
+    const h = await fixture();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const { card, outcome } = await h.start();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(await outcome).toMatchObject({ reason: "missing_scope" });
+    await h.bridge.handleKernelDecision(await h.decision(card));
+    expect(mocks.create).not.toHaveBeenCalled();
+    await h.signedOutcome("missing_scope");
+  });
+
+  it("attests card publication failure without opening admin", async () => {
+    const h = await fixture();
+    h.published.mockRejectedValue(new KernelNotifyError(400, "card rejected"));
+    const { outcome } = await h.start();
+    expect(await outcome).toMatchObject({ reason: "missing_scope" });
+    await h.signedOutcome("missing_scope");
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it.each(["ready", "rpc", "unconfirmed"])("retires the request connection on %s failure and signs the refusal", async (fault) => {
+    const h = await fixture();
+    if (fault === "ready") mocks.ready.mockResolvedValue({ ready: false });
+    if (fault === "rpc") mocks.request.mockRejectedValue(new Error("private gateway diagnostic"));
+    if (fault === "unconfirmed") mocks.request.mockResolvedValue({});
+    const { card, outcome } = await h.start();
+    await h.bridge.handleKernelDecision(await h.decision(card));
+    expect(await outcome).toMatchObject({ ok: false });
+    expect(mocks.stop).toHaveBeenCalledOnce();
+    const payload = await h.signedOutcome(fault === "ready" ? "missing_scope" : "gateway_error");
+    expect(JSON.stringify(payload)).not.toContain("private gateway diagnostic");
+  });
+});
+
+describe("reset source guards", () => {
+  function source() {
+    const execute = vi.fn(async () => {});
+    const rows: GatewaySession[] = [{ key: sessionKey, sessionId: "native" }];
+    const reset = createSessionResetApprovals({ agentDid, operatorDid: orgDid,
+      gateway: { list: async () => rows }, isServiceOf: async () => true, execute });
+    cleanup.push(() => reset.dispose());
+    const cards: any[] = [];
+    const input: SessionResetRequest = { commandId: "c", agentDid, principal: orgDid,
+      loopId: "loop", sessionKey, expiresAtMs: Date.now() + 60_000 };
+    return { reset, execute, rows, cards, input };
+  }
+
+  it("fails immediately if the bridge is unavailable or stopped", async () => {
+    const h = source();
+    await expect(h.reset.request(h.input)).rejects.toMatchObject({ reason: "missing_scope" });
+    h.reset.source.subscribe(() => {});
+    h.reset.dispose();
+    await expect(h.reset.request(h.input)).rejects.toMatchObject({ reason: "missing_scope" });
+    expect(h.execute).not.toHaveBeenCalled();
+  });
+
+  it.each(["principal", "agentDid", "expired", "nan", "missing", "duplicate"])("fails closed for %s input", async (fault) => {
+    const h = source();
+    h.reset.source.subscribe((card) => h.cards.push(card));
+    if (fault === "principal") h.input.principal = personalDid;
+    if (fault === "agentDid") h.input.agentDid = "did:imajin:other";
+    if (fault === "expired") h.input.expiresAtMs = Date.now() - 1;
+    if (fault === "nan") h.input.expiresAtMs = NaN;
+    if (fault === "missing") h.rows.length = 0;
+    let first: Promise<unknown> | undefined;
+    if (fault === "duplicate") {
+      first = h.reset.request(h.input).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(h.cards).toHaveLength(1));
+    }
+    await expect(h.reset.request(h.input)).rejects.toMatchObject({
+      reason: fault === "missing" ? "session_not_found" : "missing_scope",
+    });
+    h.reset.dispose();
+    await first;
+    expect(h.execute).not.toHaveBeenCalled();
+  });
+
+  it("does not reuse a consumed request or accept another revision", async () => {
+    const h = source();
+    h.reset.source.subscribe((card) => h.cards.push(card));
+    const outcome = h.reset.request(h.input).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(h.cards).toHaveLength(1));
+    const card = h.cards[0];
+    expect(await h.reset.source.resolve(card.proposalId, "approve", "other-revision")).toEqual({ applied: true });
+    expect(await outcome).toMatchObject({ reason: "missing_scope" });
+    expect(await h.reset.source.resolve(card.proposalId, "approve", card.sourceRevision)).toEqual({ applied: false });
+    expect(h.execute).not.toHaveBeenCalled();
+  });
+});

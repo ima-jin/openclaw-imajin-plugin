@@ -58,7 +58,7 @@ function setup(auth?: { serviceOf: string[] | null }) {
     if (method === "sessions.patch") Object.assign(rows.find((s) => s.key === params.key)!, params);
     return {};
   });
-  const gateway = createSessionGateway(request, ["operator.write", "operator.approvals"]);
+  const gateway = createSessionGateway(request);
   const inventory = createSessionInventory({ gateway, tracker, sender: { publish: vi.fn(), idle: async () => {} } });
   const ws = { send: vi.fn((_frame: any) => {}) };
   const executor = createSessionCommandExecutor({ agentDid: agent, kernelDid: issuer, kernelPublicKeyHex, allowedPrincipal: principal }, {

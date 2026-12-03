@@ -1532,7 +1532,7 @@ export class GatewayApprovalsBridge {
       return { ok: false, error: `malformed operatorSignature: ${parsed.error}` };
     }
     if (!parsed.value) {
-      if (this.config.requireOperatorCountersignature || tracked.sourceId === "imajin-catalog") {
+      if (this.config.requireOperatorCountersignature || tracked.sourceId === "imajin-catalog" || tracked.sourceId === "session-reset") {
         return { ok: false, error: "operatorSignature is required on this bridge but was not supplied" };
       }
       return { ok: true };
@@ -1699,6 +1699,8 @@ export function createHttpKernelNotifyClient(opts: {
 }
 
 export interface StartGatewayApprovalsBridgeDeps {
+  /** Internal per-request source; never opens an admin connection at startup. */
+  sessionResetSource?: ApprovalSource;
   /** Retire resources even while asynchronous source startup is pending. */
   signal?: AbortSignal;
   did?: string;
@@ -2010,6 +2012,7 @@ async function startOwnedGatewayApprovalsBridge(
   });
 
   if (!resources.active) return undefined;
+  if (deps.sessionResetSource) sources.set(deps.sessionResetSource.id, deps.sessionResetSource);
   if (sources.size === 0) {
     console.warn("[imajin-approvals-bridge] no approval sources could be started — bridge not started");
     return undefined;
