@@ -131,6 +131,7 @@ export function registerAgentPlugin(api: any, config: {
     on("before_dispatch", createChannelAdmissionHandler({
       getIdentity: (agentId) => identities.get(agentId),
       requiresAdmission: (agentId) => {
+        if (!agentId) return Object.values(config.agents!).some((agent) => agent.actAs && agent.actAs !== agent.did);
         const agent = Object.hasOwn(config.agents!, agentId) ? config.agents![agentId] : undefined;
         return Boolean(agent?.actAs && agent.actAs !== agent.did);
       },

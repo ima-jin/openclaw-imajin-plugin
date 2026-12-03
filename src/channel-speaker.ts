@@ -101,7 +101,7 @@ export interface ChannelIngressDeps {
   nodeUrl: string;
   getIdentity: (agentId: string) => AgentIdentity | undefined;
   /** Configured org agents stay protected even when their signer is unavailable. */
-  requiresAdmission?: (agentId: string) => boolean;
+  requiresAdmission?: (agentId: string | undefined) => boolean;
   resolveSpeaker: ReturnType<typeof createChannelSpeakerResolver>;
   signal: AbortSignal;
   fetchImpl?: typeof fetch;
@@ -118,12 +118,29 @@ function refuseChannelTurn(): ChannelIngressRefusal {
   return { handled: true, text: "This bot could not admit your message. Link your channel account and check your org membership, or contact the org operator." };
 }
 
+type AdmissionDeps = Pick<ChannelIngressDeps, "getIdentity" | "requiresAdmission" | "resolveSpeaker" | "signal">;
+
+async function resolveAdmission(deps: AdmissionDeps, agentId: string, account: ChannelAccount) {
+  const controller = new AbortController();
+  const signal = AbortSignal.any([deps.signal, controller.signal]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      deps.resolveSpeaker(agentId, account, signal),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => { controller.abort(); resolve(undefined); }, 4_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * before_dispatch is the global hook for ordinary agent bindings. inbound_claim
  * is targeted to plugin-owned conversations and is not an admission middleware.
  */
-export function createChannelAdmissionHandler(deps: Pick<ChannelIngressDeps,
-  "getIdentity" | "requiresAdmission" | "resolveSpeaker" | "signal">) {
+export function createChannelAdmissionHandler(deps: AdmissionDeps) {
   const requiresAdmission = (agentId: string) => {
     const config = deps.getIdentity(agentId)?.config;
     return deps.requiresAdmission?.(agentId) ?? Boolean(config?.actAs && config.actAs !== config.did);
@@ -132,7 +149,7 @@ export function createChannelAdmissionHandler(deps: Pick<ChannelIngressDeps,
     const sessionKey = ctx?.sessionKey ?? event?.sessionKey;
     const sessionAgent = typeof sessionKey === "string" ? /^agent:([a-z0-9][a-z0-9_-]{0,63}):/.exec(sessionKey)?.[1] : undefined;
     const agentId = ctx?.agentId ?? sessionAgent;
-    if (!agentId) return;
+    if (!agentId) return deps.requiresAdmission?.(undefined) ? refuseChannelTurn() : undefined;
     if (!requiresAdmission(agentId) && !(sessionAgent && requiresAdmission(sessionAgent))) return;
     if ((sessionAgent && sessionAgent !== agentId) || deps.signal.aborted) return refuseChannelTurn();
     const identity = deps.getIdentity(agentId);
@@ -141,11 +158,11 @@ export function createChannelAdmissionHandler(deps: Pick<ChannelIngressDeps,
     if (!bounded(channel, 64)) return refuseChannelTurn();
     const sender = ctx?.senderId ?? event?.senderId;
     try {
-      const speaker = await deps.resolveSpeaker(agentId, {
+      const speaker = await resolveAdmission(deps, agentId, {
         channel, channelUid: bounded(sender) ? sender : "",
-      }, deps.signal);
+      });
       if (!deps.signal.aborted && deps.getIdentity(agentId) === identity
-        && speaker.status === "resolved" && speaker.admitted === true) return undefined;
+        && speaker?.status === "resolved" && speaker.admitted === true) return undefined;
     } catch {
       // A resolver exception is not permission; never expose diagnostic text.
     }

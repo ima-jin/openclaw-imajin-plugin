@@ -124,6 +124,9 @@ describe("registered org channel admission", () => {
       channelId: "telegram", senderId: "12345", sessionKey: "agent:artifact:main",
     }));
     expect(results).toContainEqual({ handled: true, text: expect.stringContaining("could not admit") });
+    expect(await Promise.all(registry.emit("before_dispatch", {}, {
+      channelId: "telegram", senderId: "12345", sessionKey: "global",
+    }))).toContainEqual({ handled: true, text: expect.stringContaining("could not admit") });
     await registry.stop();
   });
 });

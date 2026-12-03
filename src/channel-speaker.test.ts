@@ -40,7 +40,7 @@ function fixture(actAs: string | undefined = "did:imajin:org") {
   const abort = new AbortController();
   const admission = createChannelAdmissionHandler({
     getIdentity: (id) => id === "bot" ? current : undefined,
-    requiresAdmission: (id) => id === "bot" && Boolean(identity.config.actAs && identity.config.actAs !== identity.config.did),
+    requiresAdmission: (id) => (id === undefined || id === "bot") && Boolean(identity.config.actAs && identity.config.actAs !== identity.config.did),
     resolveSpeaker: resolve, signal: abort.signal,
   });
   const warn = vi.fn();
@@ -131,6 +131,13 @@ describe("org channel admission before dispatch", () => {
     expect(f.lookup).not.toHaveBeenCalled();
   });
 
+  it("refuses ownerless/non-canonical channel sessions when an org agent is configured", async () => {
+    const f = fixture();
+    expect(await f.admission({}, {})).toEqual(refusal);
+    expect(await f.admission({}, { sessionKey: "global", channelId: "telegram" })).toEqual(refusal);
+    expect(f.lookup).not.toHaveBeenCalled();
+  });
+
   it.each(["", " ", "a".repeat(65), "email", undefined])("refuses invalid/missing/unsupported channel %#", async (channelId) => {
     const f = fixture();
     expect(await f.admission({}, { ...f.context, channelId })).toEqual(refusal);
@@ -172,7 +179,7 @@ describe("org channel admission before dispatch", () => {
     expect(stopped.lookup).not.toHaveBeenCalled();
   });
 
-  it("leaves personal/self-acting agents and events without an org owner unchanged", async () => {
+  it("leaves personal/self-acting agents unchanged, including missing owners in a personal-only runtime", async () => {
     const f = fixture();
     f.identity.config.actAs = undefined;
     expect(await f.admission({}, f.context)).toBeUndefined();
@@ -189,6 +196,16 @@ describe("org channel admission before dispatch", () => {
       resolveSpeaker: async () => { throw new Error("private diagnostic"); },
     });
     expect(await handler({}, f.context)).toEqual(refusal);
+  });
+
+  it.each(["credential", "response"])("bounds a hung %s before the host can fail open", async (stage) => {
+    vi.useFakeTimers();
+    const f = fixture();
+    if (stage === "credential") f.auth.credential.mockImplementationOnce(() => new Promise(() => {}));
+    else f.lookup.mockImplementationOnce(() => new Promise(() => {}));
+    const pending = f.admission({}, f.context);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(await pending).toEqual(refusal);
   });
 });
 
