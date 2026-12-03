@@ -156,6 +156,92 @@ describe("fetchGrantValue", () => {
     await expect(fetchGrantValue(client, "vdg_1")).rejects.toMatchObject({ code: "grant_not_active" });
   });
 
+  it("preserves the kernel's fixed revoked code without exposing any response fields", async () => {
+    vi.mocked(client.requestRaw).mockResolvedValue({
+      status: 403,
+      contentType: "application/json",
+      text: JSON.stringify({ error: "This grant has been revoked", code: "grant_revoked", value: KNOWN_SECRET }),
+    });
+    await expect(fetchGrantValue(client, "vdg_1")).rejects.toMatchObject({
+      name: "VaultError",
+      code: "grant_revoked",
+      message: "Grant has been revoked.",
+    });
+  });
+
+  it.each([
+    "",
+    "{",
+    "null",
+    "false",
+    "42",
+    '"grant_revoked"',
+    "[]",
+    '[{"code":"grant_revoked"}]',
+    "{}",
+    '{"error":"grant_revoked"}',
+    '{"nested":{"code":"grant_revoked"}}',
+    '{"code":null}',
+    '{"code":403}',
+    '{"code":["grant_revoked"]}',
+    '{"code":{"code":"grant_revoked"}}',
+    '{"code":"GRANT_REVOKED"}',
+    '{"code":"grant_revoked "}',
+    JSON.stringify({ code: "unknown", error: KNOWN_SECRET }),
+  ])("falls back safely for unrecognized 403 body %#", async (text) => {
+    vi.mocked(client.requestRaw).mockResolvedValue({ status: 403, contentType: "", text });
+    await expect(fetchGrantValue(client, "vdg_1")).rejects.toMatchObject({
+      name: "VaultError",
+      code: "grant_not_active",
+      message: "Grant is inactive, expired, or revoked.",
+    });
+  });
+
+  it.each(["x", "é"])("accepts exactly 4096 UTF-8 bytes with %s padding, rejects one byte more without parsing", async (padding) => {
+    const base = JSON.stringify({ code: "grant_revoked", padding: "" });
+    const remainingBytes = 4096 - Buffer.byteLength(base);
+    const text = JSON.stringify({
+      code: "grant_revoked",
+      padding: padding.repeat(Math.floor(remainingBytes / Buffer.byteLength(padding))) + " ".repeat(remainingBytes % Buffer.byteLength(padding)),
+    });
+    expect(Buffer.byteLength(text)).toBe(4096);
+    vi.mocked(client.requestRaw).mockResolvedValue({ status: 403, contentType: "", text });
+    await expect(fetchGrantValue(client, "vdg_1")).rejects.toMatchObject({ code: "grant_revoked" });
+
+    vi.mocked(client.requestRaw).mockResolvedValue({ status: 403, contentType: "", text: text + " " });
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      await expect(fetchGrantValue(client, "vdg_1")).rejects.toMatchObject({ code: "grant_not_active" });
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it.each([
+    [401, "vault_request_failed", "Vault fetch request failed (401)."],
+    [404, "grant_not_found", "Grant not found or not issued to this agent."],
+    [410, "grant_already_consumed", "One-time grant has already been consumed."],
+    [500, "vault_request_failed", "Vault fetch request failed (500)."],
+  ])("does not trust a revoked code on HTTP %i", async (status, code, message) => {
+    vi.mocked(client.requestRaw).mockResolvedValue({
+      status,
+      contentType: "application/json",
+      text: JSON.stringify({ code: "grant_revoked", error: KNOWN_SECRET }),
+    });
+    await expect(fetchGrantValue(client, "vdg_1")).rejects.toMatchObject({ code, message });
+  });
+
+  it("does not change list or ack 403 mappings even with a revoked code", async () => {
+    vi.mocked(client.requestRaw).mockResolvedValue({
+      status: 403,
+      contentType: "application/json",
+      text: JSON.stringify({ code: "grant_revoked" }),
+    });
+    await expect(listGrantsMine(client)).rejects.toMatchObject({ code: "grant_not_active" });
+    await expect(ackGrant(client, "vdg_1", { outcome: "used" })).rejects.toMatchObject({ code: "grant_not_active" });
+  });
+
   it("maps 410 to grant_already_consumed", async () => {
     vi.mocked(client.requestRaw).mockResolvedValue({ status: 410, contentType: "", text: "" });
     await expect(fetchGrantValue(client, "vdg_1")).rejects.toMatchObject({ code: "grant_already_consumed" });

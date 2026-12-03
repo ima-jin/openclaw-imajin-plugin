@@ -25,7 +25,7 @@
  *        404 grant unknown OR belongs to a different agent (deliberately
  *             indistinguishable — anti-enumeration; the kernel's
  *             `not_found`/`not_grantee` outcomes both map to 404)
- *        403 grant inactive, expired, or revoked
+ *        403 grant inactive, expired, or revoked (`code: grant_revoked` for revoked)
  *        410 one-time grant already consumed
  *   There is NO separate consume endpoint: a `oneTime` grant is consumed
  *   atomically inside `fetch` itself (the kernel claims it with a
@@ -104,6 +104,7 @@ export interface VaultAckReceipt {
 export type VaultErrorCode =
   | "grant_not_found"
   | "grant_not_active"
+  | "grant_revoked"
   | "grant_already_consumed"
   | "grant_not_fetched"
   | "ack_conflict"
@@ -174,6 +175,21 @@ function safeJsonParse(text: string): unknown {
   }
 }
 
+const FETCH_ERROR_MAX_BYTES = 4096;
+
+/** Only the fixed kernel code may refine a fetch 403; body text never reaches an error. */
+function errorForFetchStatus(status: number, text: string): VaultError {
+  // requestRaw already returns text. Bound parsing, not just the extracted code,
+  // and reject oversized bodies entirely rather than accepting a truncated prefix.
+  if (status === 403 && text.length <= FETCH_ERROR_MAX_BYTES && Buffer.byteLength(text, "utf8") <= FETCH_ERROR_MAX_BYTES) {
+    const parsed = safeJsonParse(text) as { code?: unknown } | null;
+    if (parsed?.code === "grant_revoked") {
+      return new VaultError("grant_revoked", "Grant has been revoked.");
+    }
+  }
+  return errorForStatus(status, "fetch");
+}
+
 /**
  * List grants issued to the authenticated agent DID, optionally filtered by
  * `purpose`. Metadata only — the kernel route never returns values, and
@@ -214,7 +230,7 @@ export async function fetchGrantValue(
     body: {},
     onBehalfOf: opts.onBehalfOf,
   });
-  if (status < 200 || status >= 300) throw errorForStatus(status, "fetch");
+  if (status < 200 || status >= 300) throw errorForFetchStatus(status, text);
   const parsed = safeJsonParse(text) as Partial<VaultGrantValue> | null;
   if (!parsed || typeof parsed.value !== "string") {
     // Deliberately does not include `text` — a malformed 2xx body is still

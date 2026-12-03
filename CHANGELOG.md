@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Vault fetch preserves `grant_revoked` from bounded HTTP 403 bodies; all other error mappings stay unchanged (imajin-ai#3429).
 - **Agent-signed Anthropic doorway (imajin-ai#3198).** Kernel connector metadata
   selects OpenAI-compatible or Anthropic-messages passthrough routes in the
   `imajin/*` catalog. Discovery uses each agent's own app JWT and configured
