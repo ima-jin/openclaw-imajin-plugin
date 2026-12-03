@@ -601,8 +601,17 @@ wake turns have no inbound speaker record. All speaker data stays in the
 ingress invocation and its signed history entry, including concurrent turns
 in the same group/session. Shutdown aborts pending lookup/publication.
 
-Admission/refusal remains #157 under this brief: this hook never claims or
-blocks the message, even when the kernel reports `admitted:false`.
+Org-bot admission is enforced separately at the global `before_dispatch` hook:
+only the kernel's `admitted:true` answer continues; a denied/unlinked sender or
+unavailable check receives a static refusal before model dispatch and billing.
+Telegram allowlists are only early spam filters, never a second member list.
+See [Org-bot channel admission](docs/org-channel-admission.md) for the exact
+Artifact group binding, account policy, member **Approve** flow and Imajin chat
+follow-up. Important host limitation: published OpenClaw 2026.10.9 invokes
+`inbound_claim` only for plugin-owned conversations; ordinary agent bindings
+use `before_dispatch`, which lacks `runId`. The existing receipt handler above
+is preserved, but run-correlated receipts on ordinary bindings remain a #156
+follow-up; this change does not claim to complete that part of the epic.
 MCP requesting-agent credentials remain #152; this feature does not claim
 to supply the host-owned MCP transport's caller credential.
 

@@ -4,7 +4,7 @@ import type { AgentIdentity } from "./agent-identities.js";
 import { ImajinClient } from "./client.js";
 import { canonicalize } from "./approval-bridge.js";
 import {
-  CHANNEL_SPEAKER_PATH, createChannelIngressHandler, createChannelSpeakerResolver,
+  CHANNEL_SPEAKER_PATH, createChannelAdmissionHandler, createChannelIngressHandler, createChannelSpeakerResolver,
   type ChannelIngressContext,
 } from "./channel-speaker.js";
 
@@ -38,6 +38,11 @@ function fixture(actAs: string | undefined = "did:imajin:org") {
     return Response.json({ ok: true });
   });
   const abort = new AbortController();
+  const admission = createChannelAdmissionHandler({
+    getIdentity: (id) => id === "bot" ? current : undefined,
+    requiresAdmission: (id) => (id === undefined || id === "bot") && Boolean(identity.config.actAs && identity.config.actAs !== identity.config.did),
+    resolveSpeaker: resolve, signal: abort.signal,
+  });
   const warn = vi.fn();
   const handler = createChannelIngressHandler({
     nodeUrl: "https://kernel.invalid", getIdentity: (id) => id === "bot" ? current : undefined,
@@ -47,11 +52,162 @@ function fixture(actAs: string | undefined = "did:imajin:org") {
     agentId: "bot", sessionKey: "agent:bot:telegram:group:team",
     channelId: "telegram", senderId: account.channelUid, runId: "turn-one",
   };
-  return { identity, publicKey, auth, lookup, resolve, records, post, abort, warn, handler, context,
+  return { identity, publicKey, auth, lookup, resolve, records, post, abort, warn, handler, admission, context,
     retire: () => { current = undefined; }, replace: () => { current = { ...identity }; } };
 }
 
 afterEach(() => vi.useRealTimers());
+
+describe("org channel admission before dispatch", () => {
+  const refusal = { handled: true, text: expect.stringContaining("could not admit") };
+
+  it("admits an active linked member solely on the kernel answer without a local member/grant list", async () => {
+    const f = fixture();
+    // before_dispatch supplies canonical session/sender, but no runId or agentId.
+    expect(await f.admission({}, { ...f.context, agentId: undefined, runId: undefined })).toBeUndefined();
+    expect(f.lookup).toHaveBeenCalledOnce();
+    expect(f.post).not.toHaveBeenCalled(); // admission is not inference, usage or billing
+    expect(f.auth.credential).toHaveBeenCalledWith("bot");
+  });
+
+  it.each(["not_member", "removed", "presence_refused", "agent_refused"])(
+    "refuses linked %s even for an allowlisted/owner group sender before model or billing", async (reason) => {
+      const f = fixture();
+      f.lookup.mockResolvedValue(Response.json({ ...linked, admitted: false, reason }));
+      const model = vi.fn();
+      const bill = vi.fn();
+      const decision = await f.admission({
+        channel: "telegram",
+        ...{ senderIsOwner: true, commandAuthorized: true, isGroup: true, conversationId: "approved-group" },
+      }, f.context);
+      if (!decision?.handled) { model(); bill(); }
+      expect(decision).toEqual(refusal);
+      expect(model).not.toHaveBeenCalled();
+      expect(bill).not.toHaveBeenCalled();
+      expect(f.post).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["unknown_sender", "malformed", "network", "401", "403", "503"])(
+    "fails closed for %s without leaking diagnostics", async (failure) => {
+      const f = fixture();
+      if (failure === "network") f.lookup.mockRejectedValue(new Error("private diagnostic"));
+      else if (failure === "unknown_sender") f.lookup.mockResolvedValue(Response.json({ did: null, admitted: false, reason: failure }));
+      else if (failure === "malformed") f.lookup.mockResolvedValue(Response.json({ ...linked, admitted: "true" }));
+      else f.lookup.mockResolvedValue(Response.json({ error: "private diagnostic" }, { status: Number(failure) }));
+      expect(await f.admission({}, f.context)).toEqual(refusal);
+      expect(f.lookup).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("checks each group sender and every new message, including removal and unlinking", async () => {
+    const f = fixture();
+    expect(await f.admission({}, f.context)).toBeUndefined();
+    f.lookup.mockResolvedValueOnce(Response.json({ ...linked, admitted: false, reason: "not_member" }));
+    expect(await f.admission({}, { ...f.context, senderId: "67890" })).toEqual(refusal);
+    f.lookup.mockResolvedValueOnce(Response.json({ ...linked, admitted: false, reason: "removed" }));
+    expect(await f.admission({}, f.context)).toEqual(refusal);
+    f.lookup.mockResolvedValueOnce(Response.json({ did: null, admitted: false, reason: "unknown_sender" }));
+    expect(await f.admission({}, f.context)).toEqual(refusal);
+    expect(f.lookup.mock.calls.map(([, init]) => JSON.parse(init.body).channelUid))
+      .toEqual(["12345", "67890", "12345", "12345"]);
+  });
+
+  it("never shares a pending admission between two group members", async () => {
+    const f = fixture();
+    let finishFirst!: (response: Response) => void;
+    f.lookup.mockImplementationOnce(() => new Promise<Response>((resolve) => { finishFirst = resolve; }));
+    const first = f.admission({}, f.context);
+    await vi.waitFor(() => expect(f.lookup).toHaveBeenCalledOnce());
+    f.lookup.mockResolvedValueOnce(Response.json({ ...linked, admitted: false, reason: "not_member" }));
+    expect(await f.admission({}, { ...f.context, senderId: "67890" })).toEqual(refusal);
+    finishFirst(Response.json(linked));
+    expect(await first).toBeUndefined();
+  });
+
+  it.each(["", " ", "a\nb", "a".repeat(513), undefined])("refuses invalid/missing sender %#, never substituting the group id", async (senderId) => {
+    const f = fixture();
+    expect(await f.admission({}, { ...f.context, senderId })).toEqual(refusal);
+    expect(f.lookup).not.toHaveBeenCalled();
+  });
+
+  it("refuses ownerless/non-canonical channel sessions when an org agent is configured", async () => {
+    const f = fixture();
+    expect(await f.admission({}, {})).toEqual(refusal);
+    expect(await f.admission({}, { sessionKey: "global", channelId: "telegram" })).toEqual(refusal);
+    expect(f.lookup).not.toHaveBeenCalled();
+  });
+
+  it.each(["", " ", "a".repeat(65), "email", undefined])("refuses invalid/missing/unsupported channel %#", async (channelId) => {
+    const f = fixture();
+    expect(await f.admission({}, { ...f.context, channelId })).toEqual(refusal);
+    expect(f.lookup).not.toHaveBeenCalled();
+  });
+
+  it("uses trusted context sender over event facts, with event-only support", async () => {
+    const f = fixture();
+    await f.admission({ senderId: "wrong" }, f.context);
+    await f.admission({ channel: "telegram", senderId: "event-sender", sessionKey: f.context.sessionKey });
+    expect(f.lookup.mock.calls.map(([, init]) => JSON.parse(init.body).channelUid)).toEqual(["12345", "event-sender"]);
+  });
+
+  it("refuses conflicting agent owners without borrowing either identity", async () => {
+    const f = fixture();
+    expect(await f.admission({}, { ...f.context, agentId: "other" })).toEqual(refusal);
+    expect(await f.admission({}, { ...f.context, sessionKey: "agent:other:main" })).toEqual(refusal);
+    expect(f.lookup).not.toHaveBeenCalled();
+  });
+
+  it.each(["retire", "replace", "abort"] as const)("refuses an in-flight runtime %s", async (action) => {
+    const f = fixture();
+    f.lookup.mockImplementationOnce(async () => {
+      if (action === "abort") f.abort.abort();
+      else f[action]();
+      return Response.json(linked);
+    });
+    expect(await f.admission({}, f.context)).toEqual(refusal);
+  });
+
+  it("refuses a configured org agent with no signer and an already-aborted runtime", async () => {
+    const f = fixture();
+    f.retire();
+    expect(await f.admission({}, f.context)).toEqual(refusal);
+    expect(f.lookup).not.toHaveBeenCalled();
+    const stopped = fixture();
+    stopped.abort.abort();
+    expect(await stopped.admission({}, stopped.context)).toEqual(refusal);
+    expect(stopped.lookup).not.toHaveBeenCalled();
+  });
+
+  it("leaves personal/self-acting agents unchanged, including missing owners in a personal-only runtime", async () => {
+    const f = fixture();
+    f.identity.config.actAs = undefined;
+    expect(await f.admission({}, f.context)).toBeUndefined();
+    f.identity.config.actAs = f.identity.config.did;
+    expect(await f.admission({}, f.context)).toBeUndefined();
+    expect(await f.admission({}, {})).toBeUndefined();
+    expect(f.lookup).not.toHaveBeenCalled();
+  });
+
+  it("refuses an unexpected resolver exception", async () => {
+    const f = fixture();
+    const handler = createChannelAdmissionHandler({
+      getIdentity: () => f.identity, signal: f.abort.signal,
+      resolveSpeaker: async () => { throw new Error("private diagnostic"); },
+    });
+    expect(await handler({}, f.context)).toEqual(refusal);
+  });
+
+  it.each(["credential", "response"])("bounds a hung %s before the host can fail open", async (stage) => {
+    vi.useFakeTimers();
+    const f = fixture();
+    if (stage === "credential") f.auth.credential.mockImplementationOnce(() => new Promise(() => {}));
+    else f.lookup.mockImplementationOnce(() => new Promise(() => {}));
+    const pending = f.admission({}, f.context);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(await pending).toEqual(refusal);
+  });
+});
 
 describe("channel speaker resolution", () => {
   it("uses the bot's inference credential, org acting identity, POST body and no human header", async () => {

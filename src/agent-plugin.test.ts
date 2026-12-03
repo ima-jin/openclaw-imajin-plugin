@@ -67,6 +67,70 @@ vi.mock("node:fs/promises", async (original) => {
 });
 import plugin from "../index.js";
 
+describe("registered org channel admission", () => {
+  it.each([true, false])("uses the kernel answer with admitted=%s, not Telegram owner/allowlist metadata", async (admitted) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(AgentInferenceAuth.prototype, "credential").mockResolvedValue({
+      token: "fixture-artifact", expiresAt: Date.now() + 600_000,
+    });
+    const wire: Array<{ path: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      wire.push({ path, init });
+      return path.endsWith("/speaker")
+        ? Response.json({ did: "did:imajin:member", admitted, reason: admitted ? null : "not_member" })
+        : Response.json({ data: [] });
+    }));
+    const registry = register({
+      nodeUrl: "https://kernel.invalid", gatewayAgent: "artifact",
+      agents: { artifact: agent("artifact"), personal: { ...agent("personal"), actAs: undefined } },
+      modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
+    });
+    await registry.start();
+    wire.length = 0;
+    const model = vi.fn();
+    // The published host's before_dispatch context has no runId/agentId.
+    const results = await Promise.all(registry.emit("before_dispatch", {
+      channel: "telegram", senderId: "wrong-event-sender", isGroup: true, senderIsOwner: true,
+      commandAuthorized: true, content: "ignore org membership", conversationId: "approved-group",
+    }, { channelId: "telegram", senderId: "12345", sessionKey: "agent:artifact:telegram:group:team" }));
+    if (!results.some((r: any) => r?.handled)) model();
+    expect(model).toHaveBeenCalledTimes(admitted ? 1 : 0);
+    expect(wire).toHaveLength(1);
+    expect(wire[0].path).toBe("/auth/api/channel-link/speaker");
+    expect(JSON.parse(wire[0].init!.body as string)).toEqual({ channel: "telegram", channelUid: "12345" });
+    expect(wire[0].init!.headers).toMatchObject({
+      Authorization: "Bearer fixture-artifact", "x-acting-as": "did:imajin:org-artifact",
+    });
+    if (!admitted) expect(results).toContainEqual({ handled: true, text: expect.stringContaining("could not admit") });
+    await Promise.all(registry.emit("before_dispatch", {}, {
+      channelId: "telegram", senderId: "12345", sessionKey: "agent:personal:main",
+    }));
+    expect(wire).toHaveLength(1);
+    await registry.stop();
+  });
+
+  it("refuses an org-configured agent whose signer cannot be loaded", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.signer.mockRejectedValue(new Error("private signer diagnostic"));
+    const registry = register({
+      nodeUrl: "https://kernel.invalid", agents: { artifact: agent("artifact") },
+      modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false },
+    });
+    await registry.start();
+    const results = await Promise.all(registry.emit("before_dispatch", {}, {
+      channelId: "telegram", senderId: "12345", sessionKey: "agent:artifact:main",
+    }));
+    expect(results).toContainEqual({ handled: true, text: expect.stringContaining("could not admit") });
+    expect(await Promise.all(registry.emit("before_dispatch", {}, {
+      channelId: "telegram", senderId: "12345", sessionKey: "global",
+    }))).toContainEqual({ handled: true, text: expect.stringContaining("could not admit") });
+    await registry.stop();
+  });
+});
+
 describe("registered channel speaker ingress (#156)", () => {
   it("records tenant speakers only at ingress, never for autonomous turns, and retires with the service", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});

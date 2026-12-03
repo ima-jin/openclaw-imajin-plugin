@@ -25,7 +25,7 @@ import {
 import type { CardContext } from "./identity-card-facts.js";
 import { createSelfAuthorizer } from "./self-authorize.js";
 import { AgentMcpAuth, registerMcpCallerGuard } from "./mcp-auth.js";
-import { createChannelIngressHandler } from "./channel-speaker.js";
+import { createChannelAdmissionHandler, createChannelIngressHandler } from "./channel-speaker.js";
 
 interface AgentToolContext extends CardContext {
   runId?: string;
@@ -128,6 +128,16 @@ export function registerAgentPlugin(api: any, config: {
     if (!lifecycle.active) return;
     const ingressAbort = new AbortController();
     lifecycle.add(() => ingressAbort.abort());
+    on("before_dispatch", createChannelAdmissionHandler({
+      getIdentity: (agentId) => identities.get(agentId),
+      requiresAdmission: (agentId) => {
+        if (!agentId) return Object.values(config.agents!).some((agent) => agent.actAs && agent.actAs !== agent.did);
+        const agent = Object.hasOwn(config.agents!, agentId) ? config.agents![agentId] : undefined;
+        return Boolean(agent?.actAs && agent.actAs !== agent.did);
+      },
+      resolveSpeaker: provider.resolveSpeaker,
+      signal: ingressAbort.signal,
+    }), { name: "imajin-speaker:admission" });
     on("inbound_claim", createChannelIngressHandler({
       nodeUrl: config.nodeUrl,
       getIdentity: (agentId) => identities.get(agentId),
@@ -275,6 +285,7 @@ export function registerAgentPlugin(api: any, config: {
   runtime.registerHook(api, "before_model_resolve", "imajin-default:model", -100);
   runtime.registerHook(api, "before_agent_run", "imajin-default:gate");
   runtime.registerHook(api, "inbound_claim", "imajin-speaker:ingress");
+  runtime.registerHook(api, "before_dispatch", "imajin-speaker:admission", 100);
   runtime.registerHook(api, "agent_end", "imajin-default:end");
   runtime.registerHook(api, "session_start", "imajin-gateway:horizon");
   runtime.registerHook(api, "agent_end", "turn-usage-attestation");
