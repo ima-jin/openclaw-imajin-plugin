@@ -225,10 +225,16 @@ describe("identity reload and retry (#178)", () => {
     await f.registry.stop();
   });
 
-  it("a still-failing reload removes the old identity, exposes a safe reason and never borrows main", async () => {
+  it.each([true, false])("a failing reload stays closed without borrowing main (initially available: %s)", async (initiallyAvailable) => {
     const f = setup();
+    if (!initiallyAvailable) {
+      mocks.signer.mockImplementation(async (_config, _ref, did) => {
+        if (did.endsWith("artifact")) throw new Error("unavailable");
+        return { did, signChallenge: vi.fn() };
+      });
+    }
     await f.registry.start();
-    const oldTool = f.tool();
+    const oldTool = f.tool() ?? f.tools()[0];
     mocks.signer.mockImplementation(async (_config, _ref, did) => {
       if (did.endsWith("artifact")) throw new Error("protected diagnostics");
       return { did, signChallenge: vi.fn() };
@@ -259,6 +265,22 @@ describe("identity reload and retry (#178)", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(f.tools()).toHaveLength(AGENT_TOOL_NAMES.length);
     expect(mocks.sockets).toHaveLength(2);
+    const gatewayStatus = f.registry.agentTools({ agentId: "main" }).find((tool) => tool.name === "imajin_status");
+    expect((await gatewayStatus.execute()).details.identity.isGatewayAgent).toBe(true);
+    await f.registry.stop();
+  });
+
+  it("refreshes healthy generations when the host retains the same snapshot on reload", async () => {
+    const f = setup();
+    await f.registry.start();
+    const before = f.tool();
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(mocks.signer).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.signer).toHaveBeenCalledTimes(4);
+    expect(() => before.execute()).toThrow("no longer active");
+    expect(f.tools()).toHaveLength(AGENT_TOOL_NAMES.length);
+    expect(mocks.sockets).toHaveLength(4);
     await f.registry.stop();
   });
 

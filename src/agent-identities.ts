@@ -160,9 +160,9 @@ export class AgentIdentities {
       didCounts.set(entry.did, (didCounts.get(entry.did) ?? 0) + 1);
       refCounts.set(refKey(entry), (refCounts.get(refKey(entry)) ?? 0) + 1);
     }
-    for (const [id, entry] of entries) {
+    const selectedEntries = entries.filter(([id]) => !selected || selected.has(id));
+    for (const [id, entry] of selectedEntries) {
       if (!active()) return;
-      if (selected && !selected.has(id)) continue;
       this.identities.delete(id);
       const diagnostic = { config: entry, warnings: [] as string[] };
       this.diagnostics.set(id, diagnostic);

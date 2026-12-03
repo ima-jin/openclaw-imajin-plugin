@@ -221,11 +221,11 @@ export function registerAgentPlugin(api: any, config: {
       if (!lifecycle.active || !agentLifecycle.active) ws.stop();
     };
     const syncResources = async () => {
-      for (const [id, entry] of resources) {
-        if (identities.get(id) === entry.identity) continue;
+      const stale = [...resources].filter(([id, entry]) => identities.get(id) !== entry.identity);
+      await Promise.all(stale.map(async ([id, entry]) => {
         await entry.lifecycle.dispose();
         resources.delete(id);
-      }
+      }));
       if (!lifecycle.active) return;
       await Promise.all([...identities.entries()].filter(([id]) => !resources.has(id))
         .map(([id, identity]) => startAgent(id, identity)));
