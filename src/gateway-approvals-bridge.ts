@@ -1168,6 +1168,9 @@ export class GatewayApprovalsBridge {
     replay = false,
   ): Promise<void> {
     if (this.disposed) return;
+    // A reset scope grant is resolved by its signed operator decision, not
+    // exec/plugin.approval.resolve. Its owner still blocks the Runs loop.
+    if (this.published.get(request.proposalId)?.sourceId === "session-reset") return;
     if (!request.owner || !this.loopTracker?.lookupRef) return;
     try {
       // The local source owns this ref. Never trust detail.sessionKey or a

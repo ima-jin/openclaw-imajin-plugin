@@ -100,6 +100,7 @@ async function fixture(principal = personalDid) {
     resolveServiceOf: async () => [principal], resolvePublicKey: async () => ownerSignature.keyId, logger: silent,
   });
   const published = vi.fn(async (_payload: KernelApprovalRequestedPayload) => {});
+  const publishBinding = vi.fn();
   const bridge = new GatewayApprovalsBridge({
     agentDid, operatorDid: principal, agentPrivateKeyHex: agentKey,
     // Legacy bridge setting must NEVER permit an unsigned reset grant.
@@ -107,7 +108,7 @@ async function fixture(principal = personalDid) {
   }, new Map([[reset.source.id, reset.source]]), {
     publishApprovalRequested: published, publishMismatch: vi.fn(),
   }, silent, { resolveOperatorPublicKey: async () => ownerSignature.keyId }, undefined,
-  { publishRetryDelaysMs: [] });
+  { publishRetryDelaysMs: [], loopTracker: tracker, publishApprovalBinding: publishBinding });
   cleanup.push(() => bridge.dispose());
   let sequence = 0;
   async function command(overrides: Partial<SessionCommandFrame> = {}) {
@@ -144,7 +145,7 @@ async function fixture(principal = personalDid) {
     expect(await verifyMessage(attestation, pub)).toBe(true);
     return attestation.payload;
   }
-  return { reset, bridge, start, decision, rows, sent, read, serviceOf, command, executor, published, signedOutcome };
+  return { reset, bridge, start, decision, rows, sent, read, serviceOf, command, executor, published, publishBinding, signedOutcome };
 }
 
 describe("per-request reset operator approval", () => {
@@ -187,6 +188,8 @@ describe("per-request reset operator approval", () => {
         expectedSessionId: "native-before" },
     });
     expect(JSON.stringify(card)).not.toContain(sessionKey);
+    await h.bridge.republishApprovalBindings();
+    expect(h.publishBinding).not.toHaveBeenCalled();
     const grant = await h.decision(card);
     await Promise.all([h.bridge.handleKernelDecision(grant), h.bridge.handleKernelDecision(grant)]);
     expect(await outcome).toMatchObject({ ok: true });
