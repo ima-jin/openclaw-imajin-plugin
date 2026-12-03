@@ -34,6 +34,7 @@ import {
   createWarpTool,
   createInferTool,
   createUsageTool,
+  createCorpusTool,
   createChatTool,
   createImajinStatusTool,
   createVaultTool,
@@ -427,6 +428,7 @@ export default definePluginEntry({
     api.registerTool(createWarpTool(client, config.warp));
     api.registerTool(createInferTool(client));
     api.registerTool(createUsageTool(client));
+    api.registerTool(createCorpusTool(client));
     api.registerTool(createVaultTool(client));
     api.registerTool(createCloudflareTool(client));
 

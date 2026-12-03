@@ -17,6 +17,7 @@
       "imajin_warp",
       "imajin_infer",
       "imajin_usage",
+      "imajin_corpus",
       "imajin_chat",
       "imajin_status",
       "imajin_vault",

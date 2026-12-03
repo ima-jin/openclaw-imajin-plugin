@@ -9,7 +9,10 @@
   Unavailable agents fail closed with agent-specific safe diagnostics; old
   sockets/resources retire, recovered agents regain their own resources, and
   admitted HTTP/inference requests retain their original identity.
-- Corpus proxy tool work tracked in #130.
+- **Corpus proxy tool (#130).** `imajin_corpus` searches, lists sources and
+  reports freshness through the kernel with explicit corpus targets and
+  verbatim scope denials; source add/remove remain kernel write-gated.
+  Decision-kind retrieval awaits kernel `kind` filter support.
 - **Agent-signed Anthropic doorway (imajin-ai#3198).** Kernel connector metadata
   selects OpenAI-compatible or Anthropic-messages passthrough routes in the
   `imajin/*` catalog. Discovery uses each agent's own app JWT and configured
