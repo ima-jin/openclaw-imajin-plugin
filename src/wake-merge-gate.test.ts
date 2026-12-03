@@ -142,6 +142,7 @@ describe("curl/raw HTTP wake merge gate (#149)", () => {
     `curl --request POST ${api}/graphql --data '${JSON.stringify({ query: document })}'`;
   const mutations = [
     `curl -X PUT ${merge}`,
+    `curl --request PUT ${merge}`,
     `curl --request=PUT ${merge}`,
     curlGraph(query("mergePullRequest")),
     curlGraph(query("enqueuePullRequest")),
@@ -178,6 +179,22 @@ describe("curl/raw HTTP wake merge gate (#149)", () => {
     it.each(documents)("refuses mutation/subscription words anywhere in a GraphQL document: %s", async (document) => {
       expect(await curlGate(curlGraph(document))).toMatchObject({ block: true });
     });
+
+    it.each(["--data", "-d", "--data-raw", "--data-binary"])("refuses every payload form for %s", async (option) => {
+      for (const document of documents) {
+        const payload = JSON.stringify({ query: document });
+        for (const separator of [" ", "="]) {
+          expect(await curlGate(`curl ${api}/graphql ${option}${separator}'${payload}'`)).toMatchObject({ block: true });
+        }
+        expect(await curlGate(`curl ${api}/graphql ${option} '${document}'`)).toMatchObject({ block: true });
+      }
+    });
+
+    it("checks repeated payloads and attached short flags with an absolute curl path", async () => {
+      expect(await curlGate(`/usr/bin/curl -XPUT ${merge}`)).toMatchObject({ block: true });
+      expect(await curlGate(`curl ${api}/graphql -d'query { viewer { login } }' -d'${query()}'`))
+        .toMatchObject({ block: true });
+    });
   });
 
   it.each([
@@ -206,6 +223,17 @@ describe("curl/raw HTTP wake merge gate (#149)", () => {
     const gate = (command: string) => gateDecisionMutation(exec(command), undefined, source, "/usr/bin/gh");
     expect(await gate(gh)).toBeUndefined();
     expect(await gate(curl)).toBeUndefined();
+    expect(source.pullRequest).not.toHaveBeenCalled();
+  });
+
+  it.each(["--data", "-d", "--data-raw", "--data-binary"])("leaves pure queries alone with %s", async (option) => {
+    const { source } = gradingFixture();
+    for (const document of ["query { viewer { login } }", "{ viewer { login } }",
+      "# comment\nquery { viewer { ...Rule } } fragment Rule on User { login }"]) {
+      const payload = JSON.stringify({ query: document });
+      expect(await gateDecisionMutation(exec(`curl ${api}/graphql ${option} '${payload}'`), undefined, source, "/usr/bin/gh"))
+        .toBeUndefined();
+    }
     expect(source.pullRequest).not.toHaveBeenCalled();
   });
 });

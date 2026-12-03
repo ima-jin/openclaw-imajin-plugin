@@ -65,10 +65,39 @@ function graphqlApiMutation(args: string[]): Mutation | undefined {
   return graphqlMutation(query);
 }
 
+function curlMutation(args: string[]): Mutation | undefined {
+  const method = flag(args, ["--request", "-X"]) ?? args.find((arg) => /^-X./.test(arg))?.slice(2);
+  const merge = method === "PUT" && args.some((arg) => /\/pulls\/\d+\/merge(?:[?#]|$)/.test(arg));
+  const graph = args.some(isGraphqlEndpoint) && args.some((arg, index) => {
+    const payload = curlPayload(arg, args[index + 1]);
+    return payload !== undefined && /\b(?:mutation|subscription)\b/i.test(curlDocument(payload));
+  });
+  if (merge || graph) return { approve: false, body: "" };
+}
+
+function curlPayload(arg: string, next: string | undefined): string | undefined {
+  const data = /^(?:--data(?:-raw|-binary)?|-d)(?:=(.*)|$)/s.exec(arg);
+  if (data) return data[1] ?? next;
+  if (arg.startsWith("-d")) return arg.slice(2);
+}
+
+function curlDocument(payload: string): string {
+  try {
+    const document: unknown = JSON.parse(payload);
+    if (document && typeof document === "object" && "query" in document && typeof document.query === "string") {
+      return document.query;
+    }
+  } catch {
+    // Raw GraphQL documents are scanned too; JSON decoding is only for escaped payloads.
+  }
+  return payload;
+}
+
 function cliMutation(event: WakeToolEvent, cliPath: string): Mutation | undefined {
   const args = mutationWords(event, cliPath);
   if (args === undefined) return;
   if (args === null) return unparseable();
+  if (/(?:^|\/)curl$/.test(args[0])) return curlMutation(args);
   if ((args[1] === "pr" && ["view", "diff", "checks"].includes(args[2]))
     || (args[1] === "issue" && args[2] === "view")) return;
   if (args[1] !== "api" && !(args[1] === "pr" && ["merge", "review"].includes(args[2]))) return unparseable();
@@ -82,10 +111,11 @@ function cliMutation(event: WakeToolEvent, cliPath: string): Mutation | undefine
 function mutationWords(event: WakeToolEvent, cliPath: string): string[] | null | undefined {
   const command = event.params.command;
   if (typeof command !== "string") return;
-  const sensitive = (/\bgh\b/.test(command) || command.includes(cliPath)) && /\b(?:merge|review|api)\b/.test(command);
+  const sensitive = /\bcurl\b/.test(command)
+    || ((/\bgh\b/.test(command) || command.includes(cliPath)) && /\b(?:merge|review|api)\b/.test(command));
   if (!sensitive) return;
   const args = words(command);
-  if (!args || !["gh", cliPath].includes(args[0]) || event.params.env !== undefined) {
+  if (!args || (!["gh", cliPath].includes(args[0]) && !/(?:^|\/)curl$/.test(args[0])) || event.params.env !== undefined) {
     return null;
   }
   return args;
