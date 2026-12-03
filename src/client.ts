@@ -284,6 +284,20 @@ export interface WarpRunTranscript {
   truncated: boolean;
 }
 
+/** Full kernel-redacted environment record; provider fields remain intact. */
+export interface WarpEnvironment extends Record<string, unknown> {
+  id: string;
+  name: string | null;
+  image: string | null;
+  repos: Record<string, unknown>[];
+  setupCommands: string[];
+  config: Record<string, unknown>;
+}
+
+export interface WarpEnvironmentList extends Record<string, unknown> {
+  environments: WarpEnvironment[];
+}
+
 export interface ImajinAuthStatus {
   ok: boolean;
   at: string;
@@ -1084,6 +1098,22 @@ export class ImajinClient {
    */
   async sealWarpKey(agentKey: string, onBehalfOf?: string): Promise<Record<string, unknown>> {
     return this.post(`/warp/api/seal`, { agentKey }, { onBehalfOf });
+  }
+
+  /** All environments visible to the acting principal's sealed key; no empty-list fallback. */
+  async listWarpEnvironments(onBehalfOf?: string): Promise<WarpEnvironmentList> {
+    return this.get<WarpEnvironmentList>("/warp/api/environments", { onBehalfOf });
+  }
+
+  /** Full config, with secret values removed by the kernel's connector boundary. */
+  async getWarpEnvironment(id: string, onBehalfOf?: string): Promise<WarpEnvironment> {
+    const trimmed = id.trim();
+    if (!trimmed || trimmed === "." || trimmed === "..") {
+      throw new Error("get_environment requires a non-blank, non-dot-segment 'id'");
+    }
+    return this.get<WarpEnvironment>(`/warp/api/environments/${encodeURIComponent(trimmed)}`, {
+      onBehalfOf,
+    });
   }
 
   // --- Usage (read-only, #72) ---
