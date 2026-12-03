@@ -52,7 +52,7 @@ Gives your OpenClaw agent access to the Imajin network through five tools mappin
 | `imajin_discover` | Discovery   | Search non-soft identities by handle/name/DID fragment; no events, market, or stub search |
 | `imajin_vault`    | Vault       | Fetch owner-granted secrets (delegation grants) as protected handles — values never enter model context (#40); `ack` signs what the agent did with a fetched grant (#42) |
 | `imajin_usage`    | Usage       | Read-only spend: `summary` (UTC range → totals + per-day, per provider/vendor/source; **incurred** = our meter and **billed** = counterparty statement kept separate and labeled, plus drift) and `rollup` (public signed `usage.rollup` attestation). Acts for `onBehalfOf` (default `actAs`); the kernel's 401/403 surface as errors (#72) |
-| `imajin_warp`     | Warp        | Dispatch/inspect Warp cloud agents; `list_runs` takes `compact: true` to drop `statusMessage` + artifact `data` per run (plugin-side, kernel call unchanged) for wide spend/volume pulls (#72) |
+| `imajin_warp`     | Warp        | Dispatch/inspect Warp cloud agents; `list_environments` returns every visible environment's id, name, image, repos and setupCommands; `get_environment` takes `id` for the full kernel-redacted config (no secret values). Read-only environment calls preserve upstream errors, never substitute an empty list (#131). `list_runs` takes `compact: true` to drop `statusMessage` + artifact `data` per run for wide spend/volume pulls (#72) |
 | `imajin_cloudflare` | Cloudflare | DNS-only writes, classification, proxy/cache previews and human-approved proposals, settings/SSL, custom hostnames and signed history through kernel-only zone grants; never fetches a Cloudflare token (#98) |
 
 ### Calling-agent identity card (imajin-ai#3251)
@@ -110,6 +110,25 @@ Live acceptance remains an operator step after **both** the v0.8.32 kernel
 release containing imajin-ai PR #3253 and the plugin release containing this
 tool: Artifact-Jin calls it from its own Telegram session. No release version
 is assigned by this feature PR.
+
+### Warp environment discovery (#131)
+
+Use `imajin_warp action:list_environments` to read all environments visible to
+the acting principal's sealed Warp key, without the run list's display cap.
+The result retains the kernel's `{ environments: [...] }` envelope; each record
+includes `id`, `name`, `image`, `repos`, `setupCommands` and the provider config.
+Use `imajin_warp action:get_environment id:<envId>` for a full record/config.
+Environment IDs must be non-blank and not `.` or `..`.
+
+Both actions are read-only GETs through `/warp/api/environments` and
+`/warp/api/environments/{id}`, not the default-env preference endpoint.
+The kernel removes secret/variable values (names remain) before the plugin
+receives the config. No Warp credential is fetched by the plugin.
+`onBehalfOf` defaults to the client's configured `actAs`; `"self"` suppresses
+delegation, and assigned-org clients use `X-Acting-As`. The kernel enforces
+acting identity, `warp:dispatch`, and sealed-key access. Kernel/upstream error
+status and body appear in the tool error, including unsupported API errors;
+there is no empty-list, list-lookup, or default-env fallback.
 
 ### Warp usage units (#111)
 
