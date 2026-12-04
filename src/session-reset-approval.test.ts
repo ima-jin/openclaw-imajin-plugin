@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import * as ed from "@noble/ed25519";
 import { canonicalize, verifyMessage } from "./approval-bridge.js";
-import { GatewayApprovalsBridge, KernelNotifyError, type KernelApprovalRequestedPayload, type KernelBusEventFrame } from "./gateway-approvals-bridge.js";
+import { createHttpKernelNotifyClient, GatewayApprovalsBridge, KernelNotifyError, type KernelApprovalRequestedPayload, type KernelBusEventFrame } from "./gateway-approvals-bridge.js";
 import { createSessionResetApprovals, executeApprovedSessionReset, type SessionResetRequest } from "./session-reset-approval.js";
 import { createSessionGateway, type GatewaySession } from "./session-command-gateway.js";
 import { buildSessionCommandBody, createSessionCommandAttester, createSessionCommandExecutor, signSessionCommandBody, type SessionCommandFrame } from "./session-commands.js";
@@ -53,6 +53,7 @@ describe("approved reset connection lifetime", () => {
 afterEach(() => {
   for (const dispose of cleanup.splice(0)) dispose();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 const agentDid = "did:imajin:agent";
@@ -65,6 +66,8 @@ async function fixture(principal = personalDid) {
   const ownerKey = randomBytes(32).toString("hex");
   const kernelKey = randomBytes(32).toString("hex");
   const agentKey = randomBytes(32).toString("hex");
+  const actorKey = randomBytes(32);
+  const actorPublicKey = Buffer.from(await ed.getPublicKeyAsync(actorKey)).toString("hex");
   const rows: GatewaySession[] = [{ key: sessionKey, sessionId: "native-before" }];
   const tracker = createLoopTracker({ did: agentDid, emit: () => {} });
   tracker.onSessionSnapshot(rows[0]);
@@ -101,13 +104,14 @@ async function fixture(principal = personalDid) {
   });
   const published = vi.fn(async (_payload: KernelApprovalRequestedPayload) => {});
   const publishBinding = vi.fn();
+  const resolveOperatorPublicKey = vi.fn(async () => ownerSignature.keyId);
   const bridge = new GatewayApprovalsBridge({
     agentDid, operatorDid: principal, agentPrivateKeyHex: agentKey,
     // Legacy bridge setting must NEVER permit an unsigned reset grant.
     requireOperatorCountersignature: false,
   }, new Map([[reset.source.id, reset.source]]), {
     publishApprovalRequested: published, publishMismatch: vi.fn(),
-  }, silent, { resolveOperatorPublicKey: async () => ownerSignature.keyId }, undefined,
+  }, silent, { resolveOperatorPublicKey }, undefined,
   { publishRetryDelaysMs: [], loopTracker: tracker, publishApprovalBinding: publishBinding });
   cleanup.push(() => bridge.dispose());
   let sequence = 0;
@@ -123,15 +127,21 @@ async function fixture(principal = personalDid) {
     await vi.waitFor(() => expect(published).toHaveBeenCalled());
     return { outcome, frame, card: published.mock.calls.at(-1)![0] };
   }
-  async function decision(card: KernelApprovalRequestedPayload, decision = "approve"): Promise<KernelBusEventFrame> {
-    const fields = { contentHash: card.contentHash.slice(7), decision, decidedAt: new Date().toISOString() };
+  async function decision(card: KernelApprovalRequestedPayload, decision = "approve",
+    extraFields: Record<string, unknown> = {}): Promise<KernelBusEventFrame> {
+    const fields = { contentHash: card.contentHash.slice(7), decision, decidedAt: new Date().toISOString(), ...extraFields };
     const sig = Buffer.from(await ed.signAsync(
       new TextEncoder().encode(canonicalize(fields)), Buffer.from(ownerKey, "hex"),
     )).toString("hex");
+    const actorSignature = {
+      keyId: actorPublicKey, alg: "ed25519",
+      sig: Buffer.from(await ed.signAsync(new TextEncoder().encode(canonicalize(fields)), actorKey)).toString("hex"),
+    };
     return {
       type: "bus_event", eventType: "operator.approval.decided", issuer: principal, subject: agentDid, scope: "operator",
       payload: { ...fields, contentHash: card.contentHash, proposalId: card.proposalId, decidedBy: principal,
-        operatorSignature: { keyId: ownerSignature.keyId, alg: "ed25519", sig } },
+        operatorSignature: { keyId: ownerSignature.keyId, alg: "ed25519", sig },
+        ...(principal === orgDid ? { actorDid: personalDid, actorSignature } : {}) },
     };
   }
   async function signedOutcome(reason?: string) {
@@ -145,10 +155,45 @@ async function fixture(principal = personalDid) {
     expect(await verifyMessage(attestation, pub)).toBe(true);
     return attestation.payload;
   }
-  return { reset, bridge, start, decision, rows, sent, read, serviceOf, command, executor, published, publishBinding, signedOutcome };
+  const agentPublicKey = Buffer.from(await ed.getPublicKeyAsync(Buffer.from(agentKey, "hex"))).toString("hex");
+  return { reset, bridge, start, decision, rows, sent, read, serviceOf, command, executor, published,
+    publishBinding, signedOutcome, agentPublicKey, resolveOperatorPublicKey, loopId };
 }
 
 describe("per-request reset operator approval", () => {
+  it.each([personalDid, orgDid])("publishes the agent-signed six-field reset pin directly to %s", async (principal) => {
+    const h = await fixture(principal);
+    const { card, frame, outcome } = await h.start();
+    const { contentHash, signature, signerDid, ...digest } = card;
+    expect(Object.keys(digest).sort()).toEqual(["detail", "keysTouched", "kind", "proposalId", "source", "summary"]);
+    expect(digest).toMatchObject({
+      source: "session-reset", kind: "session-reset:once", keysTouched: [],
+      detail: {
+        commandId: frame.commandId, agentDid: signerDid, principal, loopId: h.loopId,
+        method: "sessions.reset", requiredScope: "operator.admin", expectedSessionId: "native-before",
+        targetHash: createHash("sha256").update(sessionKey).digest("hex"),
+        expiresAt: new Date(Date.parse(frame.issuedAt) + 300_000).toISOString(),
+        sourceRevision: expect.stringMatching(/^[a-f0-9]{64}$/),
+      },
+    });
+    expect(signerDid).toBe(agentDid);
+    const bytes = new TextEncoder().encode(canonicalize(digest));
+    expect(contentHash).toBe(`sha256:${createHash("sha256").update(bytes).digest("hex")}`);
+    expect(await ed.verifyAsync(Buffer.from(signature, "hex"), bytes, Buffer.from(h.agentPublicKey, "hex"))).toBe(true);
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+    const client = createHttpKernelNotifyClient({
+      nodeUrl: "https://kernel.test/", operatorDid: principal, webhookSecret: randomBytes(32).toString("hex"),
+    });
+    await client.publishApprovalRequested(card);
+    expect(fetch).toHaveBeenCalledWith("https://kernel.test/notify/api/send", expect.objectContaining({ method: "POST" }));
+    const body = JSON.parse(fetch.mock.calls[0][1].body as string);
+    expect(body).toEqual({ to: principal, scope: "operator.approval.requested", data: card });
+    expect(JSON.stringify(body)).not.toContain(sessionKey);
+    h.reset.dispose();
+    expect(await outcome).toMatchObject({ reason: "missing_scope" });
+  });
+
   it.each(["unsigned", "expired", "misaddressed", "principal_mismatch", "missing_countersignature", "invalid_payload"])(
     "does not stage authority for a command rejected as %s", async (reason) => {
       const h = await fixture();
@@ -191,6 +236,15 @@ describe("per-request reset operator approval", () => {
     await h.bridge.republishApprovalBindings();
     expect(h.publishBinding).not.toHaveBeenCalled();
     const grant = await h.decision(card);
+    if (principal === orgDid) {
+      expect(grant).toMatchObject({
+        issuer: orgDid, payload: { decidedBy: orgDid, actorDid: personalDid, actorSignature: { alg: "ed25519" } },
+      });
+      expect(grant.payload!.actorSignature).not.toEqual(grant.payload!.operatorSignature);
+    } else {
+      expect(grant.payload).not.toHaveProperty("actorDid");
+      expect(grant.payload).not.toHaveProperty("actorSignature");
+    }
     await Promise.all([h.bridge.handleKernelDecision(grant), h.bridge.handleKernelDecision(grant)]);
     expect(await outcome).toMatchObject({ ok: true });
     expect(h.rows[0].sessionId).toBe("native-after");
@@ -201,6 +255,7 @@ describe("per-request reset operator approval", () => {
       key: sessionKey, expectedSessionId: "native-before", reason: "reset",
     });
     expect(mocks.stop).toHaveBeenCalledOnce();
+    expect(h.resolveOperatorPublicKey).toHaveBeenCalledWith(principal);
     await h.signedOutcome();
     await h.bridge.handleKernelDecision(grant);
     expect(await h.executor.handleFrame(frame)).toMatchObject({ reason: "replayed" });
@@ -212,15 +267,46 @@ describe("per-request reset operator approval", () => {
     expect(await second).toMatchObject({ reason: "missing_scope" });
   });
 
-  it.each(["deny", "withdrawn"])("preserves a signed missing_scope with actionable /jin detail after %s", async (decision) => {
-    const h = await fixture();
-    const { card, outcome } = await h.start();
-    await h.bridge.handleKernelDecision(await h.decision(card, decision));
-    expect(await outcome).toMatchObject({ reason: "missing_scope" });
-    expect(await h.signedOutcome("missing_scope")).toMatchObject({ detail: expect.stringContaining("/jin") });
-    expect(h.rows[0].sessionId).toBe("native-before");
-    expect(mocks.create).not.toHaveBeenCalled();
+  describe.each([personalDid, orgDid])("refusal for acting principal %s", (principal) => {
+    it.each(["reject", "withdrawn"])("preserves a signed missing_scope with actionable /jin detail after %s", async (decision) => {
+      const h = await fixture(principal);
+      const { card, outcome } = await h.start();
+      await h.bridge.handleKernelDecision(await h.decision(card, decision));
+      expect(await outcome).toMatchObject({ reason: "missing_scope" });
+      expect(await h.signedOutcome("missing_scope")).toMatchObject({ detail: expect.stringContaining("/jin") });
+      expect(h.rows[0].sessionId).toBe("native-before");
+      expect(mocks.create).not.toHaveBeenCalled();
+    });
   });
+
+  it.each(["mode", "replyMessage"])("rejects reset-specific forbidden %s even when countersigned", async (field) => {
+    const h = await fixture(orgDid);
+    const { card, outcome } = await h.start();
+    const grant = await h.decision(card, "approve", { [field]: field === "mode" ? "allow-once" : "" });
+    expect(await h.bridge.handleKernelDecision(grant)).toBe("rejected");
+    expect(mocks.create).not.toHaveBeenCalled();
+    h.reset.dispose();
+    expect(await outcome).toMatchObject({ reason: "missing_scope" });
+    await h.signedOutcome("missing_scope");
+  });
+
+  it.each(["actor only", "personal signature", "decidedBy", "subject", "invalid signature", "prefixed digest"])(
+    "does not substitute human authority for the org pin: %s", async (fault) => {
+      const h = await fixture(orgDid);
+      const { card, outcome } = await h.start();
+      const grant = await h.decision(card, "approve", fault === "prefixed digest" ? { contentHash: card.contentHash } : {});
+      if (fault === "actor only") delete grant.payload!.operatorSignature;
+      if (fault === "personal signature") grant.payload!.operatorSignature = grant.payload!.actorSignature;
+      if (fault === "decidedBy") grant.payload!.decidedBy = personalDid;
+      if (fault === "subject") grant.subject = "did:imajin:another-org";
+      if (fault === "invalid signature") (grant.payload!.operatorSignature as { sig: string }).sig = "00".repeat(64);
+      expect(await h.bridge.handleKernelDecision(grant)).toBe("rejected");
+      expect(mocks.create).not.toHaveBeenCalled();
+      h.reset.dispose();
+      expect(await outcome).toMatchObject({ reason: "missing_scope" });
+      await h.signedOutcome("missing_scope");
+    },
+  );
 
   it.each(["unsigned", "wrong operator", "wrong key", "wrong hash", "wrong proposal"])("refuses a %s approval without admin authority", async (fault) => {
     const h = await fixture(orgDid);

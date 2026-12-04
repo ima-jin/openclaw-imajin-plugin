@@ -1530,6 +1530,11 @@ export class GatewayApprovalsBridge {
     rawDecision: string,
     payload: { decidedAt?: string; operatorSignature?: unknown; mode?: unknown; replyMessage?: unknown },
   ): Promise<{ ok: true } | { ok: false; error: string }> {
+    // The reset contract signs exactly three fields; generic decision modes
+    // or replies must never turn this one-shot grant into another authority.
+    if (tracked.sourceId === "session-reset" && (payload.mode !== undefined || payload.replyMessage !== undefined)) {
+      return { ok: false, error: "session-reset decisions do not accept mode or replyMessage" };
+    }
     const parsed = parseOperatorSignature(payload.operatorSignature);
     if (!parsed.ok) {
       return { ok: false, error: `malformed operatorSignature: ${parsed.error}` };

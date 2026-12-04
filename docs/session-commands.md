@@ -134,11 +134,37 @@ organization.
 
 The signed card binds the command ID, agent DID, acting principal, loop ID,
 method/scope, native `expectedSessionId`, target-key hash and expiry. Raw local
-session keys never leave the plugin. The bridge requires the operator's own
-Ed25519 countersignature for this source **even when**
+session keys never leave the plugin. The bridge requires an Ed25519
+countersignature under the acting operator's current registered key **even when**
 `requireOperatorCountersignature` is false, checks the exact staged content hash,
 and recomputes the current hash. The source rechecks service ownership and the
 active native session immediately before consuming the grant.
+
+The shipped kernel contract (imajin-ai PR #3483) accepts the signed request at
+`POST /notify/api/send`, with `to` equal to that exact personal or org principal,
+`scope: "operator.approval.requested"` and `data` equal to the signed card.
+The agent signature and `sha256:` content hash cover exactly
+`{proposalId, source, kind, summary, keysTouched, detail}`, including the native
+revision pin in `detail.sourceRevision`. The hash is not refreshed at decision time.
+
+A personal operator submits `operatorSignature` to
+`POST /jin/api/operator-approvals/<proposalId>/decision`. A human acting as the
+org submits `actorSignature` with `X-Acting-As` set to that org instead. Both
+sign canonical `{contentHash, decision, decidedAt}` using the **bare** staged
+digest; reset accepts neither `mode` nor `replyMessage`. Org decisions require
+live human owner/admin membership with Jin access, an explicit org-issued
+`session-reset:decide` grant whose audience includes that org, and explicit
+org-to-node signing custody for purpose `operator.session-reset`. These are
+kernel authorization checks, not authority inferred by the plugin from actor fields.
+
+The witnessed org event retains the org in `issuer` and `decidedBy`, the exact
+`sha256:<staged digest>`, and an org-key `operatorSignature`; `actorDid` and
+`actorSignature` separately retain the human wish for audit. Personal events have
+no actor fields. The plugin verifies the configured operator's signature, never
+the actor or node key as a substitute. Org custody is delegated node signing,
+not a claim that the human holds an independent org private key. A failed kernel
+authorization/custody check produces no grant; the pending plugin request still
+expires with the signed `missing_scope` refusal.
 
 Only that approve leg opens a dedicated loopback `operator.admin` connection,
 issues **one** `sessions.reset` with the reviewed native ID and `reason:"reset"`,
