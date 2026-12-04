@@ -854,6 +854,24 @@ describe("agent-signed model discovery (imajin-ai#3198)", () => {
   });
 });
 describe("per-agent plugin registration", () => {
+  it("registers the corpus tool in legacy mode", () => {
+    const registry = register({ nodeUrl: "https://kernel.invalid", did: "did:imajin:legacy" });
+    expect(registry.agentTools({ agentId: "main" }).map((tool) => tool.name)).toContain("imajin_corpus");
+  });
+
+  it.each([undefined, ["imajin_corpus"], []])("honors the calling agent's corpus allow-list %j", async (tools) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(AgentInferenceAuth.prototype, "credential").mockRejectedValue(new Error("discovery unavailable"));
+    const registry = register({
+      nodeUrl: "https://kernel.invalid", agents: { artifact: agent("artifact", tools) },
+      modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
+    });
+    await registry.start();
+    expect(registry.agentTools({ agentId: "artifact" }).some((tool) => tool.name === "imajin_corpus"))
+      .toBe(tools === undefined || tools.includes("imajin_corpus"));
+    expect(registry.agentTools({ agentId: "unknown" })).toEqual([]);
+  });
+
   it.each([{}, { agents: { artifact: agent("artifact") } }])(
     "guards declared MCP connections in legacy and agent-map mode %#", (mode) => {
       const resolver = vi.fn();

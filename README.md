@@ -76,6 +76,51 @@ Gives your OpenClaw agent access to the Imajin network through five tools mappin
 | `imajin_usage`    | Usage       | Read-only spend: `summary` (UTC range → totals + per-day, per provider/vendor/source; **incurred** = our meter and **billed** = counterparty statement kept separate and labeled, plus drift) and `rollup` (public signed `usage.rollup` attestation). Acts for `onBehalfOf` (default `actAs`); the kernel's 401/403 surface as errors (#72) |
 | `imajin_warp`     | Warp        | Dispatch/inspect Warp cloud agents; `list_environments` returns every visible environment's id, name, image, repos and setupCommands; `get_environment` takes `id` for the full kernel-redacted config (no secret values). Read-only environment calls preserve upstream errors, never substitute an empty list (#131). `list_runs` takes `compact: true` to drop `statusMessage` + artifact `data` per run for wide spend/volume pulls (#72) |
 | `imajin_cloudflare` | Cloudflare | DNS-only writes, classification, proxy/cache previews and human-approved proposals, settings/SSL, custom hostnames and signed history through kernel-only zone grants; never fetches a Cloudflare token (#98) |
+| `imajin_corpus` | Corpus | Search prior threads/rulings, list sources, inspect sync status, and manage sources through the kernel's corpus grant checks (#130) |
+
+### Corpus search and sources (#130)
+
+`imajin_corpus` talks only to the configured kernel `nodeUrl`, never directly
+to the corpus service. It uses the calling agent's existing authenticated
+client in both legacy and per-agent mode (include `imajin_corpus` in an
+explicit `agents.<id>.tools` allow-list).
+
+- `search`: `query` is required; optional `source`, `kind` (including
+  `decision`), and integer `limit` (1–100). Evidence, URLs and freshness are
+  returned unchanged in both text and structured `details`.
+- `sources`: `operation` defaults to `list`. `add`/`remove` require `source`;
+  `add` optionally accepts `credentialRef: "github:work"` (an owner connector
+  reference, never a token). These mutations are kernel-gated on `corpus:write`.
+- `status`: returns per-source last sync and errors without hiding stale or
+  failing sources. Both reads and search require `corpus:read`.
+
+`onBehalfOf` is the target corpus DID, defaulting to the configured **acting
+identity**, not the personal session DID when acting as an org. `"self"`
+selects the caller's own corpus and suppresses delegation headers. An explicit
+target is sent in the request body (GET query for reads); it does not overwrite
+the authenticated caller's configured `X-Acting-As`/`X-Acting-For` context.
+The kernel checks owner-issued grants, mints access claims and records audit
+attestations. A refusal returns `{error: true, status: 403, message: <kernel error>}`
+with the kernel's missing-scope message verbatim; there is no retry as self,
+empty-result fallback, direct-service access, or local search.
+
+Example call: `imajin_corpus {action:"search", query:"corpus owner",
+kind:"decision", onBehalfOf:"did:imajin:ryan"}` (replace the illustrative DID
+with Ryan's actual DID).
+
+**Decision search:** kernel PR #3467
+([imajin-ai#3087](https://github.com/ima-jin/imajin-ai/issues/3087)), shipped in
+v0.8.42, adds `kind:"decision"` and projected ruling provenance (`quote`,
+`permalink`, `date`, `author`, `sourceDid`, and `status`). This tool forwards
+the filter and response unchanged; it never maps the filter to thread `type`
+(GitHub rulings live in `issue` comments, not a `decision` thread type).
+An older kernel's HTTP 400 is still surfaced, never retried without `kind`.
+An authenticated caller and the target corpus's `corpus:read` grant are
+required; an unauthenticated 401 does not prove successful decision retrieval.
+Searches, sources and status use:
+`POST /auth/api/corpus/search`, `GET /auth/api/corpus/sources`,
+`GET /auth/api/corpus/status`, `POST /auth/api/corpus/sources`, and
+`DELETE /auth/api/corpus/source`.
 
 ### Calling-agent identity card (imajin-ai#3251)
 GitHub grant-time verification (#163) never claims Observed live; call-bound verification is deferred to #167.
