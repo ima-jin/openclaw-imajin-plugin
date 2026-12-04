@@ -180,7 +180,7 @@ describe("curl/raw HTTP wake merge gate (#149)", () => {
       expect(await curlGate(curlGraph(document))).toMatchObject({ block: true });
     });
 
-    it.each(["--data", "-d", "--data-raw", "--data-binary"])("refuses every payload form for %s", async (option) => {
+    it.each(["--data", "-d", "--data-raw", "--data-binary"])("refuses inline document payloads for %s", async (option) => {
       for (const document of documents) {
         const payload = JSON.stringify({ query: document });
         for (const separator of [" ", "="]) {
