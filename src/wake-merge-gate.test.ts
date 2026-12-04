@@ -179,6 +179,38 @@ describe("curl/raw HTTP wake merge gate (#149)", () => {
       expect(await curlGate(command)).toMatchObject({ block: true });
     });
 
+    it.each([
+      `curl -sX PUT ${merge}`,
+      `curl -sd '{"query":"mutation{mergePullRequest}"}' ${api}/graphql`,
+      `curl -sF 'query=mutation{x}' ${api}/graphql`,
+      `curl -sd @/tmp/mutation ${api}/graphql`,
+      `curl -T /tmp/empty ${merge}`,
+      `curl --upload-file /tmp/empty ${merge}`,
+      `curl -X GET -X PUT ${merge}`,
+    ])("refuses each send-back-2 bypass: %s", async (command) => {
+      expect(await curlGate(command)).toMatchObject({ block: true });
+    });
+
+    it.each([
+      "-T/tmp/empty", "--upload-file=/tmp/empty", "--future-body=opaque", "-Z",
+      "--config /tmp/curlrc", "-K/tmp/curlrc", "--next", "--requ PUT", "--",
+    ])("fails closed on unrecognized options at either protected endpoint: %s", async (option) => {
+      for (const endpoint of [merge, `${api}/graphql`]) {
+        expect(await curlGate(`curl ${option} ${endpoint}`)).toMatchObject({ block: true });
+      }
+    });
+
+    it.each([
+      "-XGET -XPUT", "--request GET -XPUT", "-XGET --request=PUT",
+      "--request=GET --request PUT", "-X GET --request=GET -XPUT",
+    ])("uses the last request across supported spellings: %s", async (options) => {
+      expect(await curlGate(`curl ${options} ${merge}`)).toMatchObject({ block: true });
+    });
+
+    it.each(["-X", "--request"])("refuses a missing request value: %s", async (option) => {
+      expect(await curlGate(`curl ${merge} ${option}`)).toMatchObject({ block: true });
+    });
+
     it.each(documents)("refuses mutation/subscription words anywhere in a GraphQL document: %s", async (document) => {
       expect(await curlGate(curlGraph(document))).toMatchObject({ block: true });
     });
@@ -274,6 +306,22 @@ describe("curl/raw HTTP wake merge gate (#149)", () => {
     const gate = (command: string) => gateDecisionMutation(exec(command), undefined, source, "/usr/bin/gh");
     expect(await gate(gh)).toBeUndefined();
     expect(await gate(curl)).toBeUndefined();
+    expect(source.pullRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    `curl -s -S --silent --show-error -f --fail ${merge}`,
+    `curl -X PUT -X GET ${merge}`,
+    `curl -XPUT --request=GET ${merge}`,
+    `curl --request=PUT -XGET ${merge}`,
+    `curl --request PUT --request GET ${merge}`,
+    `curl ${api}/graphql --data-raw '-literal'`,
+    `curl ${api}/graphql --data-raw=-literal`,
+    `curl ${api}/graphql --form-string 'query=-literal'`,
+    `curl --future-body=opaque ${api}/repos/fixture/repo/pulls/101`,
+  ])("preserves recognized reads and leaves unrelated curl routes alone: %s", async (command) => {
+    const { source } = gradingFixture();
+    expect(await gateDecisionMutation(exec(command), undefined, source, "/usr/bin/gh")).toBeUndefined();
     expect(source.pullRequest).not.toHaveBeenCalled();
   });
 

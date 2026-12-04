@@ -67,20 +67,39 @@ function graphqlApiMutation(args: string[]): Mutation | undefined {
 
 /** Protected curl endpoints require understood options before a read can pass. */
 function curlMutation(args: string[]): Mutation | undefined {
-  const method = flag(args, ["--request", "-X"]) ?? args.find((arg) => /^-X./.test(arg))?.slice(2);
-  const merge = method === "PUT" && args.some((arg) => /\/pulls\/\d+\/merge(?:[?#]|$)/.test(arg));
-  const graph = args.some(isGraphqlEndpoint) && args.some((arg, index) => {
-    const payload = curlPayload(arg, args[index + 1]);
-    return payload === null || (payload !== undefined && /\b(?:mutation|subscription)\b/i.test(curlDocument(payload)));
-  });
-  if (merge || graph) return { approve: false, body: "" };
+  const merge = args.some((arg) => /\/pulls\/\d+\/merge(?:[?#]|$)/.test(arg));
+  const graph = args.some(isGraphqlEndpoint);
+  if (!merge && !graph) return;
+  const options = curlOptions(args);
+  if (!options || (merge && options.method === "PUT") || (graph && options.unsafeBody)) {
+    return { approve: false, body: "" };
+  }
 }
 
-/** null means a body was supplied but cannot safely be inspected. */
-function curlPayload(arg: string, next: string | undefined): string | null | undefined {
-  const data = /^(--(?:data(?:-raw|-binary|-ascii|-urlencode)?|json|form(?:-string)?)|-[dF])(?:=(.*)|$)/s.exec(arg);
-  if (data) return curlBody(data[1], data[2] ?? next);
-  if (/^-[dF]./s.test(arg)) return curlBody(arg.slice(0, 2), arg.slice(2));
+function curlOptions(args: string[]): { method?: string; unsafeBody: boolean } | undefined {
+  const options: { method?: string; unsafeBody: boolean } = { unsafeBody: false };
+  const booleans = new Set(["-s", "--silent", "-S", "--show-error", "-f", "--fail"]);
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg.startsWith("-") || booleans.has(arg)) continue;
+    const option = curlOption(arg);
+    // No clustering, abbreviations, configs, uploads or future flags on protected endpoints.
+    if (!option) return;
+    const value = option.value ?? args[++i];
+    if (value === undefined) return;
+    if (["--request", "-X"].includes(option.name)) options.method = value;
+    else {
+      const payload = curlBody(option.name, value);
+      options.unsafeBody ||= payload === null || /\b(?:mutation|subscription)\b/i.test(curlDocument(payload));
+    }
+  }
+  return options;
+}
+
+function curlOption(arg: string): { name: string; value?: string } | undefined {
+  const option = /^(--(?:request|data(?:-raw|-binary|-ascii|-urlencode)?|json|form(?:-string)?)|-[XdF])(?:=(.*)|$)/s.exec(arg)
+    ?? /^(-[XdF])(.+)/s.exec(arg);
+  if (option) return { name: option[1], value: option[2] };
 }
 
 function curlBody(option: string, payload: string | undefined): string | null {
