@@ -26,6 +26,8 @@ import type { CardContext } from "./identity-card-facts.js";
 import { createSelfAuthorizer } from "./self-authorize.js";
 import { AgentMcpAuth, registerMcpCallerGuard } from "./mcp-auth.js";
 import { createChannelAdmissionHandler, createChannelIngressHandler } from "./channel-speaker.js";
+import { IdentityRefresh } from "./identity-refresh.js";
+import { RegistrationLifecycle } from "./registration-lifecycle.js";
 
 interface AgentToolContext extends CardContext {
   runId?: string;
@@ -79,12 +81,13 @@ export function registerAgentPlugin(api: any, config: {
   let preparing: Promise<void> | undefined;
   let identityGeneration = 0;
   let retired = false;
+  const currentConfig = () => api.runtime?.config?.current?.() ?? api.config;
   const prepareIdentities = () => {
     if (retired) return Promise.reject(new Error("Agent identity runtime is no longer active"));
     if (!config.nodeUrl || !config.agents) return Promise.resolve();
     const generation = identityGeneration;
     preparing ??= identities.prepare(
-      config.nodeUrl, config.agents, api.runtime?.config?.current?.() ?? api.config ?? {},
+      config.nodeUrl, config.agents, currentConfig() ?? {},
       resolveAgentSigner, () => generation === identityGeneration,
     );
     return preparing;
@@ -146,35 +149,47 @@ export function registerAgentPlugin(api: any, config: {
     }), { name: "imajin-speaker:ingress" });
     const selected = typeof config.gatewayAgent === "string" ? identities.get(config.gatewayAgent) : undefined;
     if (!selected) warnGateway("missing or unresolvable gatewayAgent");
-    const starts: Promise<void>[] = [];
-    for (const [agentId, identity] of identities.entries()) {
-      if (!lifecycle.active) return;
+    const resources = new Map<string, { identity: AgentIdentity; lifecycle: RegistrationLifecycle }>();
+    lifecycle.add(async () => {
+      await Promise.all([...resources.values()].map((entry) => entry.lifecycle.dispose()));
+      resources.clear();
+    });
+    const startAgent = async (agentId: string, identity: AgentIdentity) => {
+      const agentLifecycle = new RegistrationLifecycle();
+      resources.set(agentId, { identity, lifecycle: agentLifecycle });
+      const agentOn: typeof on = (hook, handler, options) => on(hook,
+        (...args) => agentLifecycle.active ? handler(...args) : undefined, options);
       const notifications = agentNotifications(agentId, identity.config);
       const ws = new ImajinWsService({
-        nodeUrl: config.nodeUrl, did: identity.config.did, actAs: identity.config.actAs,
+        nodeUrl: config.nodeUrl!, did: identity.config.did, actAs: identity.config.actAs,
         authenticate: () => identity.client.authenticatedCookie(),
         invalidateAuthentication: () => identity.client.invalidateAuthentication(),
       });
       sockets.set(agentId, ws);
-      lifecycle.add(() => ws.stop());
+      agentLifecycle.add(() => ws.stop());
+      agentLifecycle.add(() => {
+        sockets.delete(agentId);
+        senders.delete(agentId);
+        if (gatewayIdentity?.agentId === agentId) gatewayIdentity = undefined;
+      });
       let gatewayFeatures: ReturnType<typeof registerGatewayFeatures> | undefined;
       let horizon: ReturnType<typeof registerGatewayPublishing>;
-      if (identity === selected) {
+      if (agentId === config.gatewayAgent) {
         gatewayIdentity = { ...identity, agentId, ws };
-        horizon = registerGatewayPublishing(getGatewayIdentity()!, { ...config, nodeUrl: config.nodeUrl }, lifecycle, on);
+        horizon = registerGatewayPublishing(getGatewayIdentity()!, { ...config, nodeUrl: config.nodeUrl! }, agentLifecycle, agentOn);
         gatewayFeatures = registerGatewayFeatures(api, {
-          nodeUrl: config.nodeUrl,
+          nodeUrl: config.nodeUrl!,
           did: identity.config.did, actAs: identity.config.actAs, signer: identity.signer,
           localAgentId: agentId, wsNotifications: notifications,
           approvals: config.approvals, approvalBridge: config.approvalBridge,
           sessionCommands: config.sessionCommands,
-        }, identity.client, ws, lifecycle);
+        }, identity.client, ws, agentLifecycle);
       }
       const injector = createNotificationInjector(api, notifications, {
         identityScope: agentId, sendFrame: (frame) => ws.send(frame),
         horizon,
       });
-      lifecycle.add(injector.dispose);
+      agentLifecycle.add(injector.dispose);
       senders.set(agentId, injector.reportWake);
       const reach = createReachEventHandler(api, notifications.reach, {
         principalDid: identity.config.actAs ?? identity.config.did,
@@ -182,15 +197,15 @@ export function registerAgentPlugin(api: any, config: {
         directSend: notifications.directSend, stateDir: notifications.stateDir,
         sendFrame: (frame) => ws.send(frame),
       });
-      lifecycle.add(() => reach.dispose());
+      agentLifecycle.add(() => reach.dispose());
       for (const [hook, handler] of Object.entries(injector.runtimeHooks)) {
-        on(hook, (event, ctx) => ownsHook(agentId, event, ctx) ? handler(event, ctx) : undefined,
+        agentOn(hook, (event, ctx) => ownsHook(agentId, event, ctx) ? handler(event, ctx) : undefined,
           { name: `imajin-agent:${agentId}:${hook}` });
       }
-      on("agent_end", (event, ctx) => ownsHook(agentId, event, ctx) ? injector.onAgentEnd?.(event, ctx) : undefined,
+      agentOn("agent_end", (event, ctx) => ownsHook(agentId, event, ctx) ? injector.onAgentEnd?.(event, ctx) : undefined,
         { name: `imajin-agent:${agentId}:agent_end` });
       ws.onFrame((frame) => {
-        if (!lifecycle.active) return;
+        if (!lifecycle.active || !agentLifecycle.active) return;
         if (gatewayFeatures?.handleFrame(frame)) return;
         if (isReachFrame(frame)) {
           void reach.handle(frame).catch(() => console.warn("[imajin-plugin] agent reach delivery failed"));
@@ -202,10 +217,44 @@ export function registerAgentPlugin(api: any, config: {
         }
         // Tenant sockets never reach gateway handlers, including malformed frames.
       });
-      starts.push(ws.start().then(() => { if (!lifecycle.active) ws.stop(); }));
-    }
+      await ws.start();
+      if (!lifecycle.active || !agentLifecycle.active) ws.stop();
+    };
+    const syncResources = async () => {
+      const stale = [...resources].filter(([id, entry]) => identities.get(id) !== entry.identity);
+      await Promise.all(stale.map(async ([id, entry]) => {
+        await entry.lifecycle.dispose();
+        resources.delete(id);
+      }));
+      if (!lifecycle.active) return;
+      await Promise.all([...identities.entries()].filter(([id]) => !resources.has(id))
+        .map(([id, identity]) => startAgent(id, identity)));
+    };
+    const refresh = new IdentityRefresh({
+      currentConfig,
+      unresolved: () => identities.unresolved(),
+      refresh: async (selected) => {
+        if (!lifecycle.active) return;
+        const generation = identityGeneration;
+        preparing = identities.prepare(config.nodeUrl!, config.agents!, currentConfig() ?? {},
+          resolveAgentSigner, () => lifecycle.active && generation === identityGeneration, selected);
+        await syncResources();
+        await preparing;
+        if (!lifecycle.active) return;
+        await syncResources();
+        for (const [id] of identities.entries()) {
+          if (!selected || selected.has(id)) {
+            void provider.cacheForAgent(id).then((cache) => cache.refresh()).catch(() => {
+              console.warn(`[imajin-plugin] agents.${id}: refreshed identity discovery unavailable`);
+            });
+          }
+        }
+      },
+    });
+    lifecycle.add(() => refresh.stop());
+    await syncResources();
     startDiscovery();
-    await Promise.all(starts);
+    refresh.start();
   });
   runtime.agentTools = (ctx: AgentToolContext) => {
     const diagnostic = identities.diagnostic(ctx.agentId);

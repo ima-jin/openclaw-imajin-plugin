@@ -26,20 +26,21 @@ export function createAgentInferenceWrapper(auth: AgentInferenceAuth) {
     const agentId = ctx.agentId!;
     const inner = ctx.streamFn;
     return async (model, context, options) => {
-      const identity = auth.identity(agentId);
+      const requestAuth = auth.forRequest(agentId);
+      const identity = requestAuth.identity(agentId);
       if (options?.client !== undefined) {
         throw new InferenceAuthError(agentId, "preconfigured provider clients are not permitted");
       }
       options?.signal?.throwIfAborted();
-      let credential = await auth.credential(agentId);
+      let credential = await requestAuth.credential(agentId);
       options?.signal?.throwIfAborted();
       const { createAssistantMessageEventStream } = await import("openclaw/plugin-sdk/llm");
       const output = createAssistantMessageEventStream();
       const safeModel = { ...model, headers: cleanHeaders(model.headers) };
-      const call = new SignedStreamCall(auth, agentId, identity, inner, safeModel, context, options, output);
+      const call = new SignedStreamCall(requestAuth, agentId, identity, inner, safeModel, context, options, output);
       const run = async () => {
         if (await call.attempt(credential.token, true)) {
-          credential = await auth.credential(agentId, credential.token);
+          credential = await requestAuth.credential(agentId, credential.token);
           await call.attempt(credential.token, false);
         }
       };

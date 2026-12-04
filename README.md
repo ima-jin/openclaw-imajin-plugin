@@ -2105,8 +2105,39 @@ do not substitute an inline value or a plaintext key file.
 Per-agent `keypair` rejects strings, inline key objects, `keypairPath`, and
 `env`/`file` refs. Duplicate DIDs or identical SecretRefs disable both entries.
 Resolution happens at full service startup, not during metadata discovery;
-before resolution, after stop, or on failure, the factory returns no tools.
-Restart/reload the plugin after provisioning or rotating an identity.
+after stop the factory returns no tools. An unresolved configured agent exposes
+only its allowlisted `imajin_status`, with a value-free keypair-unavailable
+warning; inference fails closed without another agent or provider.
+
+### Identity recovery and secrets reload (#178)
+
+Failed startup resolutions retry automatically after 1, 2, 4, 8, 16 seconds,
+then at a 30-second backoff ceiling (delays measured after each attempt).
+Each resolution attempt has a 20-second deadline. Only unavailable identities
+are retried; healthy agents keep their clients and sockets during those retries.
+Shared DID/reference configuration remains disabled, never retried as authority.
+
+After `openclaw secrets reload`, agent keypairs are re-read without restarting
+the gateway. The public SDK has no secrets-reloaded callback: the full service
+observes replacement of `api.runtime.config.current()` every second. A reload
+that retains the same runtime snapshot is covered by a fresh read every 60
+seconds, plus resolution time. This bounded background read also supports hosts
+without the current-snapshot API; no undocumented hook or SDK monkey-patch is used.
+
+A reload withdraws the previous identity before resolution. If the provider
+still fails, that agent stays unavailable, its old socket/notification and
+gateway resources are retired, and automatic retry continues. Success creates
+a fresh signer/client and agent resources, including previously unavailable
+gateway features. New calls use fresh identity-bound inference/MCP auth and
+catalogs. Already-admitted HTTP requests, token mints and inference streams
+finish with their captured old identity; retained tools cannot start another
+call on a retired identity. Stop/replacement cancels supervision and ignores
+late resolver results. Logs name `agents.<id>` and a safe resolution/validation
+failure category, never provider exception text or secret values.
+
+All replacement material must still match the configured DID and its
+Ed25519 public/private relationship. A different self-certifying public key
+requires its matching configured DID; a foreign-DID secret is not auto-adopted.
 
 ### Register the agent and bind it to an org
 
