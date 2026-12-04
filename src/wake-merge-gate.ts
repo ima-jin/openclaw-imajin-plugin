@@ -70,15 +70,34 @@ function curlMutation(args: string[]): Mutation | undefined {
   const merge = method === "PUT" && args.some((arg) => /\/pulls\/\d+\/merge(?:[?#]|$)/.test(arg));
   const graph = args.some(isGraphqlEndpoint) && args.some((arg, index) => {
     const payload = curlPayload(arg, args[index + 1]);
-    return payload !== undefined && /\b(?:mutation|subscription)\b/i.test(curlDocument(payload));
+    return payload === null || (payload !== undefined && /\b(?:mutation|subscription)\b/i.test(curlDocument(payload)));
   });
   if (merge || graph) return { approve: false, body: "" };
 }
 
-function curlPayload(arg: string, next: string | undefined): string | undefined {
-  const data = /^(?:--data(?:-raw|-binary)?|-d)(?:=(.*)|$)/s.exec(arg);
-  if (data) return data[1] ?? next;
-  if (arg.startsWith("-d")) return arg.slice(2);
+/** null means a body was supplied but cannot safely be inspected. */
+function curlPayload(arg: string, next: string | undefined): string | null | undefined {
+  const data = /^(--(?:data(?:-raw|-binary|-ascii|-urlencode)?|json|form(?:-string)?)|-[dF])(?:=(.*)|$)/s.exec(arg);
+  if (data) return curlBody(data[1], data[2] ?? next);
+  if (/^-[dF]./s.test(arg)) return curlBody(arg.slice(0, 2), arg.slice(2));
+}
+
+function curlBody(option: string, payload: string | undefined): string | null {
+  if (payload === undefined) return null;
+  // Never read local files to decide authority. Literal-only options do not expand @.
+  if (option !== "--data-raw" && option !== "--form-string"
+    && (payload.startsWith("@") || curlFileField(option, payload))) return null;
+  if (option !== "--data-urlencode") return payload;
+  try {
+    return decodeURIComponent(payload.replaceAll("+", " "));
+  } catch {
+    return null;
+  }
+}
+
+function curlFileField(option: string, payload: string): boolean {
+  if (option === "--data-urlencode") return /^[^=]*@/.test(payload);
+  return ["--form", "-F"].includes(option) && /(?:^|=)\s*["']?[@<]/.test(payload);
 }
 
 function curlDocument(payload: string): string {
