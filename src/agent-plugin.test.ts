@@ -372,7 +372,7 @@ describe("provider signing lifecycle (#150)", () => {
       expect(() => provider.wrapStreamFn({ agentId: "artifact", streamFn: vi.fn() })).toThrow("agents.artifact");
     }
     await registry.start();
-    const provider = registry.providers.find((entry) => entry.id === "imajin-openai");
+    const provider = registry.providers.find((entry) => entry.id === "imajin");
     const wrapped = provider.wrapStreamFn({ agentId: "artifact", streamFn: vi.fn() });
     expect(typeof wrapped).toBe("function");
     expect(() => provider.wrapStreamFn({ agentId: "absent", streamFn: vi.fn() })).toThrow("agents.absent");
