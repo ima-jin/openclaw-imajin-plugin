@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { readFileSync } from "node:fs";
 import {
   IMAJIN_CATALOG_INVALIDATION_SCOPES,
   IMAJIN_PROVIDER_ID,
+  IMAJIN_PROVIDER_IDS,
   IMAJIN_SYNTHETIC_API_KEY,
   ImajinCatalogCache,
   buildImajinProviderConfig,
@@ -14,20 +16,19 @@ import {
   type ImajinModelsListResponse,
 } from "./imajin-provider.js";
 
-// The recorded kernel `/models` fixture from ima-jin/imajin-ai#2201: two
-// usable (connector, model) rows.
+// Kernel `/models` shape from ima-jin/imajin-ai#2201 with opaque fixture ids.
 const TWO_ROW_KERNEL_RESPONSE: ImajinModelsListResponse = {
   object: "list",
   data: [
     {
-      id: "grok-4",
+      id: "grok-model",
       object: "model",
       owned_by: "xai",
       created: 1_700_000_000,
       imajin: { connector: "xai", credentialDid: "did:imajin:example-user", servable: true },
     },
     {
-      id: "gpt-6-astra",
+      id: "gpt-model",
       object: "model",
       owned_by: "openai",
       created: 1_700_000_100,
@@ -37,26 +38,79 @@ const TWO_ROW_KERNEL_RESPONSE: ImajinModelsListResponse = {
 };
 
 describe("projectImajinCatalogRows", () => {
+  it("copies only kernel USD-per-million rates, preserving connector routing and omitting cache prices", () => {
+    const models = projectImajinCatalogRows({ data: [{
+      id: "opaque-priced-model", owned_by: "openai",
+      imajin: { connector: "anthropic", picked: true, pricing: { inputPer1M: 1.234, outputPer1M: 9.876 } },
+      cost: { input: 999, output: 999, cacheRead: 999, cacheWrite: 999 },
+    }] });
+    expect(models[0]).toMatchObject({
+      id: "opaque-priced-model", connector: "anthropic", picked: true, api: "anthropic-messages",
+      cost: { input: 1.234, output: 9.876, cacheRead: 0, cacheWrite: 0 },
+    });
+  });
+
+  it("keeps named unpriced rows at zero without borrowing connector or top-level prices", () => {
+    const models = projectImajinCatalogRows({ data: [
+      { id: "unknown-price-model", imajin: { connector: "openai" }, pricing: { inputPer1M: 99, outputPer1M: 99 } },
+      { id: "bare-model" },
+    ] });
+    expect(models.map(({ id, cost }) => ({ id, cost }))).toEqual([
+      { id: "unknown-price-model", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+      { id: "bare-model", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+    ]);
+  });
+
+  it.each([undefined, null, {}, [], "invalid", 42, true])(
+    "does not throw or invent rates for malformed/missing pricing %j", (pricing) => {
+      const response = { data: [{ id: "unpriced", imajin: { connector: "xai", pricing } }] };
+      expect(projectImajinCatalogRows(response as ImajinModelsListResponse)[0].cost)
+        .toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+    },
+  );
+
+  it.each([undefined, null, "1.25", "", true, {}, [], -1, NaN, Infinity, -Infinity])(
+    "rejects invalid rate %j independently in both fields", (rate) => {
+      for (const field of ["inputPer1M", "outputPer1M"]) {
+        const pricing = { inputPer1M: 2.345, outputPer1M: 6.789, [field]: rate };
+        const [model] = projectImajinCatalogRows({ data: [{ id: "partial-price", imajin: { pricing } }] });
+        expect(model.cost).toEqual({
+          input: field === "inputPer1M" ? 0 : 2.345,
+          output: field === "outputPer1M" ? 0 : 6.789,
+          cacheRead: 0, cacheWrite: 0,
+        });
+      }
+    },
+  );
+
+  it("preserves explicit zero rates and the first duplicate row's prices", () => {
+    const [model] = projectImajinCatalogRows({ data: [
+      { id: "duplicate-priced", imajin: { pricing: { inputPer1M: 0, outputPer1M: 0 } } },
+      { id: "duplicate-priced", imajin: { pricing: { inputPer1M: 99, outputPer1M: 99 } } },
+    ] });
+    expect(model.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+  });
+
   it("drops wildcard and embedded-whitespace ids so discovery cannot grant a policy wildcard", () => {
     expect(projectImajinCatalogRows({ data: [
       { id: "*" }, { id: "grok*" }, { id: "bad model" }, { id: "bad\nmodel" },
       { id: "vendor/model-1" },
     ] }).map((model) => model.id)).toEqual(["vendor/model-1"]);
   });
-  it("projects the 2-row fixture (xai/grok-4, openai/gpt-6-astra) as text models named '<id> (via <connector>)'", () => {
+  it("projects the 2-row fixture (xai/grok-model, openai/gpt-model) as text models named '<id> (via <connector>)'", () => {
     const models = projectImajinCatalogRows(TWO_ROW_KERNEL_RESPONSE);
 
     expect(models).toHaveLength(2);
     expect(models[0]).toMatchObject({
-      id: "grok-4",
-      name: "grok-4 (via xai)",
+      id: "grok-model",
+      name: "grok-model (via xai)",
       connector: "xai",
       reasoning: false,
       input: ["text"],
     });
     expect(models[1]).toMatchObject({
-      id: "gpt-6-astra",
-      name: "gpt-6-astra (via openai)",
+      id: "gpt-model",
+      name: "gpt-model (via openai)",
       connector: "openai",
     });
   });
@@ -145,7 +199,7 @@ describe("ImajinCatalogCache", () => {
     const fetcher = vi
       .fn()
       .mockResolvedValueOnce(TWO_ROW_KERNEL_RESPONSE)
-      .mockResolvedValueOnce({ object: "list", data: [{ id: "grok-4", imajin: { connector: "xai" } }] });
+      .mockResolvedValueOnce({ object: "list", data: [{ id: "grok-model", imajin: { connector: "xai" } }] });
     const cache = new ImajinCatalogCache(fetcher, 60_000);
 
     const first = await cache.get();
@@ -258,7 +312,10 @@ describe("registerImajinProvider", () => {
 
     const registered = registerImajinProvider(api, undefined);
 
-    expect(registerProvider).toHaveBeenCalledTimes(3);
+    const manifest = JSON.parse(readFileSync(new URL("../openclaw.plugin.json", import.meta.url), "utf8"));
+    expect(IMAJIN_PROVIDER_IDS).toEqual(["imajin"]);
+    expect(manifest.providers).toEqual(["imajin"]);
+    expect(registerProvider.mock.calls.map(([provider]) => provider.id)).toEqual(["imajin"]);
     const definition = registerProvider.mock.calls[0][0] as Record<string, unknown>;
     expect(definition.id).toBe(IMAJIN_PROVIDER_ID);
     expect(definition.label).toBe("Imajin (kernel seat)");
@@ -322,6 +379,32 @@ describe("registerImajinProvider", () => {
     const result = await definition.catalog.run();
     expect(result.provider.models).toHaveLength(2);
   });
+
+  it("retains prices through config, dynamic preparation, normalization, default alias and refresh", async () => {
+    const registerProvider = vi.fn();
+    const fetcher = vi.fn().mockResolvedValue({ data: [{
+      id: "priced-runtime", imajin: { connector: "anthropic", picked: true,
+        pricing: { inputPer1M: 1.234, outputPer1M: 9.876 } },
+    }] });
+    const registered = registerImajinProvider({ registerProvider }, undefined, {
+      fetcher, logger: { info: vi.fn(), warn: vi.fn() },
+    });
+    const provider = registerProvider.mock.calls[0][0];
+    const { models } = (await provider.catalog.run()).provider;
+    expect(models.map((model: { id: string }) => model.id)).toEqual(["priced-runtime", "default"]);
+    for (const model of [
+      ...models,
+      await provider.prepareDynamicModel({ modelId: "priced-runtime" }),
+      provider.normalizeResolvedModel({ model: models[0] }),
+    ]) {
+      expect(model.cost).toEqual({ input: 1.234, output: 9.876, cacheRead: 0, cacheWrite: 0 });
+      expect(model.connector).toBe("anthropic");
+    }
+    fetcher.mockResolvedValue({ data: [{ id: "priced-runtime", imajin: { connector: "anthropic" } }] });
+    await registered.cache.refresh();
+    expect((await provider.prepareDynamicModel({ modelId: "priced-runtime" })).cost)
+      .toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+  });
 });
 
 describe("buildImajinStatusSnapshot", () => {
@@ -339,11 +422,11 @@ describe("buildImajinStatusSnapshot", () => {
     });
 
     expect(snapshot.catalog).toEqual([
-      { ref: "imajin/grok-4", id: "grok-4", name: "grok-4 (via xai)", connector: "xai" },
+      { ref: "imajin/grok-model", id: "grok-model", name: "grok-model (via xai)", connector: "xai" },
       {
-        ref: "imajin/gpt-6-astra",
-        id: "gpt-6-astra",
-        name: "gpt-6-astra (via openai)",
+        ref: "imajin/gpt-model",
+        id: "gpt-model",
+        name: "gpt-model (via openai)",
         connector: "openai",
       },
     ]);

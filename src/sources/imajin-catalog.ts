@@ -106,14 +106,9 @@ export function buildImajinAllowListDelta(
   const discovered = new Set(models.map((model) => buildImajinModelRef(model.id)));
   const add = [...discovered].filter((ref) =>
     !isImajinModelAllowedByPolicy(allow, ref.slice("imajin/".length))).sort((a, b) => a.localeCompare(b, "en"));
-  const remove = [...new Set(allow)].filter((ref) => {
-    if (isExactRef(ref, "imajin/")) return !discovered.has(ref);
-    const prefix = ["imajin-openai/", "imajin-xai/"].find((p) => isExactRef(ref, p));
-    if (!prefix) return false;
-    const id = ref.slice(prefix.length);
-    // First enable the replacement; only a subsequent card retires legacy.
-    return discovered.has(buildImajinModelRef(id)) && isImajinModelAllowedByPolicy(allow, id);
-  }).sort((a, b) => a.localeCompare(b, "en"));
+  const remove = [...new Set(allow)].filter((ref) =>
+    isExactRef(ref, "imajin/") && !discovered.has(ref)
+  ).sort((a, b) => a.localeCompare(b, "en"));
   return { add, remove };
 }
 
