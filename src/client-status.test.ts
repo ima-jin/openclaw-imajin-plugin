@@ -12,13 +12,21 @@ describe("held identity authentication metadata", () => {
   it("reads a short public-key hash without authentication or key-file IO", () => {
     const transport = vi.fn();
     const client = new ImajinClient({
-      nodeUrl: "https://kernel.invalid", did, keypairPath: "/must-not-read", transport,
+      nodeUrl: "https://kernel.invalid", did, transport,
       signer: { did, publicKey, signChallenge: vi.fn() },
     });
     expect(client.identityStatus()).toEqual({
       did, actAs: undefined, auth: null,
       publicKey: createHash("sha256").update(Buffer.from(publicKey, "hex")).digest("hex").slice(0, 12),
     });
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it("ignores a removed file-key option and never authenticates without a signer", async () => {
+    const transport = vi.fn();
+    const config = { nodeUrl: "https://kernel.invalid", did, keypairPath: "/must-not-read", transport };
+    const client = new ImajinClient(config);
+    await expect(client.authenticatedCookie()).rejects.toThrow("Agent signing identity unavailable");
     expect(transport).not.toHaveBeenCalled();
   });
 
@@ -85,8 +93,8 @@ describe("held identity authentication metadata", () => {
     expect(JSON.stringify(status)).not.toMatch(/privateKey|seed|token|sessionCookie|signChallenge/);
   });
 
-  it("does not throw when a legacy keypair cannot be loaded", async () => {
-    const client = new ImajinClient({ nodeUrl: "https://kernel.invalid", did, keypairPath: "/missing-identity.json" });
+  it("keeps status safe when no signing capability is available", async () => {
+    const client = new ImajinClient({ nodeUrl: "https://kernel.invalid", did });
     await expect(client.authenticate()).rejects.toThrow();
     expect(() => client.identityStatus()).not.toThrow();
     expect(client.identityStatus()).toMatchObject({ did, publicKey: null, auth: { ok: false } });

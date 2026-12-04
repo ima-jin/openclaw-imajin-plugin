@@ -354,41 +354,6 @@ export function createGatewayExecSource(
 // --- Outcome reporting (client side implemented against the real endpoint; trigger event is still a TODO placeholder, see module doc) ---
 
 /**
- * Live `KernelExecOutcomeClient` over the kernel's dedicated outcome
- * endpoint (`ima-jin/imajin-ai` PR #2223) — see module doc's "Outcome
- * reporting" section for the full contract (status codes, idempotency).
- * `webhookSecret` is the SAME `NOTIFY_WEBHOOK_SECRET`-backed value every
- * other kernel write in this bridge already resolves via the plugin's
- * SecretRef/config mechanism — never a literal, never logged.
- */
-export function createHttpKernelExecOutcomeClient(opts: {
-  nodeUrl: string;
-  webhookSecret: string;
-}): KernelExecOutcomeClient {
-  const baseUrl = opts.nodeUrl.replace(/\/$/, "");
-  return {
-    async publishExecOutcome(outcome: GatewayExecOutcome): Promise<void> {
-      const res = await fetch(`${baseUrl}/notify/api/internal/operator-approvals/outcome`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-webhook-secret": opts.webhookSecret,
-        },
-        body: JSON.stringify({
-          proposalId: outcome.proposalId,
-          exitCode: outcome.exitCode,
-          durationMs: outcome.durationMs,
-          outputHash: outcome.outputHash,
-        }),
-      });
-      if (!res.ok) {
-        throw new Error(`kernel operator-approvals outcome POST failed (${res.status}): ${await res.text()}`);
-      }
-    },
-  };
-}
-
-/**
  * Wires a `GatewayExecApprovalsClient`'s best-effort finished-exec signal to
  * the kernel outcome client. Isolated from `createGatewayExecSource` since
  * outcome reporting is not part of the generic `ApprovalSource` contract

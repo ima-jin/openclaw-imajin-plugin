@@ -60,7 +60,7 @@
     },
     "attestation.internalApiKey": {
       "label": "Attestation Internal API Key",
-      "help": "Bearer token for POST /auth/api/attestations/internal. Falls back to the ATTESTATION_INTERNAL_API_KEY env var when omitted.",
+      "help": "Retired and inert. Usage is signed by the resolved gatewayAgent; no internal bearer or environment fallback.",
       "sensitive": true
     },
     "wsNotifications.hookToken": {
@@ -94,7 +94,7 @@
     },
     "loops.enabled": {
       "label": "Loop Lifecycle Events: Enabled",
-      "help": "Publish signed loop.started/progress/blocked/finished events for primary sessions, subagents, cron automations and keepers to the kernel loops rail (POST /api/loops, #46). Default on when nodeUrl + did + keypairPath are configured; set false to opt out. Lifecycle metadata only \u2014 never transcript content. When actAs names a principal other than the agent DID, the kernel requires an active loops:publish delegation grant from that principal."
+      "help": "Publish signed loop.started/progress/blocked/finished events for primary sessions, subagents, cron automations and keepers to the kernel loops rail (POST /api/loops, #46). Default on for the resolved gatewayAgent sealed identity; set false to opt out. Lifecycle metadata only \u2014 never transcript content. When actAs names a principal other than the agent DID, the kernel requires an active loops:publish delegation grant from that principal."
     },
     "loops.keeperJobs": {
       "label": "Loop Lifecycle Events: Keeper Cron Jobs",
@@ -102,7 +102,7 @@
     },
     "horizon.enabled": {
       "label": "Harness Horizon: Enabled",
-      "help": "Opt-in signed step sync from a local horizon file. Requires an existing horizon.loopId, horizon.repository, did and keypairPath. Zones are derived by the kernel; no gateway or transcript reads. See docs/horizon-sync.md."
+      "help": "Opt-in signed step sync from a local horizon file. Requires an existing gateway-owned horizon.loopId, horizon.repository and resolved gatewayAgent sealed identity. Zones are derived by the kernel; no gateway or transcript reads. See docs/horizon-sync.md."
     },
     "horizon.loopId": {
       "label": "Harness Horizon: Owning Loop",
@@ -126,7 +126,7 @@
     },
     "sessionCommands.enabled": {
       "label": "Session Commands: Enabled",
-      "help": "Accept signed, DID-addressed session commands (session.send/approve/deny/abort/spawn) over the kernel WebSocket, execute them against the local gateway, and attest every outcome as a signed loop.session.* event (#51). Off by default; requires did + keypairPath + sessionCommands.kernelPublicKeyHex. See docs/session-commands.md."
+      "help": "Accept signed, DID-addressed session commands (session.send/approve/deny/abort/spawn) over the kernel WebSocket, execute them against the local gateway, and attest every outcome as a signed loop.session.* event (#51). Off by default; requires a resolved gatewayAgent sealed identity + sessionCommands.kernelPublicKeyHex. See docs/session-commands.md."
     },
     "sessionCommands.kernelPublicKeyHex": {
       "label": "Session Commands: Pinned Kernel Public Key",
@@ -143,7 +143,7 @@
     },
     "approvals.enabled": {
       "label": "Gateway Approvals Bridge: Enabled",
-      "help": "Publish staged Gateway system-agent proposals (restart / config mutation) to the kernel and apply signed operator decisions from /jin back to the Gateway (#24). Off by default; requires did + keypairPath + operatorDid + notifyWebhookSecret."
+      "help": "Publish staged Gateway system-agent proposals (restart / config mutation) to the kernel and apply signed operator decisions from /jin back to the Gateway (#24). Off by default; requires a resolved gatewayAgent sealed identity, operatorDid and operator-approved notify:send app-service scope."
     },
     "approvals.operatorDid": {
       "label": "Gateway Approvals Bridge: Operator DID",
@@ -208,7 +208,7 @@
     "properties": {
       "agents": {
         "type": "object",
-        "description": "Explicit per-agent identity mode. Only listed, resolved agents get tools; top-level identity is never inherited. gatewayAgent selects the sole Gateway approvals/session-command identity. Omit this map entirely for legacy mode.",
+        "description": "Required per-agent identity map. Boot without this map fails with a map-mode-required migration error. Only listed, resolved agents get tools; top-level identity is inert. gatewayAgent selects the sole Gateway approvals/session-command identity.",
         "propertyNames": { "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
         "additionalProperties": {
           "type": "object",
@@ -263,15 +263,18 @@
       },
       "did": {
         "type": "string",
-        "description": "Agent DID (did:imajin:...)"
+        "deprecated": true,
+        "description": "Inert runtime field. Configure agents.<agentId>.did. Used only by the separately granted vault-exec bootstrap consumer."
       },
       "keypairPath": {
         "type": "string",
-        "description": "Path to Ed25519 keypair JSON"
+        "deprecated": true,
+        "description": "Inert runtime field. Configure agents.<agentId>.keypair as a sealed SecretRef. The narrow vault-exec bootstrap may still read its explicitly granted consumer file."
       },
       "actAs": {
         "type": "string",
-        "description": "Default acting-for DID (X-Acting-For). Delegated writes default to this principal unless onBehalfOf is passed explicitly."
+        "deprecated": true,
+        "description": "Inert top-level field. Configure agents.<agentId>.actAs (X-Acting-As)."
       },
       "warp": {
         "type": "object",
@@ -347,7 +350,7 @@
         "properties": {
           "enabled": {
             "type": "boolean",
-            "description": "Explicit opt-out. Defaults to true when nodeUrl + did + keypairPath are configured."
+            "description": "Explicit opt-out. Defaults to true for the resolved gatewayAgent sealed identity."
           },
           "keeperJobs": {
             "type": "array",
@@ -546,21 +549,23 @@
         "properties": {
           "enabled": {
             "type": "boolean",
-            "description": "Explicit opt-out. Defaults to true when serviceUrl + internalApiKey both resolve."
+            "description": "Explicit opt-out. Defaults to true for the resolved gatewayAgent; signed POST to nodeUrl/auth/api/attestations."
           },
           "serviceUrl": {
             "type": "string",
-            "description": "Base URL of the attestation service. Defaults to nodeUrl."
+            "deprecated": true,
+            "description": "Retired and inert. Signed usage always uses nodeUrl."
           },
           "internalApiKey": {
             "type": "string",
-            "description": "Bearer token for POST /auth/api/attestations/internal. Falls back to the ATTESTATION_INTERNAL_API_KEY env var."
+            "deprecated": true,
+            "description": "Retired and inert. Usage is signed only by the resolved gatewayAgent."
           }
         }
       },
       "approvalBridge": {
         "type": "object",
-        "description": "Route OpenClaw gateway approval requests (exec elevation, Skill Workshop lifecycle) to /jin and resolve them from signed decisions (#1816). Requires did + keypairPath.",
+        "description": "Route OpenClaw gateway approval requests (exec elevation, Skill Workshop lifecycle) to /jin and resolve them from signed decisions (#1816). Requires a resolved gatewayAgent sealed identity.",
         "additionalProperties": false,
         "properties": {
           "pinnedApproverPublicKeyHex": {
@@ -571,7 +576,7 @@
       },
       "approvals": {
         "type": "object",
-        "description": "Gateway approvals bridge (#24): publish staged Gateway system-agent proposals to the kernel as operator.approval.requested, and apply signed operator.approval.decided decisions from /jin back to the Gateway's own approval store. Additive and off by default; requires did + keypairPath.",
+        "description": "Gateway approvals bridge (#24): publish staged Gateway system-agent proposals to the kernel as operator.approval.requested, and apply signed operator.approval.decided decisions from /jin back to the Gateway's own approval store. Additive and off by default; requires a resolved gatewayAgent sealed identity.",
         "additionalProperties": false,
         "properties": {
           "enabled": {
@@ -604,7 +609,7 @@
             ]
           },
           "notifyWebhookSecret": {
-            "description": "Bearer value for the kernel's POST /notify/api/send x-webhook-secret header. A plain string or a SecretRef object, resolved once via the plugin SDK. Falls back to the IMAJIN_NOTIFY_WEBHOOK_SECRET env var. Required for the bridge to publish anything.",
+            "description": "Retired and inert. Notifications use the selected gatewayAgent signer to mint its own app-service token with operator-approved notify:send. No shared credential or environment fallback.",
             "oneOf": [
               { "type": "string" },
               {

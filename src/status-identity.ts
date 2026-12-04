@@ -3,7 +3,7 @@ import type { ImajinClient } from "./client.js";
 /** Explicit projection: no signer, config object, cookie, or provider diagnostics. */
 export function buildStatusIdentity(options: {
   agentId?: string;
-  mode: "map" | "legacy";
+  mode: "map";
   did?: string;
   actAs?: string;
   isGatewayAgent: boolean;

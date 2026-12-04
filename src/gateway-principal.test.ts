@@ -143,6 +143,16 @@ describe("map-mode gateway principal (#139)", () => {
           Buffer.from(identity.publicKey, "hex"))).toBe(true);
         return Response.json({}, { headers: { "set-cookie": `session=${identity.did}` } });
       }
+      if (path.endsWith("/token/service")) {
+        const identity = body.appDid === main.did ? main : tenant;
+        expect(await ed.verifyAsync(Buffer.from(body.signature, "hex"),
+          new TextEncoder().encode(`${body.appDid}:${body.nonce}:${body.timestamp}`),
+          Buffer.from(identity.publicKey, "hex"))).toBe(true);
+        const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+        return Response.json({ token: `${encode({ typ: "app-service+jwt", alg: "EdDSA" })}.${encode({
+          azp: body.appDid, sub: body.appDid, aud: "imajin:apps", scope: "notify:send", exp: Date.now() / 1000 + 600,
+        })}.fixture`, expiresIn: 600, scopes: ["notify:send"] });
+      }
       const cursor = new URL(url).searchParams.get("cursor") ?? "0";
       const events = cursor === "0" ? caughtUp : [];
       return Response.json({ events, nextCursor: caughtUp.length ? "1" : "0", entitledEventTypes: ["operator.approval.decided"] });

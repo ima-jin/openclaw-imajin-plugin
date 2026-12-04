@@ -209,6 +209,7 @@ export function registerGatewayFeatures(
     did: config.did,
     keypairPath: config.keypairPath,
     signer: config.signer,
+    actAs: config.actAs,
     nodeUrl: config.nodeUrl,
     // Reuses this plugin's EXISTING DID resolver (#44) to verify an
     // operator's countersignature on `operator.approval.decided`

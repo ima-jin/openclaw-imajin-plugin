@@ -8,10 +8,8 @@
  * response auth path (`ImajinClient.authenticate()`), just asserted here
  * about itself rather than countersigned by anyone else.
  *
- * Mirrors the pattern of `packages/auth/src/emit-attestation.ts`
- * (ima-jin/imajin-ai): the kernel's internal route signs the stored row
- * server-side from its own platform key, so this module only has to build
- * and POST the claim body — it never touches private key material itself.
+ * Uses only the resolved agent signer and its authenticated client.
+ * No internal bearer, environment credential, or file identity is consulted.
  *
  * Fire-and-forget: this hook must NEVER block, throw, or fail the turn.
  * Every failure mode (missing config, network error, non-2xx response) is
@@ -52,12 +50,11 @@ import type { ImajinClient, ImajinSigner } from "./client.js";
 const AGENT_TURN_USAGE_TYPE = "agent.turn.usage";
 const AGENT_RUN_CONTEXT_TYPE = "agent_run";
 const RETENTION_MS = 90 * 24 * 60 * 60 * 1000; // 90-day rolling retention window
-const DEFAULT_INTERNAL_API_KEY_ENV = "ATTESTATION_INTERNAL_API_KEY";
-const INTERNAL_ATTESTATION_PATH = "/auth/api/attestations/internal";
 interface TurnUsageIdentity {
   client: Pick<ImajinClient, "authenticatedCookie">;
   signer: ImajinSigner;
   nodeUrl: string;
+  actAs?: string;
   signal?: AbortSignal;
 }
 
@@ -92,7 +89,10 @@ async function postSignedTurnUsage(
     identity.signal?.throwIfAborted();
     const response = await fetch(`${identity.nodeUrl.replaceAll(/\/$/g, "")}/auth/api/attestations`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Cookie: cookie },
+      headers: {
+        "Content-Type": "application/json", Cookie: cookie,
+        ...(identity.actAs ? { "X-Acting-As": identity.actAs } : {}),
+      },
       body: JSON.stringify({ ...body, issuer_did: did, signature, expires_at: claim.expires_at }),
       signal: AbortSignal.any([AbortSignal.timeout(10_000), ...identity.signal ? [identity.signal] : []]),
     });
@@ -196,11 +196,7 @@ export interface AttestationClaim {
 
 /** `plugins.entries.imajin.config.attestation` (openclaw.json). */
 export interface TurnUsageAttestationConfig {
-  /** Base URL for the attestation service. Defaults to the plugin's `nodeUrl`. */
-  serviceUrl?: string;
-  /** Internal API key. Falls back to `process.env.ATTESTATION_INTERNAL_API_KEY`. */
-  internalApiKey?: string;
-  /** Explicit opt-out. Defaults to true when `serviceUrl` + the key both resolve. */
+  /** Explicit opt-out. Defaults to true for the resolved gateway agent. */
   enabled?: boolean;
 }
 
@@ -341,73 +337,6 @@ export function buildTurnUsageClaim(did: string, payload: TurnUsagePayload): Att
   };
 }
 
-function resolveInternalApiKey(config: TurnUsageAttestationConfig): string | undefined {
-  return config.internalApiKey || process.env[DEFAULT_INTERNAL_API_KEY_ENV];
-}
-
-/**
- * POST the claim to the kernel's internal attestations endpoint.
- *
- * Fire-and-forget: NEVER throws or rejects. All failures — network errors,
- * non-2xx responses — are logged and dropped. Mirrors
- * `packages/auth/src/emit-attestation.ts` (ima-jin/imajin-ai).
- */
-export async function postTurnUsageAttestation(
-  serviceUrl: string,
-  internalApiKey: string,
-  claim: AttestationClaim,
-): Promise<void> {
-  try {
-    const res = await fetch(`${serviceUrl.replace(/\/$/, "")}${INTERNAL_ATTESTATION_PATH}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${internalApiKey}`,
-      },
-      body: JSON.stringify(claim),
-    });
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      console.error(
-        `[imajin-plugin] agent.turn.usage attestation POST failed (${res.status}): ${text.slice(0, 300)}`,
-      );
-    }
-  } catch (err: unknown) {
-    console.error(
-      "[imajin-plugin] agent.turn.usage attestation POST error:",
-      err instanceof Error ? err.message : String(err),
-    );
-  }
-}
-
-/**
- * Resolves the effective attestation settings, returning `undefined` when
- * the hook should not be registered at all (explicitly disabled, or missing
- * the DID/serviceUrl/internalApiKey it needs to do anything useful).
- */
-function resolveSettings(
-  did: string | undefined,
-  config: TurnUsageAttestationConfig,
-): { did: string; serviceUrl: string; internalApiKey: string } | undefined {
-  if (config.enabled === false) return undefined;
-
-  if (!did) {
-    console.warn("[imajin-plugin] agent.turn.usage attestation disabled — no agent DID configured");
-    return undefined;
-  }
-
-  const serviceUrl = config.serviceUrl;
-  const internalApiKey = resolveInternalApiKey(config);
-  if (!serviceUrl || !internalApiKey) {
-    console.warn(
-      "[imajin-plugin] agent.turn.usage attestation disabled — missing attestation serviceUrl/internalApiKey",
-    );
-    return undefined;
-  }
-
-  return { did, serviceUrl, internalApiKey };
-}
-
 /**
  * Builds the `agent_end` hook handler (#1843), or `undefined` when the
  * feature is disabled or unconfigured (in which case the caller should skip
@@ -423,29 +352,8 @@ export function createTurnUsageAttestationHandler(
   config: TurnUsageAttestationConfig,
   identity?: TurnUsageIdentity,
 ): ((event: AgentEndEvent) => void) | undefined {
-  if (identity) {
-    if (config.enabled === false || !did || identity.signer.did !== did) return undefined;
-    return (event) => {
-      void postSignedTurnUsage(did, event, identity);
-    };
-  }
-  const settings = resolveSettings(did, config);
-  if (!settings) return undefined;
-  const { did: issuerDid, serviceUrl, internalApiKey } = settings;
-
-  return function handleAgentEnd(event: AgentEndEvent): void {
-    try {
-      const finalMessage = findFinalAssistantMessage(event?.messages);
-      const payload = buildTurnUsagePayload(event ?? {}, finalMessage);
-      const claim = buildTurnUsageClaim(issuerDid, payload);
-      // Fire-and-forget — deliberately not awaited or returned so the turn
-      // never blocks on (or fails from) the attestation POST.
-      void postTurnUsageAttestation(serviceUrl, internalApiKey, claim);
-    } catch (err: unknown) {
-      console.error(
-        "[imajin-plugin] agent.turn.usage attestation handler error:",
-        err instanceof Error ? err.message : String(err),
-      );
-    }
+  if (config.enabled === false || !did || !identity || identity.signer.did !== did) return undefined;
+  return (event) => {
+    void postSignedTurnUsage(did, event, identity);
   };
 }

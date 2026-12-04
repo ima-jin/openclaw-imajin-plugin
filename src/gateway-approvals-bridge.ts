@@ -1,3 +1,4 @@
+import { createAgentNotifyClient } from "./agent-notify.js";
 /**
  * Generic gateway-approvals bridge (#33, generalizing #24's plugin half of
  * ima-jin/imajin-ai#2059).
@@ -74,7 +75,6 @@
  * "Live wiring" section at the bottom, so `GatewayApprovalsBridge` (and
  * every function above it) can be unit tested with plain fakes.
  */
-import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { RegistrationLifecycle } from "./registration-lifecycle.js";
 import { canonicalize, signMessage, type SignedMessage, type MessageSigner } from "./approval-bridge.js";
@@ -119,9 +119,7 @@ import { createImajinCatalogSource, createLiveImajinCatalogConnection } from "./
 import type { ImajinRuntimeModel } from "./imajin-provider.js";
 import {
   createGatewayExecSource,
-  createHttpKernelExecOutcomeClient,
   createLiveGatewayExecConnection,
-  wireGatewayExecOutcomeReporting,
 } from "./sources/gateway-exec.js";
 import { logExecApprovalPreflight } from "./exec-approval-preflight.js";
 import { createApprovalLoopBlocker, type ApprovalLoopTracker } from "./approval-loop-blocker.js";
@@ -153,7 +151,7 @@ export interface KernelApprovalRequestedPayload {
   signerDid: string;
 }
 
-/** Publishes to the kernel over `POST /notify/api/send` (the plugin's DID is never needed here — auth is the webhook secret). */
+/** Publishes to the kernel over `POST /notify/api/send` (auth is the selected agent's proof-of-possession service token). */
 export interface KernelNotifyClient {
   publishApprovalRequested(payload: KernelApprovalRequestedPayload): Promise<void>;
   /**
@@ -372,13 +370,7 @@ export interface ApprovalsBridgePluginConfig {
    * see README "Gateway approvals bridge" for why this is optional.
    */
   gatewayToken?: SecretInput;
-  /**
-   * Bearer value for the kernel's `POST /notify/api/send` `x-webhook-secret`
-   * header (`NOTIFY_WEBHOOK_SECRET` on the kernel). SecretRef-capable, same
-   * style as `wsNotifications.hookToken`. Falls back to the
-   * `IMAJIN_NOTIFY_WEBHOOK_SECRET` env var when omitted. Required for the
-   * bridge to publish anything — never a literal in config, never logged.
-   */
+  /** Retired inert config field; notifications use the selected agent's signed service-token lane. */
   notifyWebhookSecret?: SecretInput;
   /**
    * Skill Workshop source config (#35). There is no separate `enabled`
@@ -1608,28 +1600,6 @@ export class GatewayApprovalsBridge {
 
 // --- Live wiring (SDK/network — isolated from the pure class above) ---
 
-const NOTIFY_WEBHOOK_SECRET_ENV = "IMAJIN_NOTIFY_WEBHOOK_SECRET";
-
-interface Keypair {
-  did: string;
-  privateKeyHex: string;
-}
-
-async function loadAgentKeypair(keypairPath: string): Promise<Keypair> {
-  const raw = await readFile(keypairPath, "utf-8");
-  const parsed = JSON.parse(raw) as {
-    did?: string;
-    privateKey?: string;
-    keypair?: { privateKey?: string };
-  };
-  const did = parsed.did;
-  const privateKeyHex = parsed.privateKey || parsed.keypair?.privateKey || "";
-  if (!did || !privateKeyHex) {
-    throw new Error("gateway approvals bridge: keypair file missing did/privateKey");
-  }
-  return { did, privateKeyHex };
-}
-
 type SecretSource = "secretRef" | "config" | "env" | "none";
 
 /**
@@ -1670,40 +1640,13 @@ async function resolveApprovalsSecret(
 }
 
 /** Live `KernelNotifyClient` over `POST /notify/api/send`. */
-export function createHttpKernelNotifyClient(opts: {
-  nodeUrl: string;
-  webhookSecret: string;
-  operatorDid: string;
-}): KernelNotifyClient {
-  const baseUrl = opts.nodeUrl.replace(/\/$/, "");
-
-  async function send(scope: string, data: Record<string, unknown>): Promise<void> {
-    const res = await fetch(`${baseUrl}/notify/api/send`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-webhook-secret": opts.webhookSecret,
-      },
-      body: JSON.stringify({ to: opts.operatorDid, scope, data }),
-    });
-    if (!res.ok) {
-      throw new KernelNotifyError(res.status, `kernel notify ${scope} failed (${res.status}): ${await res.text()}`);
-    }
-  }
-
-  return {
-    publishApprovalRequested: (payload) =>
-      send("operator.approval.requested", payload as unknown as Record<string, unknown>),
-    publishMismatch: (proposalId, reason) => send("operator.approval.mismatch", { proposalId, reason }),
-  };
-}
-
 export interface StartGatewayApprovalsBridgeDeps {
   /** Retire resources even while asynchronous source startup is pending. */
   signal?: AbortSignal;
   did?: string;
   keypairPath?: string;
   signer?: ImajinSigner;
+  actAs?: string;
   nodeUrl: string;
   /**
    * Wires the opt-in `"imajin-catalog"` source (#36 item 3). Omitted unless
@@ -1767,7 +1710,6 @@ interface LiveSourceOptions {
   deps: StartGatewayApprovalsBridgeDeps;
   resources: RegistrationLifecycle;
   gatewayToken?: string;
-  notifySecret: string;
   stateStore: ApprovalsStateStore;
   onExecReconnected: () => void;
 }
@@ -1843,11 +1785,8 @@ async function startExecSource(options: LiveSourceOptions): Promise<ApprovalSour
     // Broadcasts missed while disconnected are not replayed; re-list them.
     onReconnected: options.onExecReconnected,
   }));
-  const outcomeClient = createHttpKernelExecOutcomeClient({
-    nodeUrl: options.deps.nodeUrl,
-    webhookSecret: options.notifySecret,
-  });
-  options.resources.add(wireGatewayExecOutcomeReporting(live.client, outcomeClient));
+  // The kernel's internal-only outcome route is not agent authority.
+  // Do not wire it with a shared credential.
   return createGatewayExecSource(live.client, { agentDid: options.deps.did! });
 }
 
@@ -1919,7 +1858,7 @@ async function prepareBridgeCredentials(
   config: ApprovalsBridgePluginConfig | undefined,
   deps: StartGatewayApprovalsBridgeDeps,
   resources: RegistrationLifecycle,
-): Promise<{ identity: { agentSigner: ImajinSigner } | { agentPrivateKeyHex: string }; gatewayToken?: string; notifySecret: string } | undefined> {
+): Promise<{ identity: { agentSigner: ImajinSigner }; gatewayToken?: string } | undefined> {
   if (!isApprovalsBridgeConfigured(config, deps.did)) {
     if (config?.enabled) {
       console.warn(
@@ -1929,34 +1868,20 @@ async function prepareBridgeCredentials(
     return undefined;
   }
 
-  const [gatewayTokenResult, notifySecretResult] = await Promise.all([
-    resolveApprovalsSecret(api, config!.gatewayToken, "IMAJIN_APPROVALS_GATEWAY_TOKEN"),
-    resolveApprovalsSecret(api, config!.notifyWebhookSecret, NOTIFY_WEBHOOK_SECRET_ENV),
-  ]);
+  const gatewayTokenResult = await resolveApprovalsSecret(api, config!.gatewayToken, "IMAJIN_APPROVALS_GATEWAY_TOKEN");
   if (!resources.active) return undefined;
 
-  if (!notifySecretResult.value) {
-    console.warn(
-      "[imajin-approvals-bridge] approvals.notifyWebhookSecret (or IMAJIN_NOTIFY_WEBHOOK_SECRET) is not configured — bridge not started",
-    );
-    return undefined;
-  }
-
-  let identity: { agentSigner: ImajinSigner } | { agentPrivateKeyHex: string };
+  let identity: { agentSigner: ImajinSigner };
   try {
-    if (deps.signer) {
-      if (deps.signer.did !== deps.did) throw new Error("Signing identity mismatch");
-      identity = { agentSigner: deps.signer };
-    } else {
-      identity = { agentPrivateKeyHex: (await loadAgentKeypair(deps.keypairPath!)).privateKeyHex };
-    }
+    if (!deps.signer || deps.signer.did !== deps.did) throw new Error("Signing identity unavailable");
+    identity = { agentSigner: deps.signer };
   } catch {
     console.error("[imajin-approvals-bridge] agent signing identity unavailable");
     return undefined;
   }
 
   if (!resources.active) return undefined;
-  return { identity, gatewayToken: gatewayTokenResult.value, notifySecret: notifySecretResult.value };
+  return { identity, gatewayToken: gatewayTokenResult.value };
 }
 
 async function loadApprovalsState(deps: StartGatewayApprovalsBridgeDeps, operatorDid: string): Promise<ApprovalsStateStore> {
@@ -1987,12 +1912,14 @@ async function startOwnedGatewayApprovalsBridge(
 ): Promise<StartedGatewayApprovalsBridge | undefined> {
   const credentials = await prepareBridgeCredentials(api, config, deps, resources);
   if (!credentials) return undefined;
-  const { identity, gatewayToken, notifySecret } = credentials;
+  const { identity, gatewayToken } = credentials;
   const stateStore = await loadApprovalsState(deps, config!.operatorDid!);
   const cursorStore = await loadApprovalsCursor(deps);
-  const kernel = createHttpKernelNotifyClient({
+  const kernel = createAgentNotifyClient({
     nodeUrl: deps.nodeUrl,
-    webhookSecret: notifySecret,
+    signer: identity.agentSigner,
+    actAs: deps.actAs,
+    signal: resources.signal,
     operatorDid: config!.operatorDid!,
   });
 
@@ -2001,7 +1928,6 @@ async function startOwnedGatewayApprovalsBridge(
   const sources = await startApprovalSources({
     api, config: config!, deps, resources, stateStore,
     gatewayToken,
-    notifySecret,
     onExecReconnected: () => {
       void bridgeRef?.reconcile().catch((err: unknown) => {
         console.error(`[imajin-approvals-bridge] gateway-exec reconnect reconcile failed: ${String(err)}`);

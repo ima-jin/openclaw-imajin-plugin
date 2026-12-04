@@ -5,7 +5,6 @@
  * Signs challenges with the agent's keypair to get a session cookie.
  */
 
-import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import type { UsageRollupAttestation, UsageSummary } from "./usage.js";
 
@@ -14,7 +13,6 @@ const DID_PATTERN = /^did:imajin:[A-Za-z0-9:_-]+$/;
 export function validateDid(did: string): boolean {
   return DID_PATTERN.test(did);
 }
-
 function extractSessionCookie(header: string | null): string | undefined {
   const cookie = header?.split(";", 1)[0];
   if (!cookie) return undefined;
@@ -32,9 +30,8 @@ export interface ImajinSigner {
 export interface ImajinClientConfig {
   nodeUrl: string;
   did?: string;
-  keypairPath?: string;
   actAs?: string;
-  /** Agent-map clients use the assigned-org lane, not legacy acting-for. */
+  /** Assigned-org delegation header. */
   actAsHeader?: "X-Acting-As";
   signer?: ImajinSigner;
   /** Optional restricted transport for non-tool secret resolution. */
@@ -58,13 +55,6 @@ export class CloudflareRequestError extends Error {
     }
     super(message);
   }
-}
-
-interface Keypair {
-  did: string;
-  publicKey: string;
-  publicKeyHex: string;
-  privateKey: string;
 }
 
 export interface ImajinIdentity {
@@ -308,10 +298,8 @@ export class ImajinClient {
   private readonly transport: typeof fetch;
   private baseUrl: string;
   private did?: string;
-  private keypairPath?: string;
   private actAs?: string;
-  private readonly actAsHeader: "X-Acting-As" | "X-Acting-For";
-  private keypair?: Keypair;
+  private readonly actAsHeader: "X-Acting-As";
   private sessionCookie?: string;
   private sessionExpiresAt?: number;
   private readonly signer?: ImajinSigner;
@@ -322,9 +310,8 @@ export class ImajinClient {
     this.transport = config.transport ?? ((...args) => fetch(...args));
     this.baseUrl = config.nodeUrl.replace(/\/$/, "");
     this.did = config.did;
-    this.keypairPath = config.keypairPath;
     this.actAs = config.actAs;
-    this.actAsHeader = config.actAsHeader ?? "X-Acting-For";
+    this.actAsHeader = config.actAsHeader ?? "X-Acting-As";
     this.signer = config.signer;
     if (this.signer && this.signer.did !== this.did) {
       throw new Error("Imajin signer DID does not match configured identity");
@@ -335,7 +322,7 @@ export class ImajinClient {
 
   /** In-memory metadata only: never loads a key or authenticates for status. */
   identityStatus() {
-    const publicKey = this.signer?.publicKey || this.keypair?.publicKey || this.keypair?.publicKeyHex;
+    const publicKey = this.signer?.publicKey;
     return {
       did: this.did,
       actAs: this.actAs,
@@ -344,56 +331,6 @@ export class ImajinClient {
         : null,
       auth: this.lastAuth ? { ...this.lastAuth } : null,
     };
-  }
-
-  /**
-   * Load the Ed25519 keypair from the configured path.
-   */
-  private async loadKeypair(): Promise<Keypair> {
-    if (this.keypair) return this.keypair;
-    if (!this.keypairPath) {
-      throw new Error("No keypairPath configured — cannot authenticate");
-    }
-    const raw = await readFile(this.keypairPath, "utf-8");
-    const parsed = JSON.parse(raw);
-    // Support both flat { did, privateKey, publicKey } and
-    // nested { did, keypair: { privateKey, publicKey } } formats
-    this.keypair = {
-      did: parsed.did,
-      publicKey: parsed.publicKey || parsed.keypair?.publicKey || "",
-      publicKeyHex: parsed.publicKeyHex || parsed.keypair?.publicKey || "",
-      privateKey: parsed.privateKey || parsed.keypair?.privateKey || "",
-    };
-    // Derive DID from keypair if not explicitly set
-    if (!this.did) {
-      this.did = this.keypair.did;
-    }
-    return this.keypair;
-  }
-
-  /**
-   * Sign a hex-encoded challenge with the agent's Ed25519 private key.
-   * Uses @noble/ed25519 (same as the Imajin server).
-   */
-  private async signChallenge(challengeHex: string, privateKeyHex: string): Promise<string> {
-    // Dynamic import — @noble/ed25519 is ESM
-    const ed = await import("@noble/ed25519");
-    const { sha512 } = await import("@noble/hashes/sha2.js");
-
-    // Configure sha512 sync (same as server)
-    // Configure sha512 — v2+: ed.hashes.sha512, v1: ed.etc.sha512Sync
-    if ("hashes" in ed && ed.hashes) {
-      (ed.hashes as any).sha512 = sha512;
-    } else {
-      try {
-        ed.etc.sha512Sync = (...m: Uint8Array[]) => sha512(ed.etc.concatBytes(...m));
-      } catch {}
-    }
-
-    const messageBytes = new TextEncoder().encode(challengeHex);
-    const privKeyBytes = hexToBytes(privateKeyHex);
-    const signature = await ed.signAsync(messageBytes, privKeyBytes);
-    return bytesToHex(signature);
   }
 
   /**
@@ -443,11 +380,8 @@ export class ImajinClient {
   }
 
   private async authenticateAttempt(): Promise<void> {
-    const keypair = this.signer ? undefined : await this.loadKeypair();
-    if (keypair && this.did && keypair.did !== this.did) {
-      throw new Error("Imajin keypair DID does not match configured identity");
-    }
-    const did = this.signer?.did ?? keypair!.did;
+    if (!this.signer) throw new Error("Agent signing identity unavailable");
+    const did = this.signer.did;
 
     // Step 1: Request challenge
     const challengeRes = await this.transport(`${this.baseUrl}/auth/api/login/challenge`, {
@@ -468,9 +402,7 @@ export class ImajinClient {
     };
 
     // Step 2: Sign the challenge
-    const signature = this.signer
-      ? await this.signer.signChallenge(challenge)
-      : await this.signChallenge(challenge, keypair!.privateKey);
+    const signature = await this.signer.signChallenge(challenge);
 
     // Step 3: Verify signature
     const verifyRes = await this.transport(`${this.baseUrl}/auth/api/login/verify`, {
@@ -486,7 +418,7 @@ export class ImajinClient {
 
     // Step 4: Extract session cookie
     const cookie = extractSessionCookie(verifyRes.headers.get("set-cookie"));
-    if (this.signer && !cookie) {
+    if (!cookie) {
       throw new Error("Imajin auth returned no session cookie");
     }
     if (cookie) this.sessionCookie = cookie;
@@ -503,7 +435,7 @@ export class ImajinClient {
     const headers: Record<string, string> = {
       Accept: "application/json",
     };
-    if (this.keypairPath || this.signer) {
+    if (this.signer) {
       await this.authenticate();
       if (this.sessionCookie) {
         headers["Cookie"] = this.sessionCookie;
@@ -710,7 +642,6 @@ export class ImajinClient {
         Cookie: headers["Cookie"] || "",
         ...(headers["X-Agent-DID"] ? { "X-Agent-DID": headers["X-Agent-DID"] } : {}),
         ...(headers["X-Acting-As"] ? { "X-Acting-As": headers["X-Acting-As"] } : {}),
-        ...(headers["X-Acting-For"] ? { "X-Acting-For": headers["X-Acting-For"] } : {}),
       },
       body: formData,
     });
@@ -1003,7 +934,7 @@ export class ImajinClient {
    * `POST /warp/api/dispatch`; the kernel resolves the acting DID, enforces the
    * `warp:dispatch` grant, and unwraps that principal's sealed Warp Agent key.
    * This method carries NO authority of its own — it presents the delegation
-   * (via authHeaders `X-Acting-For`) and the kernel adjudicates. A missing grant
+   * (via authHeaders `X-Acting-As`) and the kernel adjudicates. A missing grant
    * fails 403, a missing/revoked key fails 409 — surfaced as thrown errors.
    */
   async dispatchWarp(input: WarpDispatchInput, onBehalfOf?: string): Promise<WarpAgentRun> {
@@ -1121,7 +1052,7 @@ export class ImajinClient {
   /**
    * Read one usage summary window (`GET /usage/api/summary?window=`). `did` is
    * deliberately NOT sent: the kernel defaults it to the caller's effective DID
-   * (the principal named by `X-Acting-For`, else the agent itself) and 403s any
+   * (the principal named by `X-Acting-As`, else the agent itself) and 403s any
    * other value. A non-delegated agent therefore gets the kernel's 403, which
    * surfaces as a thrown error — nothing is worked around here.
    */
@@ -1159,7 +1090,6 @@ export class ImajinClient {
       if (!validateDid(target)) throw new Error(`Invalid DID format for onBehalfOf: ${target}`);
       return target;
     }
-    if (!this.did && this.keypairPath) await this.loadKeypair();
     return this.did;
   }
 
@@ -1174,7 +1104,7 @@ export class ImajinClient {
    * `gemini:infer` credential (falling back to env only when unsealed).
    *
    * This method carries NO authority of its own -- it presents the delegation
-   * (via authHeaders `X-Acting-For`) and the kernel adjudicates.
+   * (via authHeaders `X-Acting-As`) and the kernel adjudicates.
    *
    * Returns `{ sessionId, assetId, status, candidateIntents? }`. `status` is
    * `'resolved'` for silent intents (done) or `'pending_confirm'` for deliberate
@@ -1204,8 +1134,7 @@ export class ImajinClient {
         Cookie: headers["Cookie"] || "",
         ...(headers["X-Agent-DID"] ? { "X-Agent-DID": headers["X-Agent-DID"] } : {}),
         ...(headers["X-Acting-As"] ? { "X-Acting-As": headers["X-Acting-As"] } : {}),
-        ...(headers["X-Acting-For"] ? { "X-Acting-For": headers["X-Acting-For"] } : {}),
-      },
+              },
       body: formData,
     });
 
@@ -1326,18 +1255,3 @@ export class ImajinClient {
   }
 }
 
-// --- Hex utilities (same as Imajin server) ---
-
-function hexToBytes(hex: string): Uint8Array {
-  const bytes = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < bytes.length; i++) {
-    bytes[i] = parseInt(hex.substr(i * 2, 2), 16);
-  }
-  return bytes;
-}
-
-function bytesToHex(bytes: Uint8Array): string {
-  return Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}

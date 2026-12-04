@@ -107,7 +107,7 @@ describe("ImajinClient media extensions", () => {
     });
   });
 
-  it("sends X-Acting-For header when actAs is configured", async () => {
+  it("sends X-Acting-As header when actAs is configured", async () => {
     const actingClient = new ImajinClient({
       nodeUrl: BASE_URL,
       did: "did:imajin:agent",
@@ -119,7 +119,7 @@ describe("ImajinClient media extensions", () => {
     const calls = (global.fetch as ReturnType<typeof vi.fn>).mock.calls;
     const init = calls[calls.length - 1][1] as RequestInit;
     const headers = init.headers as Record<string, string>;
-    expect(headers["X-Acting-For"]).toBe("did:imajin:user");
+    expect(headers["X-Acting-As"]).toBe("did:imajin:user");
     expect(headers["X-Agent-DID"]).toBe("did:imajin:agent");
   });
 
@@ -137,7 +137,7 @@ describe("ImajinClient media extensions", () => {
     const calls = (global.fetch as ReturnType<typeof vi.fn>).mock.calls;
     const init = calls[calls.length - 1][1] as RequestInit;
     const headers = init.headers as Record<string, string>;
-    expect(headers["X-Acting-For"]).toBe("did:imajin:override-principal");
+    expect(headers["X-Acting-As"]).toBe("did:imajin:override-principal");
   });
 
   it("onBehalfOf with invalid DID format throws", async () => {
@@ -159,7 +159,7 @@ describe("ImajinClient media extensions", () => {
     const calls = (global.fetch as ReturnType<typeof vi.fn>).mock.calls;
     const init = calls[calls.length - 1][1] as RequestInit;
     const headers = init.headers as Record<string, string>;
-    expect(headers["X-Acting-For"]).toBeUndefined();
+    expect(headers["X-Acting-As"]).toBeUndefined();
     expect(headers["X-Agent-DID"]).toBe("did:imajin:agent");
   });
 
@@ -313,7 +313,7 @@ describe("ImajinClient Warp dispatch (#1428 / #1619)", () => {
   const ACTING = "did:imajin:owner";
 
   beforeEach(() => {
-    // No keypairPath => authHeaders skips the challenge flow; delegation via actAs.
+    // Transport-only fixture: authentication is exercised in client-status.test.ts.
     client = new ImajinClient({ nodeUrl: BASE_URL, did: "did:imajin:agent", actAs: ACTING });
   });
 
@@ -331,7 +331,7 @@ describe("ImajinClient Warp dispatch (#1428 / #1619)", () => {
     expect(init.method).toBe("POST");
     expect(JSON.parse(init.body as string)).toEqual({ prompt: "do the thing", skillSpec: "ima-jin/x:y" });
     // Delegation header presents the acting principal to the kernel gate.
-    expect((init.headers as Record<string, string>)["X-Acting-For"]).toBe(ACTING);
+    expect((init.headers as Record<string, string>)["X-Acting-As"]).toBe(ACTING);
   });
 
   it("getWarpRun GETs /warp/api/runs/:runId", async () => {
@@ -397,7 +397,7 @@ describe("ImajinClient Warp post-dispatch run control (#1639, plugin surface #1)
     const [req, init] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
     expect(req).toBe(`${BASE_URL}/warp/api/runs/r1/cancel`);
     expect(init.method).toBe("POST");
-    expect((init.headers as Record<string, string>)["X-Acting-For"]).toBe(ACTING);
+    expect((init.headers as Record<string, string>)["X-Acting-As"]).toBe(ACTING);
   });
 
   it("cancelWarpRun URL-encodes the runId", async () => {
@@ -544,7 +544,7 @@ describe("ImajinClient usage reads (#72)", () => {
     vi.restoreAllMocks();
   });
 
-  it("getUsageSummary GETs /usage/api/summary?window= with X-Acting-For and no did param", async () => {
+  it("getUsageSummary GETs /usage/api/summary?window= with X-Acting-As and no did param", async () => {
     const summary = { incurred: { total: 1, byProvider: { warp: 1 } }, currency: "USD" };
     global.fetch = mockFetch(summary);
     const result = await client.getUsageSummary("2026-10-01..2026-10-07");
@@ -555,7 +555,7 @@ describe("ImajinClient usage reads (#72)", () => {
     expect(url.searchParams.get("window")).toBe("2026-10-01..2026-10-07");
     expect(url.searchParams.has("did")).toBe(false);
     expect(init?.method ?? "GET").toBe("GET");
-    expect((init.headers as Record<string, string>)["X-Acting-For"]).toBe(ACTING);
+    expect((init.headers as Record<string, string>)["X-Acting-As"]).toBe(ACTING);
   });
 
   it("getUsageSummary honors per-call onBehalfOf, including 'self'", async () => {
@@ -563,8 +563,8 @@ describe("ImajinClient usage reads (#72)", () => {
     await client.getUsageSummary("2026-10", "did:imajin:other");
     await client.getUsageSummary("2026-10", "self");
     const calls = (global.fetch as ReturnType<typeof vi.fn>).mock.calls;
-    expect((calls[0][1].headers as Record<string, string>)["X-Acting-For"]).toBe("did:imajin:other");
-    expect((calls[1][1].headers as Record<string, string>)["X-Acting-For"]).toBeUndefined();
+    expect((calls[0][1].headers as Record<string, string>)["X-Acting-As"]).toBe("did:imajin:other");
+    expect((calls[1][1].headers as Record<string, string>)["X-Acting-As"]).toBeUndefined();
   });
 
   it("getUsageSummary propagates a kernel 403 as a thrown error", async () => {

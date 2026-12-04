@@ -249,6 +249,52 @@ Classification policy remains kernel-owned (`ima-jin/imajin-ai#3004`, implementi
 
 ## Configuration
 
+### Required agent map and migration
+
+**Breaking change (#155): map mode is required.** Plugin registration without
+an own, object-valued `agents` map fails before registering tools, providers or
+services with `map mode required` and the migration path
+`plugins.entries.imajin.config.agents.<agentId>`. There is no singleton
+compatibility lane. An empty map grants no agent authority.
+
+The operator, not plugin code, must configure each participating host agent's
+own `did`, sealed `keypair` SecretRef (`source: store` or vault-backed `exec`),
+optional `actAs`, `warp` options and `wsNotifications` under that map entry.
+Set `gatewayAgent` to the exact map key owning gateway features. Omitting an
+agent or failing its key/auth resolution never selects main, another agent,
+a file key, a shared bearer or an environment credential instead.
+The existing operator gateway already uses map mode; no config rewrite is
+needed or performed by this retirement.
+
+With a map present, retired top-level `did`, `keypairPath`, `actAs`, `warp`
+and `wsNotifications` remain accepted but **inert for runtime authority**.
+`attestation.serviceUrl`, `attestation.internalApiKey`,
+`ATTESTATION_INTERNAL_API_KEY`, `approvals.notifyWebhookSecret` and
+`IMAJIN_NOTIFY_WEBHOOK_SECRET` no longer authorize activity. Signed usage
+uses `nodeUrl` and the selected gateway agent's signer/client and `actAs`.
+Tenant usage/loop publishing remains off under #154; tenant facts are never
+signed as main. Later feature snippets describe settings within this required
+map, not standalone singleton configurations.
+
+Approval notifications use the selected gateway agent's own proof of
+possession at `POST /auth/api/apps/token/service`, then its short-lived
+`app-service+jwt` at `POST /notify/api/send`. The same agent DID must have
+an active app registration and operator-approved `notify:send` service scope.
+Missing scope, rejected auth, or invalid token drops/refuses publication
+without an internal-key fallback. Its configured `actAs` is carried as
+`X-Acting-As`; it never changes the authenticated agent DID.
+The old internal-only exec-outcome HTTP adapter is retired, not substituted
+with another identity; a caller-scoped kernel outcome contract is separate.
+Local Gateway hook/operator tokens still admit local operations only; they
+are not kernel authorization.
+
+**Bootstrap is infrastructure, not agent authority.** The standalone
+`vault-exec.ts` resolver still reads the explicitly granted consumer's
+protected bootstrap file solely to fetch a mapped sealed target key. Its
+consumer DID/session is never passed to runtime tools or publishers. Keep
+those top-level bootstrap fields when that resolver needs them; they do not
+configure a runtime `main` entry. No operator config is written or migrated.
+
 Identity lookup uses `GET /auth/api/lookup/{did}`. Handles/names first resolve via
 `GET /auth/api/search?q=...&limit=20` (exact handle preferred, then exact name,
 then the first fuzzy match). Discovery uses the same search route: minimum two
@@ -269,8 +315,13 @@ In `openclaw.json`:
         "enabled": true,
         "config": {
           "nodeUrl": "https://jin.imajin.ai",
-          "did": "did:imajin:...",
-          "keypairPath": "/path/to/.jin-identity.json"
+          "gatewayAgent": "main",
+          "agents": {
+            "main": {
+              "did": "did:imajin:MAIN_AGENT_PUBLIC_DID",
+              "keypair": { "source": "store", "provider": "sealed", "id": "main-identity" }
+            }
+          }
         }
       }
     }
@@ -279,13 +330,11 @@ In `openclaw.json`:
 ```
 
 - **`nodeUrl`** (required) — URL of the Imajin node
-- **`did`** (optional) — Agent's DID for authenticated requests
-- **`keypairPath`** (optional) — Path to Ed25519 keypair for signing attestations
-- **`warp.usdPerCredit`** (optional) — USD estimate per Warp credit; defaults to `0.0154` ($100 per 6,500 credits, approximately).
+- **`agents`** (required) — exact host agent IDs mapped to their own DID and sealed keypair SecretRef.
+- **`gatewayAgent`** (optional) — exact map key for gateway approvals, commands and publishing; missing/unresolved disables those features.
+- **`agents.<id>.warp.usdPerCredit`** (optional) — USD estimate per Warp credit; defaults to `0.0154` ($100 per 6,500 credits, approximately).
 - **`attestation`** (optional) — configures the `agent_end` → `agent.turn.usage` hook (#1843):
-  - **`attestation.enabled`** — explicit opt-out; defaults to `true` when `serviceUrl` + the key both resolve
-  - **`attestation.serviceUrl`** — base URL for `POST /auth/api/attestations/internal`; defaults to `nodeUrl`
-  - **`attestation.internalApiKey`** — Bearer token for that endpoint; falls back to the `ATTESTATION_INTERNAL_API_KEY` env var
+  - **`attestation.enabled`** — explicit opt-out; defaults to `true` for the resolved gateway agent's own sessions, signed at `POST /auth/api/attestations`.
 - **`approvalBridge`** (optional, requires `did` + `keypairPath`) — routes OpenClaw gateway approvals to /jin (#1816):
   - **`approvalBridge.pinnedApproverPublicKeyHex`** — Ed25519 public key (hex) of the sole trusted human approver; see "Approval bridge" below
 - **`wsNotifications`** (optional) — WS notification → agent session wiring (#1672); see "Wake on Warp completion" below:

@@ -1,7 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import {
   createGatewayExecSource,
-  createHttpKernelExecOutcomeClient,
   wireGatewayExecOutcomeReporting,
   GATEWAY_EXEC_KIND,
   type GatewayExecApprovalRecord,
@@ -180,55 +179,6 @@ describe("createGatewayExecSource", () => {
     await expect(
       source.resolve("id", "allow-always" as unknown as ApprovalDecision, "rev"),
     ).rejects.toThrow(/unsupported decision/);
-  });
-});
-
-describe("createHttpKernelExecOutcomeClient", () => {
-  const outcome: GatewayExecOutcome = {
-    proposalId: "exec-approval-1",
-    exitCode: 0,
-    durationMs: 4200,
-    outputHash: "sha256:" + "a".repeat(64),
-  };
-
-  it("POSTs the outcome to the kernel's operator-approvals outcome endpoint with the webhook secret", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, text: async () => "" });
-    vi.stubGlobal("fetch", fetchMock);
-    const client = createHttpKernelExecOutcomeClient({
-      nodeUrl: "https://jin.example/",
-      webhookSecret: "secret-1",
-    });
-
-    await client.publishExecOutcome(outcome);
-
-    expect(fetchMock).toHaveBeenCalledWith(
-      "https://jin.example/notify/api/internal/operator-approvals/outcome",
-      expect.objectContaining({
-        method: "POST",
-        headers: expect.objectContaining({ "x-webhook-secret": "secret-1" }),
-      }),
-    );
-    const body = JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body);
-    expect(body).toEqual({
-      proposalId: "exec-approval-1",
-      exitCode: 0,
-      durationMs: 4200,
-      outputHash: outcome.outputHash,
-    });
-    vi.unstubAllGlobals();
-  });
-
-  it("throws when the kernel responds with a non-ok status (400/401/404)", async () => {
-    for (const status of [400, 401, 404, 500]) {
-      vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status, text: async () => "boom" }));
-      const client = createHttpKernelExecOutcomeClient({
-        nodeUrl: "https://jin.example",
-        webhookSecret: "secret-1",
-      });
-
-      await expect(client.publishExecOutcome(outcome)).rejects.toThrow(new RegExp(`failed \\(${status}\\)`));
-      vi.unstubAllGlobals();
-    }
   });
 });
 

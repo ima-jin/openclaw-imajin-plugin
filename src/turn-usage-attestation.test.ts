@@ -9,7 +9,6 @@ import {
   buildTranscriptPointer,
   buildTurnUsagePayload,
   buildTurnUsageClaim,
-  postTurnUsageAttestation,
   createTurnUsageAttestationHandler,
   type AgentMessage,
   type AgentEndEvent,
@@ -32,6 +31,28 @@ describe("gateway signed turn usage", () => {
     vi.unstubAllGlobals();
   });
 
+  it("cannot enable unsigned usage with retired config or environment credentials", () => {
+    const fetchImpl = vi.fn();
+    vi.stubGlobal("fetch", fetchImpl);
+    vi.stubEnv("ATTESTATION_INTERNAL_API_KEY", "unused-fixture");
+    const retired = { enabled: true, serviceUrl: "https://must-not-call.test", internalApiKey: "unused-fixture" };
+    expect(createTurnUsageAttestationHandler(DID, retired)).toBeUndefined();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+
+  it.each([undefined, "did:imajin:org"])("publishes zero-cost usage with only its signed lane and acting principal %s", async (actAs) => {
+    const own = { ...identity(), actAs };
+    const fetchImpl = mockFetch({});
+    vi.stubGlobal("fetch", fetchImpl);
+    createTurnUsageAttestationHandler(DID, {}, own)!({ messages: [{ role: "assistant" }] });
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledOnce());
+    const init = fetchImpl.mock.calls[0][1];
+    expect(new Headers(init.headers).get("x-acting-as")).toBe(actAs ?? null);
+    const body = JSON.parse(init.body);
+    expect(body).toMatchObject({ issuer_did: DID, subject_did: DID, payload: { cost: { total: 0 } } });
+  });
+
   const identity = () => ({
     nodeUrl: "https://kernel.test",
     signer: { did: DID, signChallenge: vi.fn(async () => "signature") },
@@ -42,7 +63,7 @@ describe("gateway signed turn usage", () => {
     const gateway = identity();
     if (failure === "wrong-signer") gateway.signer.did = "did:imajin:tenant";
     expect(createTurnUsageAttestationHandler(failure === "missing-did" ? undefined : DID, {
-      enabled: failure !== "disabled", serviceUrl: "https://must-not-use.test", internalApiKey: "unused",
+      enabled: failure !== "disabled",
     }, gateway)).toBeUndefined();
     expect(gateway.signer.signChallenge).not.toHaveBeenCalled();
     expect(gateway.client.authenticatedCookie).not.toHaveBeenCalled();
@@ -77,9 +98,7 @@ describe("gateway signed turn usage", () => {
     const gateway = identity();
     const fetchImpl = mockFetch({});
     vi.stubGlobal("fetch", fetchImpl);
-    const handler = createTurnUsageAttestationHandler(DID, {
-      internalApiKey: "unused", serviceUrl: "https://must-not-use.test",
-    }, gateway)!;
+    const handler = createTurnUsageAttestationHandler(DID, {}, gateway)!;
     expect(handler({ sessionKey: "agent:main:main" })).toBeUndefined();
     await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledOnce());
     expect(fetchImpl.mock.calls[0][0]).toBe("https://kernel.test/auth/api/attestations");
@@ -357,186 +376,3 @@ describe("buildTurnUsageClaim", () => {
   });
 });
 
-describe("postTurnUsageAttestation", () => {
-  const SERVICE_URL = "https://jin.imajin.ai";
-  const API_KEY = "internal-key";
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it("POSTs the claim to /auth/api/attestations/internal with the Bearer key", async () => {
-    const fetchMock = mockFetch({ id: "att_1" });
-    global.fetch = fetchMock as unknown as typeof fetch;
-
-    const payload = buildTurnUsagePayload({ sessionKey: "s1" }, undefined);
-    const claim = buildTurnUsageClaim(DID, payload);
-    await postTurnUsageAttestation(SERVICE_URL, API_KEY, claim);
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe(`${SERVICE_URL}/auth/api/attestations/internal`);
-    expect(init.method).toBe("POST");
-    expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${API_KEY}`);
-    expect(JSON.parse(init.body as string)).toEqual(claim);
-  });
-
-  it("strips a trailing slash from the service URL", async () => {
-    const fetchMock = mockFetch({ id: "att_1" });
-    global.fetch = fetchMock as unknown as typeof fetch;
-
-    await postTurnUsageAttestation(
-      `${SERVICE_URL}/`,
-      API_KEY,
-      buildTurnUsageClaim(DID, buildTurnUsagePayload({}, undefined)),
-    );
-
-    expect((fetchMock.mock.calls[0] as [string])[0]).toBe(`${SERVICE_URL}/auth/api/attestations/internal`);
-  });
-
-  it("logs and drops (does not throw) on a non-2xx response", async () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    global.fetch = mockFetch({ error: "bad" }, 400) as unknown as typeof fetch;
-
-    await expect(
-      postTurnUsageAttestation(SERVICE_URL, API_KEY, buildTurnUsageClaim(DID, buildTurnUsagePayload({}, undefined))),
-    ).resolves.toBeUndefined();
-    expect(errorSpy).toHaveBeenCalled();
-  });
-
-  it("logs and drops (does not throw/reject) on a network error", async () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    global.fetch = vi.fn().mockRejectedValue(new Error("network down")) as unknown as typeof fetch;
-
-    await expect(
-      postTurnUsageAttestation(SERVICE_URL, API_KEY, buildTurnUsageClaim(DID, buildTurnUsagePayload({}, undefined))),
-    ).resolves.toBeUndefined();
-    expect(errorSpy).toHaveBeenCalled();
-  });
-});
-
-describe("createTurnUsageAttestationHandler", () => {
-  const SERVICE_URL = "https://jin.imajin.ai";
-  const API_KEY = "internal-key";
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    delete process.env.ATTESTATION_INTERNAL_API_KEY;
-  });
-
-  it("returns undefined (does not register) when no DID is configured", () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const handler = createTurnUsageAttestationHandler(undefined, {
-      serviceUrl: SERVICE_URL,
-      internalApiKey: API_KEY,
-    });
-    expect(handler).toBeUndefined();
-    expect(warnSpy).toHaveBeenCalled();
-  });
-
-  it("returns undefined when serviceUrl/internalApiKey cannot be resolved", () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    expect(createTurnUsageAttestationHandler(DID, {})).toBeUndefined();
-  });
-
-  it("returns undefined when explicitly disabled, even with full config", () => {
-    const handler = createTurnUsageAttestationHandler(DID, {
-      serviceUrl: SERVICE_URL,
-      internalApiKey: API_KEY,
-      enabled: false,
-    });
-    expect(handler).toBeUndefined();
-  });
-
-  it("falls back to the ATTESTATION_INTERNAL_API_KEY env var when internalApiKey is omitted", () => {
-    process.env.ATTESTATION_INTERNAL_API_KEY = "env-key";
-    const handler = createTurnUsageAttestationHandler(DID, { serviceUrl: SERVICE_URL });
-    expect(handler).toBeDefined();
-  });
-
-  it("fires a POST without the handler itself awaiting it (fire-and-forget)", async () => {
-    const fetchMock = mockFetch({ id: "att_1" });
-    global.fetch = fetchMock as unknown as typeof fetch;
-
-    const handler = createTurnUsageAttestationHandler(DID, {
-      serviceUrl: SERVICE_URL,
-      internalApiKey: API_KEY,
-    });
-    expect(handler).toBeDefined();
-
-    const event: AgentEndEvent = {
-      type: "agent_end",
-      sessionKey: "s1",
-      sessionId: "session-uuid",
-      agentName: "main",
-      lineRange: [3, 5],
-      messages: [{ id: "msg_1", role: "assistant", usage: { totalTokens: 5 }, cost: { total: 0 } }],
-    };
-
-    // The handler returns synchronously — it must not return a Promise the
-    // turn would need to await.
-    const result = handler!(event);
-    expect(result).toBeUndefined();
-
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
-    expect(body.issuer_did).toBe(DID);
-    expect(body.subject_did).toBe(DID);
-    expect(body.type).toBe("agent.turn.usage");
-    expect(body.payload.usage.totalTokens).toBe(5);
-    expect(body.payload.transcript.sessionId).toBe("session-uuid");
-    expect(body.payload.transcript.path).toBe("agents/main/sessions/session-uuid.jsonl");
-    expect(body.payload.transcript.messageIds).toEqual(["msg_1"]);
-    expect(body.payload.transcript.lineRange).toEqual([3, 5]);
-    expect(body.payload.transcript.contentSha256).toMatch(/^[0-9a-f]{64}$/);
-  });
-
-  it("attests $0-cost turns too — no filtering (#1843)", async () => {
-    const fetchMock = mockFetch({ id: "att_1" });
-    global.fetch = fetchMock as unknown as typeof fetch;
-
-    const handler = createTurnUsageAttestationHandler(DID, {
-      serviceUrl: SERVICE_URL,
-      internalApiKey: API_KEY,
-    });
-
-    handler!({
-      type: "agent_end",
-      sessionKey: "s-local",
-      model: "local/llama",
-      provider: "ollama",
-      messages: [{ role: "assistant" }],
-    });
-
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
-    expect(body.payload.cost).toEqual({ input: 0, output: 0, total: 0 });
-  });
-
-  it("never throws even when the event is malformed", () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const handler = createTurnUsageAttestationHandler(DID, {
-      serviceUrl: SERVICE_URL,
-      internalApiKey: API_KEY,
-    });
-
-    expect(() => handler!(null as unknown as AgentEndEvent)).not.toThrow();
-    expect(() => handler!(undefined as unknown as AgentEndEvent)).not.toThrow();
-    // Errors from malformed input are swallowed, not silently ignored.
-    expect(errorSpy).not.toHaveBeenCalled(); // null/undefined events are handled gracefully, not errors
-  });
-
-  it("never throws or rejects the turn even when fetch itself throws synchronously", () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    global.fetch = vi.fn(() => {
-      throw new Error("boom");
-    }) as unknown as typeof fetch;
-
-    const handler = createTurnUsageAttestationHandler(DID, {
-      serviceUrl: SERVICE_URL,
-      internalApiKey: API_KEY,
-    });
-
-    expect(() => handler!({ type: "agent_end", messages: [] })).not.toThrow();
-  });
-});

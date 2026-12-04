@@ -585,7 +585,7 @@ describe("imajin_status tool (#55)", () => {
     const probe = { url: mcpUrl, ok: true, outcome: "ok" as const, toolCount: 0, tools: [] };
     const cache = new ImajinCatalogCache(async () => ({ data: [{ id: "test-model" }] }), 60_000, Date.now, quiet);
     await cache.refresh();
-    const identity = buildStatusIdentity({ mode: "legacy", did: "did:imajin:caller", isGatewayAgent: true });
+    const identity = buildStatusIdentity({ mode: "map", did: "did:imajin:caller", isGatewayAgent: true });
     const tool = createImajinStatusTool({
       baseUrl, cache, discovery, nodeUrl, mcpUrl, getIdentity: () => identity,
       probeMcp: async () => probe,
