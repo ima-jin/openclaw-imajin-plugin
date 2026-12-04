@@ -411,13 +411,15 @@ describe("map-mode gateway principal (#139)", () => {
     await registration.emit("session_start", { sessionId: "session" }, { sessionKey: "agent:main:main" });
     await vi.waitFor(() => expect(publishes().some(row => row.body.type === "step.queued")).toBe(true));
     await verifyPublished();
-    const files = await readFile(join(dir, "main", "horizon-sync",
-      (await import("./horizon/model.js")).digest([
-        "https://kernel.invalid", deriveLoopId(main.did, "openclaw.session", "session"), main.did, "did:imajin:operator",
-      ]) + ".json"), "utf8");
-    expect(JSON.parse(files).steps).toHaveProperty(
-      publishes().find(row => row.body.type === "step.queued")!.body.payload.stepId,
-    );
+    await vi.waitFor(async () => {
+      const files = await readFile(join(dir, "main", "horizon-sync",
+        (await import("./horizon/model.js")).digest([
+          "https://kernel.invalid", deriveLoopId(main.did, "openclaw.session", "session"), main.did, "did:imajin:operator",
+        ]) + ".json"), "utf8");
+      expect(JSON.parse(files).steps).toHaveProperty(
+        publishes().find(row => row.body.type === "step.queued")!.body.payload.stepId,
+      );
+    });
     await register({ gatewayAgent: undefined }).start();
     const count = publishes().length;
     await registration.emit("agent_end", {}, { sessionKey: "agent:main:main" });
@@ -436,7 +438,7 @@ describe("map-mode gateway principal (#139)", () => {
       if (init?.method !== "GET" || !String(url).includes("/api/loops/")) return originalFetch(url, init);
       const headers = init.headers as Record<string, string>;
       expect(headers.Cookie).toBe(`session=${main.did}`);
-      expect(headers["X-Acting-For"]).toBe(acting === "org" ? principal : undefined);
+      expect(headers["X-Acting-As"]).toBe(acting === "org" ? principal : undefined);
       return Response.json({
         loop: { loopId: config.loopId, principal },
         horizon: { steps: [{
@@ -686,7 +688,7 @@ describe("map-mode gateway principal (#139)", () => {
     for (const invalid of ["", "Main", "../main", " main", "a".repeat(65)]) expect(pattern.test(invalid)).toBe(false);
     expect(manifest.configSchema.properties.sessionCommands.additionalProperties).toBe(false);
     const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
-    for (const required of ['gatewayAgent: "main"', "epic #138", "never a fallback", "sealed"]) {
+    for (const required of ['gatewayAgent: "main"', "map mode is mandatory", "never a fallback", "sealed"]) {
       expect(readme.toLowerCase()).toContain(required.toLowerCase());
     }
   });

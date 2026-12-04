@@ -13,6 +13,7 @@ const DID_PATTERN = /^did:imajin:[A-Za-z0-9:_-]+$/;
 export function validateDid(did: string): boolean {
   return DID_PATTERN.test(did);
 }
+
 function extractSessionCookie(header: string | null): string | undefined {
   const cookie = header?.split(";", 1)[0];
   if (!cookie) return undefined;
@@ -1084,13 +1085,12 @@ export class ImajinClient {
    * (explicit, else the configured `actAs`), or the agent's own DID for "self" /
    * no delegation. Mirrors the `authHeaders` resolution.
    */
-  async resolveActingDid(onBehalfOf?: string): Promise<string | undefined> {
+  resolveActingDid(onBehalfOf?: string): Promise<string | undefined> {
     const target = onBehalfOf === "self" ? undefined : (onBehalfOf ?? this.actAs);
-    if (target) {
-      if (!validateDid(target)) throw new Error(`Invalid DID format for onBehalfOf: ${target}`);
-      return target;
+    if (target && !validateDid(target)) {
+      return Promise.reject(new Error(`Invalid DID format for onBehalfOf: ${target}`));
     }
-    return this.did;
+    return Promise.resolve(target || this.did);
   }
 
   // --- Intention inference (#1620 / the app-as-inference-engine primitive) ---
@@ -1254,4 +1254,3 @@ export class ImajinClient {
     return (await res.json()) as T;
   }
 }
-

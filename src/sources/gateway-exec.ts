@@ -108,39 +108,10 @@
  * pending — including one that expired locally — before this source's
  * `resolve()` is ever called, so no separate expiry check is needed here.
  *
- * ## Outcome reporting (exit code / duration / output hash)
- *
- * `createHttpKernelExecOutcomeClient` posts to the kernel's real,
- * now-landed outcome endpoint (`ima-jin/imajin-ai` PR #2223):
- *
- * ```
- * POST /notify/api/internal/operator-approvals/outcome
- * x-webhook-secret: <NOTIFY_WEBHOOK_SECRET>   (the SAME secret this bridge
- *                                               already resolves for every
- *                                               other kernel write — never a
- *                                               separate credential, never
- *                                               logged)
- * body: { proposalId, exitCode, durationMs, outputHash }
- * -> 200 { ok: true }
- *    400 validation error / proposalId is not an exec-kind approval
- *    401 bad webhook secret
- *    404 unknown proposalId
- * ```
- *
- * Idempotent by design on the kernel side — POSTing again for the same
- * `proposalId` OVERWRITES the previously posted outcome, so this client
- * never needs to dedupe or guard against a duplicate post.
- *
- * `wireGatewayExecOutcomeReporting` wires this client to the Gateway's
- * exec-finished signal. TODO: the `"exec.approval.finished"` event name/
- * payload this listens for in the live wiring below is STILL an
- * unconfirmed, best-effort placeholder — no OpenClaw doc or public source
- * snippet available in this environment confirms an exec-outcome broadcast
- * at the installed SDK version, and `ima-jin/imajin-ai` PR #2223 (the
- * kernel side of this contract) only defines the endpoint above, not what
- * emits the underlying Gateway event. It is guarded narrowly enough to be
- * a safe no-op if the real event never arrives or has a different shape,
- * and it never blocks or affects the approve/deny path above.
+ * ## Outcome reporting
+ * The internal-only HTTP adapter was retired under #155. No shared credential
+ * is used for agent-owned outcomes. A caller-scoped kernel contract is required
+ * before wiring the optional finished-exec signal again.
  */
 import type {
   ApprovalDecision,

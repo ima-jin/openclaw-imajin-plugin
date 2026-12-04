@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAgentNotifyClient } from "./agent-notify.js";
 
-function credential(did: string, changes: Record<string, unknown> = {}) {
+function credential(did: string, changes: Record<string, unknown> = {}, header: Record<string, unknown> = {}) {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
   return {
-    token: `${encode({ typ: "app-service+jwt", alg: "EdDSA" })}.${encode({
+    token: `${encode({ typ: "app-service+jwt", alg: "EdDSA", ...header })}.${encode({
       azp: did, sub: did, aud: "imajin:apps", scope: "notify:send",
       exp: Date.now() / 1000 + 600, ...changes,
     })}.fixture`,
@@ -87,6 +87,8 @@ describe("agent-owned kernel notifications", () => {
     { ...credential("did:imajin:artifact"), scopes: [] },
     { ...credential("did:imajin:artifact"), expiresIn: 0 },
     { ...credential("did:imajin:artifact"), expiresIn: "600" },
+    { ...credential("did:imajin:artifact"), expiresIn: -1 },
+    { ...credential("did:imajin:artifact"), expiresIn: null },
     { ...credential("did:imajin:artifact"), token: "not-a-jwt" },
     credential("did:imajin:main"),
     credential("did:imajin:artifact", { sub: "did:imajin:main" }),
@@ -94,6 +96,8 @@ describe("agent-owned kernel notifications", () => {
     credential("did:imajin:artifact", { exp: 1 }),
     credential("did:imajin:artifact", { exp: "later" }),
     credential("did:imajin:artifact", { scope: "" }),
+    credential("did:imajin:artifact", {}, { typ: "app+jwt" }),
+    credential("did:imajin:artifact", {}, { alg: "none" }),
   ])("refuses malformed, expired or other-agent mint response %# before publishing", async (body) => {
     const transport = vi.fn(async () => Response.json(body));
     vi.stubGlobal("fetch", transport);

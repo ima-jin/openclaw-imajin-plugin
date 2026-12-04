@@ -64,7 +64,7 @@ describe("kernel horizon readback", () => {
     expect(init?.body).toBeUndefined();
     const headers = init?.headers as Record<string, string>;
     expect(headers.Cookie).toMatch(/^imajin_session=/);
-    expect(headers["X-Acting-For"]).toBe(principal === DID ? undefined : principal);
+    expect(headers["X-Acting-As"]).toBe(principal === DID ? undefined : principal);
     expect((await test.read()).items[0].claimedBy).toBe("did:imajin:claimant");
   });
 

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { ImajinSigner } from "./client.js";
 import type { KernelNotifyClient } from "./gateway-approvals-bridge.js";
+import { KernelNotifyError } from "./kernel-notify-error.js";
 
 /** Only notify:send, minted by this agent; never an internal credential or session fallback. */
 export function createAgentNotifyClient(options: {
@@ -10,7 +11,9 @@ export function createAgentNotifyClient(options: {
   actAs?: string;
   signal?: AbortSignal;
 }): KernelNotifyClient {
-  const baseUrl = options.nodeUrl.replace(/\/+$/, "");
+  let end = options.nodeUrl.length;
+  while (end > 0 && options.nodeUrl.codePointAt(end - 1) === 47) end--;
+  const baseUrl = options.nodeUrl.slice(0, end);
   async function send(scope: string, data: object): Promise<void> {
     try {
       options.signal?.throwIfAborted();
@@ -26,14 +29,14 @@ export function createAgentNotifyClient(options: {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ appDid, nonce, timestamp, signature }),
       });
-      if (!minted.ok) throw new Error("Notify identity unavailable");
+      if (!minted.ok) throw new KernelNotifyError(minted.status, "Agent notification publish unavailable");
       const credential = await minted.json() as {
         token?: unknown; scopes?: unknown; expiresIn?: unknown;
       } | null;
       if (typeof credential?.token !== "string" || !credential.token
         || !Array.isArray(credential.scopes) || !credential.scopes.includes("notify:send")
         || typeof credential.expiresIn !== "number" || !Number.isFinite(credential.expiresIn)
-        || credential.expiresIn <= 0) throw new Error("Notify authority unavailable");
+        || credential.expiresIn <= 0) throw new KernelNotifyError(403, "Agent notification publish unavailable");
       assertServiceToken(credential.token, appDid);
       options.signal?.throwIfAborted();
       const response = await fetch(`${baseUrl}/notify/api/send`, {
@@ -44,9 +47,10 @@ export function createAgentNotifyClient(options: {
         },
         body: JSON.stringify({ to: options.operatorDid, scope, data }),
       });
-      if (!response.ok) throw new Error("Notify publish refused");
-    } catch {
+      if (!response.ok) throw new KernelNotifyError(response.status, "Agent notification publish unavailable");
+    } catch (error) {
       // No provider response, token, cookie or signer exception may escape.
+      if (error instanceof KernelNotifyError) throw error;
       throw new Error("Agent notification publish unavailable");
     }
   }
@@ -66,6 +70,6 @@ function assertServiceToken(token: string, did: string): void {
     || typeof claims.exp !== "number" || !Number.isFinite(claims.exp)
     || claims.exp * 1000 <= Date.now()
     || typeof claims.scope !== "string" || !claims.scope.split(" ").includes("notify:send")) {
-    throw new Error("Notify identity mismatch");
+    throw new KernelNotifyError(403, "Agent notification publish unavailable");
   }
 }

@@ -24,8 +24,8 @@ labels. HTTP failures explicitly name the status; authentication, network and
 malformed-response failures are errors, not empty grant lists.
 
 Read-only and metadata-only: no grant issuance, mutation or renewal, and no
-secret fields. Vault secrets stay behind `imajin_vault`. Available in legacy and
-per-agent identity modes; include `imajin_whoami` in an explicit tool allowlist.
+secret fields. Vault secrets stay behind `imajin_vault`. Available only through per-agent
+map identities; include `imajin_whoami` in an explicit tool allowlist.
 
 Release ordering (#161): ship the clean loop/exec publisher before deploying imajin-ai PR #3265 so newly started loops retain native command authority; keep the session-to-loop map private to the harness.
 
@@ -84,8 +84,8 @@ Call `imajin_identity_card` with no arguments. It returns data in the existing
 agent-signed `{from, type, timestamp, payload, signature}` envelope, not a chat
 card or a receipt. `details` and text contain the same complete envelope.
 The key is the calling agent's resolved sealed signer; legacy shared-key
-configuration cannot establish that binding and returns a safe unavailable
-result. Existing identity/status tools are unchanged.
+configuration is rejected at boot; missing map identities never borrow
+that shared key. Existing identity/status tools are unchanged.
 
 `payload.identity` comes from `GET /infer/v1/self` under that agent's own
 app token and configured `x-acting-as`. The token uses the same authentication
@@ -167,7 +167,7 @@ Totals do not include other pages; follow `nextCursor` for those. Total `usdEst`
 is calculated from summed credits and then rounded, not from rounded per-run USD.
 Empty pages return `runs: []` with zero totals and the normal pagination fields.
 
-Set `plugins.entries.imajin.config.warp` to `{ "usdPerCredit": 0.0154 }` to
+Set `plugins.entries.imajin.config.agents.<id>.warp` to `{ "usdPerCredit": 0.0154 }` to
 override the conversion rate. The default approximates $100 per 6,500 credits;
 the rate must be finite and non-negative (zero is allowed).
 For example, `260.4375 + 12.3017 + 109.8067` yields `382.5459` credits and
@@ -176,7 +176,7 @@ For example, `260.4375 + 12.3017 + 109.8067` yields `382.5459` credits and
 ### Cloudflare zone access (#98)
 
 Setup: **seal the zone token on /jin, then grant the agent DID the zone capabilities on the zone card**.
-Use this plugin's own `did` and normal `keypairPath` session, not the MCP proxy's
+Use the calling map entry's `did` and sealed signer session, not the MCP proxy's
 app identity. There is no Cloudflare config field, environment variable, token
 import/fetch/export action, or direct provider request in this tool.
 
@@ -335,9 +335,9 @@ In `openclaw.json`:
 - **`agents.<id>.warp.usdPerCredit`** (optional) — USD estimate per Warp credit; defaults to `0.0154` ($100 per 6,500 credits, approximately).
 - **`attestation`** (optional) — configures the `agent_end` → `agent.turn.usage` hook (#1843):
   - **`attestation.enabled`** — explicit opt-out; defaults to `true` for the resolved gateway agent's own sessions, signed at `POST /auth/api/attestations`.
-- **`approvalBridge`** (optional, requires `did` + `keypairPath`) — routes OpenClaw gateway approvals to /jin (#1816):
+- **`approvalBridge`** (optional, requires the selected `gatewayAgent` sealed identity) — routes OpenClaw gateway approvals to /jin (#1816):
   - **`approvalBridge.pinnedApproverPublicKeyHex`** — Ed25519 public key (hex) of the sole trusted human approver; see "Approval bridge" below
-- **`wsNotifications`** (optional) — WS notification → agent session wiring (#1672); see "Wake on Warp completion" below:
+- **`agents.<id>.wsNotifications`** (optional) — WS notification → agent session wiring (#1672); see "Wake on Warp completion" below:
   - **`wsNotifications.hookToken`** — Bearer token for the Gateway's `POST /hooks/agent`; a plain string, or (recommended, #20) a SecretRef object resolved via the plugin SDK; falls back to the `IMAJIN_WAKE_HOOK_TOKEN` env var
   - **`wsNotifications.directSend`** — deterministic in-process OpenClaw channel delivery for completion pings, wake disclosures/alerts, bridge warnings, and opt-in reach escalation. `channel` defaults to `telegram`; `target` is the configured recipient. Uses the host's `runtime.channel.outbound.loadAdapter(channel)` and `sendText({ cfg, to, text })` contract (verified from published `openclaw@2026.10.4`), with a 20-second deadline and abort signal. Hosts without that outbound runtime fail explicitly; no CLI fallback or subprocess is used. `cliPath` remains accepted but is deprecated and ignored. No configuration migration is needed.
   - **`wsNotifications.hooksPath`** — Gateway hooks base path; defaults to `/hooks`
@@ -357,18 +357,18 @@ In `openclaw.json`:
   - **`wsNotifications.wakeCoalesceMs`** — trailing coalesce window in ms (#25); default `30000` (30s, was `300000`/5min); see "Coalescing" below
   - **`wsNotifications.wakeOwedMaxAgeMs`** — age bound in ms (#30) for already-injected legacy/fixed pending markers; default `3600000` (1h); fresh `injected: false` markers do not silently age-expire
   - **`wsNotifications.reportTo`** — explicit disclosure session keys; when unset/empty, disclosure uses `directSend.channel` (default `telegram`) and `directSend.target`; without either destination, startup warns once and silent-ending monitoring is disabled
-  - **`wsNotifications.stateDir`** — directory for this injector's persisted state (#26): the ack-dedup LRU and pending-wake markers; defaults to a directory colocated with `keypairPath` (see "Ack, dedup, and persisted wakes" below)
-- **`approvals`** (optional, requires `did` + `keypairPath`) — publishes staged Gateway proposals from one or more sources to the kernel and applies signed operator decisions from /jin (#24, generalized by #33); see "Gateway approvals bridge" below:
+  - **`wsNotifications.stateDir`** — directory for this injector's persisted state (#26): the ack-dedup LRU and pending-wake markers; defaults to `~/.openclaw/imajin-agents/<id>` (see "Ack, dedup, and persisted wakes" below)
+- **`approvals`** (optional, requires the selected `gatewayAgent` sealed identity) — publishes staged Gateway proposals from one or more sources to the kernel and applies signed operator decisions from /jin (#24, generalized by #33); see "Gateway approvals bridge" below:
   - **`approvals.enabled`** — explicit opt-in; `false`/omitted means nothing opens
   - **`approvals.operatorDid`** — the operator's Imajin DID
   - **`approvals.sources`** — which sources to drive: `"system-agent"` and/or `"skill-workshop"` (#33) default on when this array is omitted; `"imajin-catalog"` (opt-in per-model gating for newly discovered `imajin/*` models, #36) and `"gateway-exec"` (#38, OpenClaw host-exec approvals) are opt-in ONLY and must be listed explicitly — neither is ever included in that default; gateway-exec grants remote-execution-grade `operator.approvals` authority over live host-exec approvals. A source left out neither lists nor subscribes.
   - **`approvals.gatewayToken`** — optional bearer override for the plugin's own loopback Gateway operator connection(s); a plain string or a SecretRef object; Gateway auth otherwise resolves automatically from the host's own config
-  - **`approvals.notifyWebhookSecret`** — bearer value for the kernel's `POST /notify/api/send` `x-webhook-secret` header; a plain string or a SecretRef object; falls back to the `IMAJIN_NOTIFY_WEBHOOK_SECRET` env var; required for the bridge to publish anything
+  - **`approvals.notifyWebhookSecret`** — retired and inert; the selected agent instead needs operator-approved `notify:send` service scope
   - **`approvals.skillWorkshop.operatorScopes`** — operator scopes (#35) for the `skill-workshop` source's OWN loopback Gateway connection; defaults to `["operator.read", "operator.admin"]` when omitted or `[]` (#53) — exactly what `skills.proposals.list`/`apply`/`reject` require, fixing `FORBIDDEN: missing scope: operator.read` on strict/token-mode gateways; set `["operator.approvals"]` to opt out of the broader authority; see "Gateway approvals bridge" below
   - **`approvals.loopBlockSweepIntervalMs`** — how often (ms) the bridge re-checks the approvals it holds a loop block for and clears blocks whose approval was settled outside /jin (#66); default `60000`, floor `5000`, `0` disables; see "Blocked on an operator approval" below
   - **`approvals.requireOperatorCountersignature`** — mirrors the kernel's `OPERATOR_COUNTERSIGN_REQUIRED` (#44, `ima-jin/imajin-ai#2082`); default `false` (a decision missing `operatorSignature` is still applied, unchanged v1 behavior); `true` rejects any decision (including a withdrawal) that lacks a valid `operatorSignature` before it ever reaches a source — see "Operator countersignature" below
 - **`inferProxyBaseUrl`** (optional) — base URL of the local kernel inference proxy every discovered `imajin/<id>` model is registered with (completions go through it, #36); defaults to `http://127.0.0.1:8787/openai/v1`; see "Kernel brains as OpenClaw models" below
-- **`modelDiscovery`** (optional, #55) — model discovery against the kernel; needs `nodeUrl` + `keypairPath`:
+- **`modelDiscovery`** (optional, #55) — model discovery against the kernel; needs `nodeUrl` + the calling agent's sealed map identity:
   - **`modelDiscovery.refreshIntervalMs`** — periodic re-discovery interval; default `300000` (5 min), floor `10000`, `0` = start-up discovery only
   - **`modelDiscovery.modelsPath`** — kernel route, default `/infer/v1/models/usable`
   - **`modelDiscovery.breakGlassModel`** — deprecated historical direct `provider/model` reference, never a key. Retained for config compatibility but ignored for automatic routing (#150).
@@ -396,7 +396,7 @@ The existing outbound kernel WebSocket (`imajin-ws` / `wsNotifications`) consume
 gateway; this adapter neither polls private reach routes nor adds a gateway
 connection, wake token, secret, or configuration change.
 
-Configure `plugins.entries.imajin.config.wsNotifications`:
+Configure `plugins.entries.imajin.config.agents.<id>.wsNotifications`:
 
 ```json
 {
@@ -438,7 +438,7 @@ Configure `plugins.entries.imajin.config.wsNotifications`:
   Reach does not use generic Warp wakes, wake-failure pings, or `reportTo`.
   Adding reach scopes to `injectScopes` cannot bypass verification or this flag.
 - A separate `reach-event-dedup.json` LRU in the existing `stateDir` (default
-  next to `keypairPath`) prevents repeated signed deliveries/replies from being
+  under `~/.openclaw/imajin-agents/<id>`) prevents repeated signed deliveries/replies from being
   enqueued or escalated twice, including reconnects/restarts. Notification ACKs
   follow successful enqueue only; refused enqueues remain retryable. Dedup is
   best-effort if the state directory cannot be written; adapter failures are logged
@@ -490,10 +490,9 @@ provider config.
 
 - *Discovery* (the catalog) goes straight to the **kernel**:
   `GET <nodeUrl>/infer/v1/models/usable`, authenticated with the plugin's
-  existing agent-DID challenge-response session (plus `X-Acting-For` from
-  `actAs`, so the list is the principal's usable brains). No static bearer.
-  Needs `nodeUrl` + `keypairPath`; without them discovery reports
-  `unconfigured` and the plugin still starts. (The kernel's bare
+  calling agent's signed app JWT and configured `X-Acting-As`.
+  Needs `nodeUrl` and that agent's sealed map identity; missing or rejected
+  identity fails closed. (The kernel's bare
   `/infer/v1/models` is the Anthropic model-catalog passthrough — a different
   shape — so it is deliberately not used; override with
   `modelDiscovery.modelsPath` if that ever moves.)
@@ -504,7 +503,7 @@ provider config.
   `imajin_status`. There is no user credential to configure.
 
 **Live discovery + refresh (#55)**: discovery runs (1) at plugin start
-(the `imajin-model-discovery` service), (2) every
+(the map runtime's `imajin-ws` service), (2) every
 `modelDiscovery.refreshIntervalMs` (default **5 minutes**, floor 10 s, `0`
 disables the periodic run), (3) immediately on a kernel notification whose
 scope is `connector.credential.sealed`, `connector.credential.unsealed`, or
@@ -532,7 +531,7 @@ Outcomes:
 - `route-error` — kernel answered non-2xx (e.g. 404, 500); `httpStatus` is set
 - `auth-error` — 401/403, or the DID login/keypair failed
 - `malformed` — 2xx but not an OpenAI list
-- `unconfigured` — no `nodeUrl`/`keypairPath`
+- `unconfigured` — no `nodeUrl` or resolved calling-agent map identity
 
 **The allow-list step (one-time)**: OpenClaw's own
 `agents.defaults.modelPolicy.allow` accepts trailing prefix wildcards
@@ -686,7 +685,7 @@ rather than fabricating correlation or reusing another turn's speaker.
 
 No speaker is threaded into provider dispatch, tools, MCP or later turns.
 Agent-map tool requests use `X-Acting-As` (including multipart calls);
-legacy top-level client delegation remains unchanged. Cron, heartbeat and
+legacy top-level client authority is retired. Cron, heartbeat and
 wake turns have no inbound speaker record. All speaker data stays in the
 ingress invocation and its signed history entry, including concurrent turns
 in the same group/session. Shutdown aborts pending lookup/publication.
@@ -850,8 +849,8 @@ It is not used as a fallback for caller-bound probes or host tool calls.
 
 ### Approval bridge (#1816)
 
-When `approvalBridge.pinnedApproverPublicKeyHex` is configured (alongside `did` +
-`keypairPath`), the plugin can act as a signed bridge between OpenClaw gateway
+When `approvalBridge.pinnedApproverPublicKeyHex` is configured with a resolved
+sealed `gatewayAgent` identity, the plugin can act as a signed bridge between OpenClaw gateway
 approvals (exec elevation, Skill Workshop proposals) and a human approver on /jin:
 
 - **Request leg** (`ApprovalBridge.publishRequest`, `src/approval-bridge.ts`): signs
@@ -872,9 +871,7 @@ approvals (exec elevation, Skill Workshop proposals) and a human approver on /ji
 - **Known gap**: nothing yet calls `publishRequest` automatically. OpenClaw has no
   generic, non-channel plugin hook for "a new exec/plugin approval was raised" —
   the supported path is registering as a full `ChannelPlugin` with an
-  `approvalCapability.nativeRuntime` (see the `TODO(#1816 request leg)` comment in
-  `index.ts`), which is a larger lift tracked as follow-up alongside the existing
-  "Imajin chat as a full messaging channel" TODO.
+  `approvalCapability.nativeRuntime`, a separate full-channel integration.
 
 ### Gateway approvals bridge (#24, generalized by #33)
 
@@ -1188,7 +1185,6 @@ and outcome reporting).
             enabled: true,
             operatorDid: "did:imajin:operator",
             sources: ["system-agent", "skill-workshop", "gateway-exec"],
-            notifyWebhookSecret: { source: "store", provider: "default", id: "IMAJIN_NOTIFY_WEBHOOK_SECRET" },
           },
         },
       },
@@ -1312,19 +1308,12 @@ hypothetical `allow-always`) throw rather than reach the Gateway. The
 generic bridge itself already drops any kernel-decided value outside
 `approve`/`reject`/`withdrawn` before any source is ever touched.
 
-**Outcome reporting**: after the Gateway reports an approved exec finished,
-the source posts `{proposalId, exitCode, durationMs, outputHash}` to the
-kernel's dedicated outcome endpoint (`ima-jin/imajin-ai` PR #2223, via
-`createHttpKernelExecOutcomeClient`):
-`POST /notify/api/internal/operator-approvals/outcome`, header
-`x-webhook-secret: <NOTIFY_WEBHOOK_SECRET>` (the same secret this bridge
-already resolves for every other kernel write). `200 {ok:true}` on success;
-`400`/`401`/`404` on a validation error, a bad secret, or an unknown
-proposal, respectively. Re-posting for the same `proposalId` OVERWRITES the
-previously posted outcome (idempotent by kernel design). The Gateway-side
-"exec finished" trigger event this listens for is still an unconfirmed,
-narrowly-guarded best-effort placeholder — see the `TODO` in
-`gateway-exec.ts`'s module doc.
+**Outcome reporting retirement (#155):** the shared-credential adapter for
+`POST /notify/api/internal/operator-approvals/outcome` is removed and no
+finished-exec callback is wired to that internal-only route. The previous
+trigger was an unconfirmed best-effort placeholder. A future agent-owned
+outcome path needs a caller-scoped kernel contract; no internal credential
+is retained to bridge that gap.
 
 **The trust chain**
 
@@ -1360,8 +1349,8 @@ hash (twice)` → `Gateway approval store`. Concretely:
 
 **Config keys**: `approvals.enabled`, `approvals.operatorDid`,
 `approvals.sources` (optional, defaults to both), `approvals.gatewayToken`
-(optional), `approvals.notifyWebhookSecret` (required to publish) — see
-"Configuration" above.
+(optional), and the selected agent's operator-approved `notify:send`
+service scope — see "Required agent map and migration" above.
 
 **What the Gateway payload did / didn't expose for `keysTouched`**
 
@@ -1848,7 +1837,7 @@ repointing it at a DM:
 How it works:
 
 - The plugin hooks `agent_end`. When a correlated turn ends in a derived wake
-  session (or the fixed session in legacy mode), it takes that turn's **final
+  session (or an explicitly configured fixed wake session), it takes that turn's **final
   assistant message** and posts it to each `reportTo` session via
   `POST /hooks/agent` (`deliver: true`, run name `imajin-wake-report`, using
   the same `hookToken`/`hooksPath` as wakes; the agent id is parsed from the
@@ -1883,7 +1872,7 @@ does.
 
 ### Real-time notifications (#1904)
 
-When `keypairPath` is configured, the plugin opens a persistent, authenticated
+For each resolved sealed map identity, the plugin opens a persistent, authenticated
 WebSocket to the kernel's `/chat/ws` endpoint (`src/ws-service.ts`), registered
 via `api.registerService` so it starts and stops with the plugin lifecycle:
 
@@ -1933,13 +1922,11 @@ plugin implements its half of that contract:
   (5s / 15s / 45s backoff); the owed marker is kept through the
   retries and even through the channel alert, and is cleared on eventual
   admission or a correlated terminal hook.
-- **State directory (`wsNotifications.stateDir`).** Defaults to a directory
-  named `imajin-ws-state` colocated with `keypairPath` (e.g.
-  `/path/to/imajin-ws-state/` next to `/path/to/.jin-identity.json`).
-  Persistence is best-effort: a missing/corrupt state file degrades to empty
-  state rather than throwing, and this plugin still works exactly as before
-  (in-memory-only dedup/coalesce, no cross-restart durability) if `keypairPath`
-  and `stateDir` are both unset.
+- **State directory (`agents.<id>.wsNotifications.stateDir`).** Each entry
+  gets its own `<configured-root>/<id>` directory, or
+  `~/.openclaw/imajin-agents/<id>`. Persistence is best-effort: a missing or
+  corrupt state file degrades to empty state without borrowing another
+  agent's state or identity.
 
 ### Loop lifecycle events (#46)
 
@@ -1951,7 +1938,7 @@ of a loop is these signed events only. Top-level inventory (#109) adds label,
 agent ID, last activity and blocked-on-you, plus bounded, redacted typed history
 (`text` / `tool_call` / `tool_result`) through the #2406 output contract.
 
-On by default once `nodeUrl`, `did` and `keypairPath` are configured; opt out
+On by default for trusted sessions of the resolved `gatewayAgent`; opt out
 with `loops.enabled: false`. Observe hooks only: a failed publish is logged
 (rate-limited, never with the payload) and dropped, never retried, and can
 never block or fail the session / subagent / cron run it describes.
@@ -2394,19 +2381,11 @@ the entry, rather than keeping its old signer.
   Loop/horizon publishers and turn-usage attestations use only that gateway
   principal (#140, below). Global model discovery uses only the resolved
   `gatewayAgent` client (#141), never a tenant's session.
-- **Legacy zero-edit compatibility:** omit `agents` entirely to retain the
-  existing top-level `did`, `keypairPath`, `actAs`, `warp` and
-  `wsNotifications.wakeSessionKey` behavior, tools and services.
-  **Exception (#150):** inference through all three Imajin providers requires
-  the calling agent's sealed map identity; legacy credentials never authorize
-  model calls. Migrate participating agents before rollout.
-  (`wakeSessionKey` lives in `wsNotifications`, not `warp`, on current main.)
-  Adding even an empty `agents: {}` switches off legacy identity fallback:
-  an absent or invalid agent receives **zero `imajin_*` tools**, including
-  status. A valid entry with an unresolved or duplicate key receives only
-  `imajin_status`, if its tool allowlist permits it. Move every participating
-  identity into the map; merely retaining top-level credentials does not
-  configure `main` in this mode.
+- **Map mode required (#155):** no-agents boot is an explicit migration error.
+  Top-level identity fields are inert for runtime actions. An absent/invalid
+  entry receives no tools; a valid unresolved/duplicate entry receives only
+  allowlisted status diagnostics. See "Required agent map and migration".
+
 ### Calling-agent inference authentication (#150)
 
 `imajin`, `imajin-openai` and `imajin-xai` share one `wrapStreamFn` signing
@@ -2498,11 +2477,11 @@ by this change. The PR contains the complete manual rollout and rollback.
 
 `imajin_status` adds `identity` and `sources`; all existing result fields retain
 their shapes. The host's calling `agentId` selects the map entry, never a tool
-argument, another agent, or a top-level legacy fallback. Legacy mode reports
-the top-level identity and `mode: "legacy"`.
+argument, another agent, or a top-level legacy fallback. Status reports
+only `mode: "map"`; no singleton runtime can be registered.
 
 `identity` contains `agentId`, `mode`, `did`, optional `actAs`, `isGatewayAgent`,
-`keypairSource` (`store:<id>`, `exec:<id>`, or legacy `file`), `publicKey` (the
+`keypairSource` (`store:<id>` or `exec:<id>`), `publicKey` (the
 first 12 hex characters of SHA-256 over public-key bytes), `auth` (last HTTP
 challenge-response `{ ok, at, error? }`), `ws: { state }`, and `warnings`.
 Unknown DID, key source, fingerprint, or not-yet-attempted auth is `null`.
@@ -2522,9 +2501,8 @@ requests. For example, a 422 `no_route_configured` remains
 
 ### Map-mode gateway principal (#139)
 
-**Rollout hold:** keep the deployed Gateway on legacy config until epic #138
-lands. This change supplies approvals/session commands only; it is not a
-Gateway `openclaw.json` migration.
+**Map mode is mandatory (#155).** The operator gateway already uses it.
+This plugin never migrates or rewrites Gateway `openclaw.json`.
 
 Set `gatewayAgent: "main"` alongside `agents` to name the **exact valid map
 entry** that owns Gateway approvals and commands. There is no default, alias,
@@ -2547,8 +2525,7 @@ change.
 Commands targeting sessions or spawning agents are restricted to the selected
 agent's namespace in map mode; they cannot sign a tenant session's activity as
 main. Command-only loopback access does not start inventory or loop publishers;
-history publishing awaits #140. Legacy mode retains its existing loop/inventory
-requirements. `registerAgentPlugin` returns `getGatewayIdentity()`, exposing the
+gateway-wide history inventory is intentionally not enabled. `registerAgentPlugin` returns `getGatewayIdentity()`, exposing the
 active `GatewayAgentIdentity` (`client`, sealed `signer`, `ws`, config and agent
 id) for #140/#141; it returns `undefined` before startup, after stop/replacement,
 or on failed resolution. No private key material is exposed.
@@ -2583,8 +2560,8 @@ to POST self-issued/self-subject `agent.turn.usage` to `/auth/api/attestations`.
 Map mode ignores the legacy `attestation.serviceUrl`, `internalApiKey` and
 internal-key environment fallback; it never borrows a top-level bearer.
 Zero-cost turns remain visible. Failed publishes are dropped with value-free
-warnings, without retries or failing the turn. Legacy mode keeps its original
-internal endpoint and publisher behavior unchanged.
+warnings, without retries or failing the turn. The legacy internal endpoint
+and publisher lane are removed.
 
 ### Agent-signed Anthropic doorway (imajin-ai#3198)
 

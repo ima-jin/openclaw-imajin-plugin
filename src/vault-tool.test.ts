@@ -182,7 +182,7 @@ describe("imajin_vault tool — grep-proof value safety", () => {
     expect(result.content[0].text).toBe("Error: grant_revoked: Grant has been revoked.");
     const [, init] = vi.mocked(global.fetch).mock.calls[0];
     expect(init?.headers).toMatchObject({ "X-Agent-DID": "did:imajin:agent" });
-    expect((init?.headers as Record<string, string>)["X-Acting-For"]).toBe(actAs);
+    expect((init?.headers as Record<string, string>)["X-Acting-As"]).toBe(actAs);
     assertNoLeak(result);
   });
 

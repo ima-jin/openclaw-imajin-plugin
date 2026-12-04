@@ -1,4 +1,3 @@
-import { createAgentNotifyClient } from "./agent-notify.js";
 /**
  * Generic gateway-approvals bridge (#33, generalizing #24's plugin half of
  * ima-jin/imajin-ai#2059).
@@ -75,6 +74,9 @@ import { createAgentNotifyClient } from "./agent-notify.js";
  * "Live wiring" section at the bottom, so `GatewayApprovalsBridge` (and
  * every function above it) can be unit tested with plain fakes.
  */
+import { createAgentNotifyClient } from "./agent-notify.js";
+import { KernelNotifyError } from "./kernel-notify-error.js";
+export { KernelNotifyError } from "./kernel-notify-error.js";
 import * as path from "node:path";
 import { RegistrationLifecycle } from "./registration-lifecycle.js";
 import { canonicalize, signMessage, type SignedMessage, type MessageSigner } from "./approval-bridge.js";
@@ -533,17 +535,6 @@ const UNRESOLVED_OPERATOR_KEY_RESOLVER: OperatorKeyResolver = {
 
 /** Backoff between publish attempts for a transient kernel failure (#52): 3 attempts, ~2.5s worst case, so a card still appears "within seconds". */
 const DEFAULT_PUBLISH_RETRY_DELAYS_MS: number[] = [500, 2000];
-
-/** A non-2xx reply from the kernel's `POST /notify/api/send`; `status` lets the bridge tell a permanent rejection from a transient one (#52). */
-export class KernelNotifyError extends Error {
-  constructor(
-    public readonly status: number,
-    message: string,
-  ) {
-    super(message);
-    this.name = "KernelNotifyError";
-  }
-}
 
 /** Network errors and 5xx/408/429 may succeed on retry; any other kernel 4xx is a deterministic rejection. */
 function isRetryablePublishError(err: unknown): boolean {
@@ -1862,7 +1853,7 @@ async function prepareBridgeCredentials(
   if (!isApprovalsBridgeConfigured(config, deps.did)) {
     if (config?.enabled) {
       console.warn(
-        "[imajin-approvals-bridge] approvals.enabled is true but approvals.operatorDid or the agent did/keypairPath is missing — bridge not started",
+        "[imajin-approvals-bridge] approvals.enabled is true but approvals.operatorDid or the agent DID is missing — bridge not started",
       );
     }
     return undefined;

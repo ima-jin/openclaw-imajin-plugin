@@ -352,7 +352,7 @@ export function createTurnUsageAttestationHandler(
   config: TurnUsageAttestationConfig,
   identity?: TurnUsageIdentity,
 ): ((event: AgentEndEvent) => void) | undefined {
-  if (config.enabled === false || !did || !identity || identity.signer.did !== did) return undefined;
+  if (config.enabled === false || !did || identity?.signer.did !== did) return undefined;
   return (event) => {
     void postSignedTurnUsage(did, event, identity);
   };
