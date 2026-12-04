@@ -7,11 +7,14 @@ const caller = "did:imajin:jin";
 const ryan = "did:imajin:ryan";
 const org = "did:imajin:business";
 const source = "github:ima-jin/imajin-ai";
+const permalink = "https://github.com/ima-jin/imajin-ai/issues/1726#issuecomment-6374011762";
+const quote = "DECISION ruled · corpus owner (#1726/#1175) · c — a repo/org group DID keyed by source owns the index; agent DID (Jin) and Ryan's DID call it via corpus:read/corpus:write grants onBehalfOf — Ryan 2026-10-23";
 const ruling = {
   results: [{
     source, id: "1726", type: "issue", title: "Corpus",
-    evidence: ["DECISION ruled c · Ryan · 2026-10-23 · corpus owner = repo/org group DID keyed by source"],
-    url: "https://github.com/ima-jin/imajin-ai/issues/1726",
+    kind: "decision", subject: "corpus owner (#1726/#1175)", status: "ruled",
+    date: "2026-10-23", author: "Ryan", quote, permalink, sourceDid: org,
+    evidence: [quote], url: permalink,
   }],
   totalHits: 1, tokensUsed: 25,
 };
@@ -27,7 +30,7 @@ function fixture(actAs?: string) {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("imajin_corpus kernel proxy", () => {
-  it("forwards decision search and returns the ruling link in both output modes when the kernel supports kind", async () => {
+  it("forwards decision search and preserves the v0.8.42 ruling provenance in both output modes", async () => {
     const { tool, request } = fixture();
     const output = await tool.execute("search", {
       action: "search", query: "corpus owner", kind: "decision", source, limit: 5, onBehalfOf: ryan,
@@ -42,13 +45,29 @@ describe("imajin_corpus kernel proxy", () => {
     expect(output.content[0].text).toContain("2026-10-23");
   });
 
-  it("surfaces the current kernel's unsupported-kind refusal rather than dropping the filter", async () => {
+  it("surfaces an older kernel's unsupported-kind refusal rather than dropping the filter", async () => {
     const { tool, request } = fixture();
     request.mockResolvedValue({ status: 400, contentType: "application/json", text: '{"error":"Unknown corpus argument"}' });
     expect((await tool.execute("search", {
       action: "search", query: "corpus owner", kind: "decision", onBehalfOf: ryan,
     })).details).toEqual({ error: true, status: 400, message: "Unknown corpus argument" });
     expect(request).toHaveBeenCalledOnce();
+  });
+
+  it("preserves the production unauthenticated decision-search refusal without retrying as self", async () => {
+    const { tool, request } = fixture();
+    request.mockResolvedValue({
+      status: 401, contentType: "application/json", text: '{"error":"Not authenticated"}',
+    });
+    const output = await tool.execute("search", {
+      action: "search", query: "corpus owner", kind: "decision", onBehalfOf: ryan,
+    });
+    expect(output.details).toEqual({ error: true, status: 401, message: "Not authenticated" });
+    expect(JSON.parse(output.content[0].text)).toEqual(output.details);
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0][1]?.body).toEqual({
+      query: "corpus owner", kind: "decision", onBehalfOf: ryan,
+    });
   });
 
   it.each(["sources", "status"] as const)("returns %s with last sync and source errors unchanged", async (action) => {
