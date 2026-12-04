@@ -97,8 +97,13 @@ function curlOptions(args: string[]): { method?: string; unsafeBody: boolean } |
 }
 
 function curlOption(arg: string): { name: string; value?: string } | undefined {
-  const option = /^(--(?:request|data(?:-raw|-binary|-ascii|-urlencode)?|json|form(?:-string)?)|-[XdF])(?:=(.*)|$)/s.exec(arg)
-    ?? /^(-[XdF])(.+)/s.exec(arg);
+  const [name, ...value] = arg.split("=");
+  const names = new Set([
+    "--request", "-X", "--data", "-d", "--data-raw", "--data-binary", "--data-ascii",
+    "--data-urlencode", "--json", "--form", "-F", "--form-string",
+  ]);
+  if (names.has(name)) return { name, value: value.length ? value.join("=") : undefined };
+  const option = /^(-[XdF])(.+)/s.exec(arg);
   if (option) return { name: option[1], value: option[2] };
 }
 
