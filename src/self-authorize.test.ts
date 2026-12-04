@@ -123,8 +123,8 @@ describe("explicit agent self-authorization", () => {
     identity.client = new ImajinClient({ nodeUrl: "https://kernel.invalid", did: identity.config.did, signer: identity.signer, actAs });
     await createSelfAuthorizer(options)();
     const lookup = wire.find((request) => request.path.startsWith("/api/registry/apps"))!;
-    expect(lookup.headers.get("x-acting-for")).toBe(actAs ?? null);
-    expect(wire.find((request) => request.path === "/api/auth/authorize")!.headers.has("x-acting-for")).toBe(false);
+    expect(lookup.headers.get("x-acting-as")).toBe(actAs ?? null);
+    expect(wire.find((request) => request.path === "/api/auth/authorize")!.headers.has("x-acting-as")).toBe(false);
   });
 
   it("denies tenant-to-main targeting before any request or signing", async () => {

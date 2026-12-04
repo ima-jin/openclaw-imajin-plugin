@@ -3,15 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ImajinClient } from "./client.js";
 import { createCloudflareTool } from "./tools.js";
 
-vi.mock("node:fs/promises", async (original) => ({
-  ...await original<object>(),
-  // Synthetic signing fixture only; no credential is read from disk.
-  readFile: vi.fn(async () => JSON.stringify({
-    did: "did:imajin:fixture-agent",
-    privateKey: "11".repeat(32),
-  })),
-}));
-
 const BASE = { zoneId: "a".repeat(32), domain: "example.com" };
 const RECORD_ID = "b".repeat(32);
 const HOSTNAME_ID = "0d89c70d-ad9f-4843-b99f-6cc0252bcd0c";
@@ -157,7 +148,7 @@ describe("imajin_cloudflare runtime safeguards", () => {
 
   it("authenticates the plugin agent session and keeps delegation separate from the session cookie", async () => {
     const authenticated = new ImajinClient({
-      nodeUrl: "https://kernel.example.test", keypairPath: "/synthetic/fixture.json", actAs: "did:imajin:owner",
+      nodeUrl: "https://kernel.example.test", did: "did:imajin:fixture-agent", signer: { did: "did:imajin:fixture-agent", signChallenge: async () => "fixture" }, actAs: "did:imajin:owner",
     });
     fetchMock
       .mockResolvedValueOnce(json({ challengeId: "fixture", challenge: "abcd", expiresAt: "2099-01-01T00:00:00Z" }))
@@ -174,11 +165,11 @@ describe("imajin_cloudflare runtime safeguards", () => {
     const headers = new Headers(fetchMock.mock.calls[2][1]?.headers);
     expect(headers.get("Cookie")).toBe("imajin_session=fixture-session");
     expect(headers.get("X-Agent-DID")).toBe("did:imajin:fixture-agent");
-    expect(headers.get("X-Acting-For")).toBe("did:imajin:owner");
+    expect(headers.get("X-Acting-As")).toBe("did:imajin:owner");
   });
 
   it("rejects invalid delegation before attempting session authentication", async () => {
-    const authenticated = new ImajinClient({ nodeUrl: "https://kernel.example.test", keypairPath: "/synthetic/fixture.json" });
+    const authenticated = new ImajinClient({ nodeUrl: "https://kernel.example.test", did: "did:imajin:fixture-agent", signer: { did: "did:imajin:fixture-agent", signChallenge: async () => "fixture" } });
     const result = await createCloudflareTool(authenticated).execute("bad-did", {
       ...BASE, action: "dns_list", onBehalfOf: "not-a-did",
     });

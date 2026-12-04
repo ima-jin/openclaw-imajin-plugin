@@ -72,7 +72,7 @@ export function registerGatewayPublishing(
   }, { nodeUrl: config.nodeUrl, did, actAs, signer, client, signal: lifecycle.signal, config: config.loops });
 
   const usage = createTurnUsageAttestationHandler(did, { enabled: config.attestation?.enabled }, {
-    nodeUrl: config.nodeUrl, signer, client, signal: lifecycle.signal,
+    nodeUrl: config.nodeUrl, signer, client, actAs, signal: lifecycle.signal,
   });
   if (usage) on("agent_end", (event, ctx) => {
     if (!lifecycle.active || !ownsSession(agentId, ctx?.sessionKey)) return;
