@@ -65,10 +65,83 @@ function graphqlApiMutation(args: string[]): Mutation | undefined {
   return graphqlMutation(query);
 }
 
+/** Protected curl endpoints require understood options before a read can pass. */
+function curlMutation(args: string[]): Mutation | undefined {
+  const merge = args.some((arg) => /\/pulls\/\d+\/merge(?:[?#]|$)/.test(arg));
+  const graph = args.some(isGraphqlEndpoint);
+  if (!merge && !graph) return;
+  const options = curlOptions(args);
+  if (!options || (merge && options.method === "PUT") || (graph && options.unsafeBody)) {
+    return { approve: false, body: "" };
+  }
+}
+
+function curlOptions(args: string[]): { method?: string; unsafeBody: boolean } | undefined {
+  const options: { method?: string; unsafeBody: boolean } = { unsafeBody: false };
+  const booleans = new Set(["-s", "--silent", "-S", "--show-error", "-f", "--fail"]);
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg.startsWith("-") || booleans.has(arg)) continue;
+    const option = curlOption(arg);
+    // No clustering, abbreviations, configs, uploads or future flags on protected endpoints.
+    if (!option) return;
+    const value = option.value ?? args[++i];
+    if (value === undefined) return;
+    if (["--request", "-X"].includes(option.name)) options.method = value;
+    else {
+      const payload = curlBody(option.name, value);
+      options.unsafeBody ||= payload === null || /\b(?:mutation|subscription)\b/i.test(curlDocument(payload));
+    }
+  }
+  return options;
+}
+
+function curlOption(arg: string): { name: string; value?: string } | undefined {
+  const [name, ...value] = arg.split("=");
+  const names = new Set([
+    "--request", "-X", "--data", "-d", "--data-raw", "--data-binary", "--data-ascii",
+    "--data-urlencode", "--json", "--form", "-F", "--form-string",
+  ]);
+  if (names.has(name)) return { name, value: value.length ? value.join("=") : undefined };
+  const option = /^(-[XdF])(.+)/s.exec(arg);
+  if (option) return { name: option[1], value: option[2] };
+}
+
+function curlBody(option: string, payload: string | undefined): string | null {
+  if (payload === undefined) return null;
+  // Never read local files to decide authority. Literal-only options do not expand @.
+  if (option !== "--data-raw" && option !== "--form-string"
+    && (payload.startsWith("@") || curlFileField(option, payload))) return null;
+  if (option !== "--data-urlencode") return payload;
+  try {
+    return decodeURIComponent(payload.replaceAll("+", " "));
+  } catch {
+    return null;
+  }
+}
+
+function curlFileField(option: string, payload: string): boolean {
+  if (option === "--data-urlencode") return /^[^=]*@/.test(payload);
+  return ["--form", "-F"].includes(option) && /(?:^|=)\s*["']?[@<]/.test(payload);
+}
+
+function curlDocument(payload: string): string {
+  try {
+    const document: unknown = JSON.parse(payload);
+    if (document && typeof document === "object" && "query" in document && typeof document.query === "string") {
+      return document.query;
+    }
+  } catch {
+    // Raw GraphQL documents are scanned too; JSON decoding is only for escaped payloads.
+  }
+  return payload;
+}
+
 function cliMutation(event: WakeToolEvent, cliPath: string): Mutation | undefined {
   const args = mutationWords(event, cliPath);
   if (args === undefined) return;
   if (args === null) return unparseable();
+  if (/(?:^|\/)curl$/.test(args[0])) return curlMutation(args);
   if ((args[1] === "pr" && ["view", "diff", "checks"].includes(args[2]))
     || (args[1] === "issue" && args[2] === "view")) return;
   if (args[1] !== "api" && !(args[1] === "pr" && ["merge", "review"].includes(args[2]))) return unparseable();
@@ -82,10 +155,11 @@ function cliMutation(event: WakeToolEvent, cliPath: string): Mutation | undefine
 function mutationWords(event: WakeToolEvent, cliPath: string): string[] | null | undefined {
   const command = event.params.command;
   if (typeof command !== "string") return;
-  const sensitive = (/\bgh\b/.test(command) || command.includes(cliPath)) && /\b(?:merge|review|api)\b/.test(command);
+  const sensitive = /\bcurl\b/.test(command)
+    || ((/\bgh\b/.test(command) || command.includes(cliPath)) && /\b(?:merge|review|api)\b/.test(command));
   if (!sensitive) return;
   const args = words(command);
-  if (!args || !["gh", cliPath].includes(args[0]) || event.params.env !== undefined) {
+  if (!args || (!["gh", cliPath].includes(args[0]) && !/(?:^|\/)curl$/.test(args[0])) || event.params.env !== undefined) {
     return null;
   }
   return args;
