@@ -7,6 +7,20 @@ Licensed under [Apache-2.0](LICENSE).
 OpenClaw plugin for [Imajin](https://imajin.ai), the trust layer for AI agents.
 Imajin is in alpha.
 
+Provider auth (#172): published OpenClaw 2026.11.13 resolves this plugin's
+synthetic auth for normal turns by non-default agents with empty auth stores;
+no local auth profile is needed. Restricted core paths that disable profile
+fallback still reject the non-marker synthetic key (upstream #194404).
+No profile seeding or provider-config workaround is applied here.
+The pinned real-core regression runs in CI. To reproduce, install
+`openclaw@2026.11.13` in a scratch prefix with `--ignore-scripts --omit=optional`,
+set `IMAJIN_OPENCLAW_ROOT` to its `node_modules/openclaw`, and run
+`npx vitest run --config compat/provider-auth.vitest.config.ts` with Node
+24.22.2. The test loads the unchanged provider through core's real loader,
+checks main/artifact empty-store auth, and records the restricted-path gap.
+Live Artifact reply, signed usage actor/billing, compaction and `/btw`
+checks remain post-merge operator verification, not claims of this test.
+
 Release ordering (#161): ship the clean loop/exec publisher before deploying imajin-ai PR #3265 so newly started loops retain native command authority; keep the session-to-loop map private to the harness.
 
 Agents with an Imajin identity must fail closed when kernel discovery refuses or is unavailable, never fall back to a built-in provider.
