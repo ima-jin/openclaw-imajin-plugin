@@ -22,14 +22,14 @@ const KERNEL_LIST = {
   object: "list",
   data: [
     {
-      id: "grok-4",
+      id: "grok-model",
       object: "model",
       owned_by: "xai",
       created: 1,
       imajin: { connector: "xai", credentialDid: "did:imajin:x", servable: true },
     },
     {
-      id: "gpt-6-astra",
+      id: "gpt-model",
       object: "model",
       owned_by: "openai",
       created: 1,
@@ -73,10 +73,10 @@ async function fetchOutcome(client: ImajinKernelRequester | undefined) {
 describe("projectImajinCatalogRows (mapper, #55)", () => {
   it("maps the OpenAI list shape to imajin/<id> catalog rows with connector names", () => {
     const models = projectImajinCatalogRows(KERNEL_LIST);
-    expect(models.map((m) => m.id)).toEqual(["grok-4", "gpt-6-astra", "glm-5"]);
+    expect(models.map((m) => m.id)).toEqual(["grok-model", "gpt-model", "glm-5"]);
     expect(models.map((m) => m.name)).toEqual([
-      "grok-4 (via xai)",
-      "gpt-6-astra (via openai)",
+      "grok-model (via xai)",
+      "gpt-model (via openai)",
       "glm-5 (via zai)",
     ]);
     for (const model of models) {
@@ -455,7 +455,7 @@ describe("registerImajinProvider + discovery end to end", () => {
     };
     const { provider: config } = await definition.catalog.run();
     expect(config.baseUrl).toBe("http://127.0.0.1:8787/openai/v1");
-    expect(config.models.map((m) => m.id)).toEqual(["grok-4", "gpt-6-astra", "glm-5"]);
+    expect(config.models.map((m) => m.id)).toEqual(["grok-model", "gpt-model", "glm-5"]);
     expect(provider.discovery).toEqual({
       modelsUrl: "https://jin.imajin.ai/infer/v1/models/usable",
       refreshIntervalMs: 300_000,
@@ -469,12 +469,12 @@ describe("registerImajinProvider + discovery end to end", () => {
       fetcher: createImajinKernelModelsFetcher(client),
       logger: quietLogger(),
     });
-    expect((await provider.cache.refresh()).models.map((m) => m.id)).toEqual(["grok-4"]);
+    expect((await provider.cache.refresh()).models.map((m) => m.id)).toEqual(["grok-model"]);
 
     body = KERNEL_LIST;
     expect((await provider.cache.refresh()).models.map((m) => m.id)).toEqual([
-      "grok-4",
-      "gpt-6-astra",
+      "grok-model",
+      "gpt-model",
       "glm-5",
     ]);
   });
@@ -520,8 +520,8 @@ describe("buildImajinStatusSnapshot failure reporting", () => {
       modelCount: 3,
     });
     expect(snapshot.catalog.map((c) => c.ref)).toEqual([
-      "imajin/grok-4",
-      "imajin/gpt-6-astra",
+      "imajin/grok-model",
+      "imajin/gpt-model",
       "imajin/glm-5",
     ]);
     expect(snapshot.discovery).toEqual(discovery);

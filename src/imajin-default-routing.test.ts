@@ -214,7 +214,7 @@ describe("no direct-provider fallback (#150)", () => {
     expect(await router.beforeModelResolve({}, following)).toMatchObject({ providerOverride: "imajin" });
   });
 
-  it.each(["", "alias", "imajin/a", "imajin-xai/a", "IMAJIN/a", "direct/*", "https://host/a", "direct/a b", "direct/"])(
+  it.each(["", "alias", "imajin/a", "imajin-reserved/a", "IMAJIN/a", "direct/*", "https://host/a", "direct/a b", "direct/"])(
     "refuses invalid/non-direct break-glass ref %j", async (ref) => {
       const { router, probe, config } = await fixture();
       config.plugins.entries.imajin.config.modelDiscovery.breakGlassModel = ref;
