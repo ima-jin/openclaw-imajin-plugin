@@ -381,6 +381,39 @@ describe("provider signing lifecycle (#150)", () => {
   });
 });
 
+describe("whoami registration", () => {
+  it("registers the tool in legacy mode", () => {
+    const registry = register({ nodeUrl: "https://kernel.invalid", did: "did:imajin:legacy" });
+    expect(registry.agentTools({}).find((tool: any) => tool.name === "imajin_whoami")).toBeDefined();
+  });
+
+  it("binds whoami to the calling map identity and honors tool allowlists", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const request = vi.spyOn(ImajinClient.prototype, "requestRaw").mockImplementation(async function (this: ImajinClient, path) {
+      return { status: 200, contentType: "application/json", text: JSON.stringify(
+        path === "/auth/api/agents/me/grants" ? { agentDid: this.identityStatus().did, grants: [] } : { data: [] },
+      ) };
+    });
+    const registry = register({
+      nodeUrl: "https://kernel.invalid", gatewayAgent: "main",
+      agents: { main: agent("main", ["imajin_whoami"]), artifact: agent("artifact", []), other: agent("other") },
+      modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
+    });
+    await registry.start();
+    const tools = registry.agentTools({ agentId: "main" });
+    expect(tools.map((tool: any) => tool.name)).toEqual(["imajin_whoami"]);
+    expect((await tools[0].execute("call", {})).details).toEqual({ agentDid: "did:imajin:main", groups: [] });
+    const other = registry.agentTools({ agentId: "other" }).find((tool: any) => tool.name === "imajin_whoami");
+    expect((await other.execute("call", {})).details).toEqual({ agentDid: "did:imajin:other", groups: [] });
+    expect(registry.agentTools({ agentId: "artifact" })).toEqual([]);
+    expect(registry.agentTools({ agentId: "absent" })).toEqual([]);
+    expect(request).toHaveBeenCalledWith("/auth/api/agents/me/grants", expect.objectContaining({ onBehalfOf: "self" }));
+    await registry.stop();
+    expect(() => other.execute("retired", {})).toThrow("no longer active");
+  });
+});
+
 function agent(id: string, tools?: string[]): AgentIdentityConfig {
   return {
     did: `did:imajin:${id}`, actAs: `did:imajin:org-${id}`,

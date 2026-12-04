@@ -20,7 +20,7 @@ import {
   createIdentityTool, createAttestTool, createTransactTool, createFairTool,
   createDiscoverTool, createMediaTool, createWarpTool, createInferTool,
   createUsageTool, createVaultTool, createCloudflareTool, createChatTool, createImajinStatusTool,
-  createIdentityCardTool,
+  createIdentityCardTool, createWhoamiTool,
 } from "./tools.js";
 import type { CardContext } from "./identity-card-facts.js";
 import { createSelfAuthorizer } from "./self-authorize.js";
@@ -298,7 +298,7 @@ export function registerAgentPlugin(api: any, config: {
       })), createAttestTool(client), createTransactTool(client),
       createFairTool(client), createDiscoverTool(client), createMediaTool(client),
       createWarpTool(client, agent.warp), createInferTool(client), createUsageTool(client),
-      createVaultTool(client), createCloudflareTool(client),
+      createVaultTool(client), createCloudflareTool(client), createWhoamiTool(client),
       createChatTool(new ImajinChat(client, agent.did)),
       createIdentityCardTool({
         context: ctx, getIdentity: () => identities.get(ctx.agentId),
