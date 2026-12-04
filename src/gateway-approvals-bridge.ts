@@ -1168,6 +1168,9 @@ export class GatewayApprovalsBridge {
     replay = false,
   ): Promise<void> {
     if (this.disposed) return;
+    // A reset scope grant is resolved by its signed operator decision, not
+    // exec/plugin.approval.resolve. Its owner still blocks the Runs loop.
+    if (this.published.get(request.proposalId)?.sourceId === "session-reset") return;
     if (!request.owner || !this.loopTracker?.lookupRef) return;
     try {
       // The local source owns this ref. Never trust detail.sessionKey or a
@@ -1527,12 +1530,17 @@ export class GatewayApprovalsBridge {
     rawDecision: string,
     payload: { decidedAt?: string; operatorSignature?: unknown; mode?: unknown; replyMessage?: unknown },
   ): Promise<{ ok: true } | { ok: false; error: string }> {
+    // The reset contract signs exactly three fields; generic decision modes
+    // or replies must never turn this one-shot grant into another authority.
+    if (tracked.sourceId === "session-reset" && (payload.mode !== undefined || payload.replyMessage !== undefined)) {
+      return { ok: false, error: "session-reset decisions do not accept mode or replyMessage" };
+    }
     const parsed = parseOperatorSignature(payload.operatorSignature);
     if (!parsed.ok) {
       return { ok: false, error: `malformed operatorSignature: ${parsed.error}` };
     }
     if (!parsed.value) {
-      if (this.config.requireOperatorCountersignature || tracked.sourceId === "imajin-catalog") {
+      if (this.config.requireOperatorCountersignature || tracked.sourceId === "imajin-catalog" || tracked.sourceId === "session-reset") {
         return { ok: false, error: "operatorSignature is required on this bridge but was not supplied" };
       }
       return { ok: true };
@@ -1699,6 +1707,8 @@ export function createHttpKernelNotifyClient(opts: {
 }
 
 export interface StartGatewayApprovalsBridgeDeps {
+  /** Internal per-request source; never opens an admin connection at startup. */
+  sessionResetSource?: ApprovalSource;
   /** Retire resources even while asynchronous source startup is pending. */
   signal?: AbortSignal;
   did?: string;
@@ -2010,6 +2020,7 @@ async function startOwnedGatewayApprovalsBridge(
   });
 
   if (!resources.active) return undefined;
+  if (deps.sessionResetSource) sources.set(deps.sessionResetSource.id, deps.sessionResetSource);
   if (sources.size === 0) {
     console.warn("[imajin-approvals-bridge] no approval sources could be started — bridge not started");
     return undefined;
