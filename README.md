@@ -30,6 +30,7 @@ map identities; include `imajin_whoami` in an explicit tool allowlist.
 Release ordering (#161): ship the clean loop/exec publisher before deploying imajin-ai PR #3265 so newly started loops retain native command authority; keep the session-to-loop map private to the harness.
 
 Agents with an Imajin identity must fail closed when kernel discovery refuses or is unavailable, never fall back to a built-in provider.
+Model pricing metadata comes only from the kernel catalog; absent prices and unpublished cache rates remain zero.
 
 ## Kernel boundary rollout (#161)
 
