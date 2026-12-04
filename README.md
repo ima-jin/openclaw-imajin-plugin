@@ -108,15 +108,16 @@ Example call: `imajin_corpus {action:"search", query:"corpus owner",
 kind:"decision", onBehalfOf:"did:imajin:ryan"}` (replace the illustrative DID
 with Ryan's actual DID).
 
-**Kernel contract limitation:** [imajin-ai#3087](https://github.com/ima-jin/imajin-ai/issues/3087)
-tracks decision projection and the missing `kind` filter. Kernel PR #3417 added
-the proxy routes but its search schema does not yet accept `kind`. This tool
-forwards `kind` unchanged and surfaces the current HTTP 400
-`Unknown corpus argument`; it never silently discards the requested filter
-or maps it to thread `type` (GitHub rulings live in `issue` comments, not a
-`decision` thread type). The decision-kind acceptance remains blocked until
-the kernel supports it. Searches without `kind`, sources and status use the
-merged contract:
+**Decision search:** kernel PR #3467
+([imajin-ai#3087](https://github.com/ima-jin/imajin-ai/issues/3087)), shipped in
+v0.8.42, adds `kind:"decision"` and projected ruling provenance (`quote`,
+`permalink`, `date`, `author`, `sourceDid`, and `status`). This tool forwards
+the filter and response unchanged; it never maps the filter to thread `type`
+(GitHub rulings live in `issue` comments, not a `decision` thread type).
+An older kernel's HTTP 400 is still surfaced, never retried without `kind`.
+An authenticated caller and the target corpus's `corpus:read` grant are
+required; an unauthenticated 401 does not prove successful decision retrieval.
+Searches, sources and status use:
 `POST /auth/api/corpus/search`, `GET /auth/api/corpus/sources`,
 `GET /auth/api/corpus/status`, `POST /auth/api/corpus/sources`, and
 `DELETE /auth/api/corpus/source`.

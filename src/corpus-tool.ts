@@ -16,7 +16,7 @@ const properties = {
   operation: { type: "string", enum: ["list", "add", "remove"], description: "sources operation; defaults to list. add/remove require corpus:write." },
   query: { type: "string", minLength: 1, description: "Search query text." },
   source: { type: "string", minLength: 1, description: "Source filter or source to register/remove, e.g. github:ima-jin/imajin-ai or local:workspace." },
-  kind: { type: "string", minLength: 1, description: "Evidence kind, including decision. Forwarded unchanged; requires kernel kind-filter support." },
+  kind: { type: "string", minLength: 1, description: "Evidence kind, including decision (kernel v0.8.42+). Forwarded unchanged." },
   limit: { type: "integer", minimum: 1, maximum: 100 },
   credentialRef: { type: "string", description: "sources add only: owner GitHub connector reference, e.g. github:work. Never a token." },
   onBehalfOf: { type: "string", description: "Corpus owner DID; defaults to the configured acting identity. self selects the caller's own corpus." },
