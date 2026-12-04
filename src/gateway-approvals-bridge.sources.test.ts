@@ -350,7 +350,7 @@ function makeImajinModel(id: string, connector: string): ImajinRuntimeModel {
 }
 
 describe("GatewayApprovalsBridge + imajin-catalog (#105)", () => {
-  async function fixture(allow = ["openai/*"], ids = ["grok-4", "gpt-6-astra"]) {
+  async function fixture(allow = ["openai/*"], ids = ["grok-model", "gpt-model"]) {
     const gateway: ImajinModelPolicyGatewayClient = {
       getConfig: vi.fn(async () => ({ hash: "cfg-hash-1", allow: [...allow] })),
       patchModelPolicyAllow: vi.fn(async (next) => { allow = next; }),
@@ -384,13 +384,13 @@ describe("GatewayApprovalsBridge + imajin-catalog (#105)", () => {
     const { gateway, kernel, bridge, published, decide } = await fixture();
     try {
       expect(published).toMatchObject({ source: "imajin-catalog", kind: "imajin-catalog:reconcile",
-        detail: { add: ["imajin/gpt-6-astra", "imajin/grok-4"], remove: [] } });
+        detail: { add: ["imajin/gpt-model", "imajin/grok-model"], remove: [] } });
       await bridge.reconcile();
       expect(kernel.publishApprovalRequested).toHaveBeenCalledTimes(1);
       expect(gateway.patchModelPolicyAllow).not.toHaveBeenCalled();
       expect(await decide()).toBe("applied");
       expect(gateway.patchModelPolicyAllow).toHaveBeenCalledWith([
-        "openai/*", "imajin/gpt-6-astra", "imajin/grok-4",
+        "openai/*", "imajin/gpt-model", "imajin/grok-model",
       ], "cfg-hash-1");
       await decide();
       expect(gateway.patchModelPolicyAllow).toHaveBeenCalledTimes(1);
@@ -400,9 +400,9 @@ describe("GatewayApprovalsBridge + imajin-catalog (#105)", () => {
   });
 
   it("removed catalog refs remain allowed until the signed removal card is approved", async () => {
-    const { gateway, published, bridge, decide } = await fixture(["openai/*", "imajin/grok-4"], []);
+    const { gateway, published, bridge, decide } = await fixture(["openai/*", "imajin/grok-model"], []);
     try {
-      expect(published.detail).toMatchObject({ add: [], remove: ["imajin/grok-4"] });
+      expect(published.detail).toMatchObject({ add: [], remove: ["imajin/grok-model"] });
       expect(gateway.patchModelPolicyAllow).not.toHaveBeenCalled();
       expect(await decide()).toBe("applied");
       expect(gateway.patchModelPolicyAllow).toHaveBeenCalledWith(["openai/*"], "cfg-hash-1");

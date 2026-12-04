@@ -26,8 +26,8 @@ function makeModel(id: string, connector?: string): ImajinRuntimeModel {
 
 describe("isImajinModelAllowedByPolicy", () => {
   it("allows any model when the allow list is omitted or empty (matches OpenClaw's own semantics)", () => {
-    expect(isImajinModelAllowedByPolicy(undefined, "grok-4")).toBe(true);
-    expect(isImajinModelAllowedByPolicy([], "grok-4")).toBe(true);
+    expect(isImajinModelAllowedByPolicy(undefined, "grok-model")).toBe(true);
+    expect(isImajinModelAllowedByPolicy([], "grok-model")).toBe(true);
   });
 
   it("proposes opting a host-implicit default into kernel routing without inventing a direct fallback", async () => {
@@ -44,21 +44,21 @@ describe("isImajinModelAllowedByPolicy", () => {
   });
 
   it("allows an exact imajin/<model> ref", () => {
-    expect(isImajinModelAllowedByPolicy(["imajin/grok-4"], "grok-4")).toBe(true);
-    expect(isImajinModelAllowedByPolicy(["imajin/grok-4"], "gpt-6-astra")).toBe(false);
+    expect(isImajinModelAllowedByPolicy(["imajin/grok-model"], "grok-model")).toBe(true);
+    expect(isImajinModelAllowedByPolicy(["imajin/grok-model"], "gpt-model")).toBe(false);
   });
 
   it("allows a trailing wildcard imajin/*", () => {
-    expect(isImajinModelAllowedByPolicy(["imajin/*"], "grok-4")).toBe(true);
-    expect(isImajinModelAllowedByPolicy(["imajin/*"], "gpt-6-astra")).toBe(true);
+    expect(isImajinModelAllowedByPolicy(["imajin/*"], "grok-model")).toBe(true);
+    expect(isImajinModelAllowedByPolicy(["imajin/*"], "gpt-model")).toBe(true);
   });
 
   it("does not allow an imajin model when the allow list only names other providers", () => {
-    expect(isImajinModelAllowedByPolicy(["openai/*", "anthropic/claude-opus-4-6"], "grok-4")).toBe(false);
+    expect(isImajinModelAllowedByPolicy(["openai/*", "anthropic/claude-opus-4-6"], "grok-model")).toBe(false);
   });
 
   it("buildImajinModelRef builds the imajin/<id> ref", () => {
-    expect(buildImajinModelRef("grok-4")).toBe("imajin/grok-4");
+    expect(buildImajinModelRef("grok-model")).toBe("imajin/grok-model");
   });
 });
 
@@ -130,7 +130,7 @@ describe("approved kernel-default migration (#106)", () => {
 });
 
 describe("createImajinCatalogSource reconciliation (#105)", () => {
-  function fixture(ids = ["grok-4", "gpt-6-astra"], initialAllow = ["openai/*"]) {
+  function fixture(ids = ["grok-model", "gpt-model"], initialAllow = ["openai/*"]) {
     let models = ids.map((id) => makeModel(id));
     let allow = [...initialAllow];
     let ready = true;
@@ -152,49 +152,44 @@ describe("createImajinCatalogSource reconciliation (#105)", () => {
     expect(requests).toHaveLength(1);
     const [request] = requests;
     expect(request).toMatchObject({ kind: "imajin-catalog:reconcile", detail: {
-      add: ["imajin/gpt-6-astra", "imajin/grok-4"], remove: [], path: "agents.defaults.modelPolicy.allow",
+      add: ["imajin/gpt-model", "imajin/grok-model"], remove: [], path: "agents.defaults.modelPolicy.allow",
     } });
     expect(await source.getCurrent(request.proposalId)).toMatchObject({ pending: true, detail: request.detail });
     expect(gateway.patchModelPolicyAllow).not.toHaveBeenCalled();
     await source.resolve(request.proposalId, "approve", request.sourceRevision);
     expect(gateway.patchModelPolicyAllow).toHaveBeenCalledWith(
-      ["openai/*", "imajin/gpt-6-astra", "imajin/grok-4"], "hash-1");
+      ["openai/*", "imajin/gpt-model", "imajin/grok-model"], "hash-1");
     expect(await source.list()).toEqual([]);
   });
 
   it("proposes removed refs without silently removing them, preserving other provider policy", async () => {
-    const { source, gateway } = fixture([], ["openai/*", "imajin/grok-4", "imajin/gpt-6-astra"]);
+    const { source, gateway } = fixture([], ["openai/*", "imajin/grok-model", "imajin/gpt-model"]);
     const [request] = await source.list();
-    expect(request.detail).toMatchObject({ add: [], remove: ["imajin/gpt-6-astra", "imajin/grok-4"] });
+    expect(request.detail).toMatchObject({ add: [], remove: ["imajin/gpt-model", "imajin/grok-model"] });
     expect(gateway.patchModelPolicyAllow).not.toHaveBeenCalled();
     await source.resolve(request.proposalId, "approve", request.sourceRevision);
     expect(gateway.patchModelPolicyAllow).toHaveBeenCalledWith(["openai/*"], "hash-1");
   });
 
   it("explicitly warns before approval would empty a restrictive policy (OpenClaw treats [] as allow-any)", async () => {
-    const { source, gateway } = fixture([], ["imajin/grok-4"]);
+    const { source, gateway } = fixture([], ["imajin/grok-model"]);
     const [request] = await source.list();
-    expect(request.detail).toMatchObject({ remove: ["imajin/grok-4"], warning: expect.stringContaining("allow any") });
+    expect(request.detail).toMatchObject({ remove: ["imajin/grok-model"], warning: expect.stringContaining("allow any") });
     expect(gateway.patchModelPolicyAllow).not.toHaveBeenCalled();
     await source.resolve(request.proposalId, "approve", request.sourceRevision);
     expect(gateway.patchModelPolicyAllow).toHaveBeenCalledWith([], "hash-1");
   });
 
-  it("retires both static namespaces only AFTER their discovered equivalents are allowed", async () => {
-    const legacy = ["imajin-openai/gpt-6-astra", "imajin-xai/grok-4", "imajin-xai/keep-me"];
-    const { source, gateway } = fixture(undefined, legacy);
+  it("leaves non-canonical provider refs to operator configuration cleanup", async () => {
+    const other = ["custom-openai/gpt-model", "custom-xai/grok-model", "custom-xai/keep-me"];
+    const { source, gateway } = fixture(undefined, other);
     const [add] = await source.list();
     expect(add.detail?.remove).toEqual([]);
     await source.resolve(add.proposalId, "approve", add.sourceRevision);
-    expect(gateway.patchModelPolicyAllow.mock.calls[0][0]).toEqual([
-      ...legacy, "imajin/gpt-6-astra", "imajin/grok-4",
-    ]);
-    const [remove] = await source.list();
-    expect(remove.detail).toMatchObject({ add: [], remove: legacy.slice(0, 2) });
-    await source.resolve(remove.proposalId, "approve", remove.sourceRevision);
-    expect(gateway.patchModelPolicyAllow.mock.calls[1][0]).toEqual([
-      "imajin-xai/keep-me", "imajin/gpt-6-astra", "imajin/grok-4",
-    ]);
+    expect(gateway.patchModelPolicyAllow).toHaveBeenCalledWith([
+      ...other, "imajin/gpt-model", "imajin/grok-model",
+    ], "hash-1");
+    expect(await source.list()).toEqual([]);
   });
 
   it.each([{ allow: [] }, { allow: ["imajin/*"] }, { allow: ["*"] }])("does not add refs already covered by policy %j", async ({ allow }) => {
@@ -202,7 +197,7 @@ describe("createImajinCatalogSource reconciliation (#105)", () => {
   });
 
   it("never removes wildcard or alias policy, even on an empty catalog", async () => {
-    const { source } = fixture([], ["imajin/*", "imajin-xai/*", "imajin-openai/*", "brain-alias"]);
+    const { source } = fixture([], ["imajin/*", "custom-xai/*", "custom-openai/*", "brain-alias"]);
     expect(await source.list()).toEqual([]);
   });
 
@@ -218,7 +213,7 @@ describe("createImajinCatalogSource reconciliation (#105)", () => {
     const state: ImajinCatalogProposalState = { revision: null, proposalId: null, dismissed: false };
     const persistState = vi.fn(async () => {});
     const deps: ImajinCatalogSourceDeps = {
-      listDiscoveredModels: () => [makeModel("grok-4")], isDiscoveryReady: () => true,
+      listDiscoveredModels: () => [makeModel("grok-model")], isDiscoveryReady: () => true,
       gateway: { getConfig: async () => ({ hash: "h", allow: ["openai/*"] }), patchModelPolicyAllow: vi.fn() },
     };
     const [original] = await createImajinCatalogSource(deps, { state, persistState }).list();
@@ -230,13 +225,13 @@ describe("createImajinCatalogSource reconciliation (#105)", () => {
   });
 
   it("reappearance after an approved removal gets a fresh consent id, not a consumed replay id", async () => {
-    const { source, setModels } = fixture(["grok-4"]);
+    const { source, setModels } = fixture(["grok-model"]);
     const [first] = await source.list();
     await source.resolve(first.proposalId, "approve", first.sourceRevision);
     setModels([]);
     const [remove] = await source.list();
     await source.resolve(remove.proposalId, "approve", remove.sourceRevision);
-    setModels(["grok-4"]);
+    setModels(["grok-model"]);
     const [again] = await source.list();
     expect(again.sourceRevision).toBe(first.sourceRevision);
     expect(again.proposalId).not.toBe(first.proposalId);
@@ -246,7 +241,7 @@ describe("createImajinCatalogSource reconciliation (#105)", () => {
     const { source, gateway, setModels, setAllow, setReady } = fixture();
     const [request] = await source.list();
     if (change === "catalog") setModels(["new-model"]);
-    if (change === "policy") setAllow(["openai/*", "imajin/grok-4"]);
+    if (change === "policy") setAllow(["openai/*", "imajin/grok-model"]);
     if (change === "discovery failure") setReady(false);
     await expect(source.resolve(request.proposalId, "approve", change === "revision" ? "wrong" : request.sourceRevision))
       .rejects.toThrow("delta changed");
@@ -259,12 +254,12 @@ describe("createImajinCatalogSource reconciliation (#105)", () => {
     setAllow(["openai/*", "anthropic/*"]);
     await source.resolve(request.proposalId, "approve", request.sourceRevision);
     expect(gateway.patchModelPolicyAllow).toHaveBeenCalledWith([
-      "openai/*", "anthropic/*", "imajin/gpt-6-astra", "imajin/grok-4",
+      "openai/*", "anthropic/*", "imajin/gpt-model", "imajin/grok-model",
     ], "hash-1");
   });
 
   it("does not mistake failed/unattempted discovery for an authoritative empty catalog", async () => {
-    const { source, gateway, setReady } = fixture([], ["imajin/grok-4"]);
+    const { source, gateway, setReady } = fixture([], ["imajin/grok-model"]);
     setReady(false);
     expect(await source.list()).toEqual([]);
     expect(gateway.getConfig).not.toHaveBeenCalled();
@@ -310,10 +305,10 @@ describe("createImajinCatalogSource reconciliation (#105)", () => {
       const notify = vi.fn();
       await source.list();
       const stop = source.subscribe(notify);
-      setModels(["grok-4", "gpt-6-astra"]);
+      setModels(["grok-model", "gpt-model"]);
       await vi.advanceTimersByTimeAsync(1000);
       expect(notify).toHaveBeenCalledTimes(1);
-      setModels(["gpt-6-astra", "grok-4", "grok-4"]);
+      setModels(["gpt-model", "grok-model", "grok-model"]);
       await vi.advanceTimersByTimeAsync(3000);
       expect(notify).toHaveBeenCalledTimes(1);
       setModels(["new-model"]);
@@ -401,9 +396,9 @@ describe("live model policy RPC adapter", () => {
     const request = vi.fn().mockResolvedValue({ hash: "h", config: {} });
     const client = createLiveImajinModelPolicyGatewayClient({ request });
     expect(await client.getConfig()).toEqual({ hash: "h", allow: [], defaultModel: undefined });
-    await client.patchModelPolicyAllow(["imajin/grok-4"], "h");
+    await client.patchModelPolicyAllow(["imajin/grok-model"], "h");
     expect(request).toHaveBeenLastCalledWith("config.patch", {
-      raw: JSON.stringify({ agents: { defaults: { modelPolicy: { allow: ["imajin/grok-4"] } } } }),
+      raw: JSON.stringify({ agents: { defaults: { modelPolicy: { allow: ["imajin/grok-model"] } } } }),
       baseHash: "h", replacePaths: ["agents.defaults.modelPolicy.allow"],
     });
   });
