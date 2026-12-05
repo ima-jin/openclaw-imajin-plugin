@@ -14,6 +14,7 @@
   The standalone vault-exec consumer bootstrap remains unchanged and narrow.
   Missing identities/auth fail closed; tenant publishing stays off under #154
   and status diagnostics retain their value-free projection.
+- **Catalog pricing and legacy provider retirement (imajin-ai#3329).** Runtime `imajin/*` costs now come from the kernel catalog; the legacy providers and their catalog retirement-card lane are removed.
 - Vault fetch preserves `grant_revoked` from bounded HTTP 403 bodies; all other error mappings stay unchanged (imajin-ai#3429).
 - **Agent identity recovery (#178).** Failed sealed-key resolutions retry with
   exponential backoff capped at 30 seconds and a 20-second attempt deadline.
