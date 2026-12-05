@@ -101,9 +101,9 @@ describe("imajin_warp environment discovery", () => {
     { label: "org", config: { actAs: "did:imajin:org", actAsHeader: "X-Acting-As" as const },
       onBehalfOf: undefined, header: "X-Acting-As", target: "did:imajin:org" },
     { label: "delegated default", config: { actAs: "did:imajin:principal" },
-      onBehalfOf: undefined, header: "X-Acting-For", target: "did:imajin:principal" },
+      onBehalfOf: undefined, header: "X-Acting-As", target: "did:imajin:principal" },
     { label: "explicit override", config: { actAs: "did:imajin:default" },
-      onBehalfOf: "did:imajin:override", header: "X-Acting-For", target: "did:imajin:override" },
+      onBehalfOf: "did:imajin:override", header: "X-Acting-As", target: "did:imajin:override" },
     { label: "self", config: { actAs: "did:imajin:org", actAsHeader: "X-Acting-As" as const },
       onBehalfOf: "self", header: undefined, target: undefined },
   ];

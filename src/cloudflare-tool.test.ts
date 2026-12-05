@@ -245,8 +245,8 @@ describe("imajin_cloudflare — kernel-only contract", () => {
     expect(result.details?.error).not.toBe(true);
     const { headers, url } = request();
     expect(headers.get("X-Agent-DID")).toBe(ACTOR);
-    expect(headers.get("X-Acting-For")).toBe(expected);
-    expect(headers.has("X-Acting-As")).toBe(false);
+    expect(headers.get("X-Acting-As")).toBe(expected);
+    expect(headers.has("X-Acting-For")).toBe(false);
     expect(url.searchParams.has("actorDid")).toBe(false);
     expect(url.searchParams.has("onBehalfOf")).toBe(false);
     assertKernelOnly();
@@ -274,7 +274,7 @@ describe("imajin_cloudflare — kernel-only contract", () => {
     const result = await execute({ ...BASE, action: "history", onBehalfOf: OWNER });
     expect(JSON.parse(result.content[0].text)).toEqual(history);
     expect(request().headers.get("X-Agent-DID")).toBe(ACTOR);
-    expect(request().headers.get("X-Acting-For")).toBe(OWNER);
+    expect(request().headers.get("X-Acting-As")).toBe(OWNER);
     assertKernelOnly();
   });
 

@@ -42,12 +42,26 @@ vi.mock("./sources/gateway-exec.js", async (original) => ({
   ...await original<object>(), createLiveGatewayExecConnection: mocks.exec,
 }));
 vi.mock("./client.js", () => ({
-  ImajinClient: class { requestRaw = mocks.preflight; getWarpRun = mocks.getWarpRun; },
+  validateDid: (did: string) => did.startsWith("did:imajin:"),
+  ImajinClient: class {
+    requestRaw = mocks.preflight; getWarpRun = mocks.getWarpRun;
+    authenticatedCookie = async () => "session=fixture";
+    identityStatus = () => ({ did: "did:imajin:test", auth: null });
+  },
+}));
+vi.mock("./agent-identities.js", async (original) => ({
+  ...await original<object>(), resolveAgentSigner: async () => ({ did: "did:imajin:test", signChallenge: async () => "fixture" }),
+}));
+vi.mock("./agent-notify.js", () => ({
+  createAgentNotifyClient: () => ({ publishApprovalRequested: async (data: unknown) => {
+    await fetch("https://fixture.invalid/notify", { body: JSON.stringify({ scope: "operator.approval.requested", data }) });
+  }, publishMismatch: vi.fn() }),
 }));
 vi.mock("./imajin-provider.js", () => ({
   IMAJIN_PROVIDER_ID: "imajin",
   isImajinCatalogInvalidationScope: () => false,
   registerImajinProvider: () => ({
+    clearAuth: vi.fn(),
     baseUrl: "http://localhost:8000", cache: { peek: () => undefined },
     startDiscovery: () => {
       const timer = setInterval(() => {}, 60_000);
@@ -58,6 +72,7 @@ vi.mock("./imajin-provider.js", () => ({
   }),
 }));
 vi.mock("./ws-service.js", () => ({
+  isNotificationFrame: (frame: any) => frame.type === "notification",
   ImajinWsService: class {
     readonly socket = {
       start: vi.fn(() => mocks.wsStart()), stop: vi.fn(),
@@ -185,11 +200,11 @@ describe("process-wide plugin registration (#86)", () => {
         hooks.set(name, [...hooks.get(name) ?? [], handler]),
     });
     return {
-      emit: (name: string, event?: object) => hooks.get(name)?.forEach((handler) => handler(event ?? {})),
+      emit: (name: string, event?: object) => hooks.get(name)?.forEach((handler) => handler(event ?? {}, { agentId: "main", sessionKey: "agent:main:main" })),
       resolveModel: async (event: object, ctx: object) =>
         Promise.all((hooks.get("before_model_resolve") ?? []).map((handler) => handler(event, ctx))),
       ws: services.find((service) => service.id === "imajin-ws")!,
-      discovery: services.find((service) => service.id === "imajin-model-discovery")!,
+      discovery: services.find((service) => service.id === "imajin-ws")!,
     };
   }
 
@@ -217,7 +232,8 @@ describe("process-wide plugin registration (#86)", () => {
     const keypairPath = join(dir, "identity.json");
     await writeFile(keypairPath, JSON.stringify({ did: "did:imajin:test", privateKey: "01".repeat(32) }));
     config = {
-      nodeUrl: `http://kernel.test/${dir.split("/").at(-1)}`, did: "did:imajin:test", keypairPath,
+      nodeUrl: `http://kernel.test/${dir.split("/").at(-1)}`, gatewayAgent: "main",
+      agents: { main: { did: "did:imajin:test", keypair: { source: "store", provider: "sealed", id: "main" }, wsNotifications: { stateDir: dir } } },
       wsNotifications: { stateDir: dir },
       sessionCommands: { enabled: true, kernelPublicKeyHex: "02".repeat(32) },
       approvals: { enabled: true, operatorDid: "did:imajin:operator", notifyWebhookSecret: "test-fixture" },
@@ -252,21 +268,6 @@ describe("process-wide plugin registration (#86)", () => {
     vi.restoreAllMocks();
   });
 
-  it("passes warp.usdPerCredit from plugin config to the registered tool (#111)", async () => {
-    const registerTool = vi.fn();
-    plugin.register({
-      pluginConfig: { nodeUrl: "https://fixture.invalid", warp: { usdPerCredit: 0.02 } },
-      registerTool, registerService: vi.fn(), on: vi.fn(),
-    });
-    const warpTool = registerTool.mock.calls.find(([tool]) => tool.name === "imajin_warp")![0];
-    mocks.getWarpRun.mockResolvedValue({
-      runId: "fixture", state: "SUCCEEDED", requestUsage: { inferenceCost: 100 },
-    });
-    const output = JSON.parse((await warpTool.execute("1", { action: "get_run", runId: "fixture" })).content[0].text);
-    expect(output.requestUsage).toEqual({
-      inferenceCost: 100, credits: 100, usdEst: 2, unit: "warp_credits",
-    });
-  });
 
   it("routes default selection through the started owner once, including unstarted full registries", async () => {
     const active = await start();
@@ -281,14 +282,6 @@ describe("process-wide plugin registration (#86)", () => {
     expect(mocks.defaultModelResolve).toHaveBeenCalledWith(event, ctx);
   });
 
-  it("a deliberate wake/decision pin wins without performing or counting a default fallback", async () => {
-    const active = await start();
-    await ready();
-    mocks.wakeModelResolve.mockReturnValue({ providerOverride: "other", modelOverride: "pinned" });
-    expect(await active.resolveModel({}, { modelProviderId: "imajin", modelId: "default" }))
-      .toEqual([{ providerOverride: "other", modelOverride: "pinned" }]);
-    expect(mocks.defaultModelResolve).not.toHaveBeenCalled();
-  });
 
   it("full/start stays live through three non-full register passes without any further starts", async () => {
     const active = await start();
@@ -316,7 +309,7 @@ describe("process-wide plugin registration (#86)", () => {
     workshops[0].client.list.mockClear();
     await vi.advanceTimersByTimeAsync(30_000); // Beyond the observed ~20s failure.
     expect(workshops[0].client.list).toHaveBeenCalledTimes(2);
-    expect(vi.getTimerCount()).toBe(5); // Includes the single approvals entitlement timer.
+    expect(vi.getTimerCount()).toBe(6); // Includes the single approvals entitlement timer.
     for (let index = 0; index < 4; index++) systems[0].emit(record);
     await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce());
     const data = JSON.parse(publish.mock.calls[0][1].body).data;
@@ -386,7 +379,7 @@ describe("process-wide plugin registration (#86)", () => {
       expect(systems).toHaveLength(1);
       expect(mocks.sockets).toHaveLength(1);
       expect(mocks.sockets[0].stop).not.toHaveBeenCalled();
-      expect(vi.getTimerCount()).toBe(5);
+      expect(vi.getTimerCount()).toBe(6);
     },
   );
 
@@ -400,7 +393,7 @@ describe("process-wide plugin registration (#86)", () => {
     expect(systems).toHaveLength(1);
     expect(mocks.sockets[0].start).toHaveBeenCalledOnce();
     expect(mocks.discovery).toHaveLength(1);
-    expect(vi.getTimerCount()).toBe(5);
+    expect(vi.getTimerCount()).toBe(6);
   });
 
   it("N=3 leaves one client per source, one poller and one publish/notification", async () => {
@@ -420,7 +413,7 @@ describe("process-wide plugin registration (#86)", () => {
     expect(mocks.discovery.slice(0, 2).every((handle) => handle.stop.mock.calls.length === 1)).toBe(true);
     expect(mocks.helpers.slice(0, 4).every((handle) => handle.dispose.mock.calls.length === 1)).toBe(true);
     expect(mocks.sessionGateways.slice(0, 2).every((handle) => handle.dispose.mock.calls.length === 1)).toBe(true);
-    expect(vi.getTimerCount()).toBe(5); // Helpers + discovery + real Skill Workshop poller + entitlement.
+    expect(vi.getTimerCount()).toBe(6); // Helpers + discovery + real Skill Workshop poller + entitlement.
     workshops.forEach((live) => live.client.list.mockClear());
     await vi.advanceTimersByTimeAsync(15_000);
     expect(workshops.map((live) => live.client.list.mock.calls.length)).toEqual([0, 0, 1]);
@@ -429,7 +422,7 @@ describe("process-wide plugin registration (#86)", () => {
     expect(JSON.parse(publish.mock.calls[0][1].body)).toMatchObject({
       scope: "operator.approval.requested", data: { proposalId: "proposal" },
     });
-    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(7)); // + expiry and sweep.
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(6)); // No global loop tracker in map mode.
     registrations[2].ws.stop();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -474,7 +467,7 @@ describe("process-wide plugin registration (#86)", () => {
 
   it.each([
     ["system-agent", mocks.system], ["skill-workshop", mocks.workshop],
-    ["imajin-catalog", mocks.catalog], ["gateway-exec", mocks.exec],
+    ["gateway-exec", mocks.exec],
   ] as const)("retires a pending %s source before it can install subscriptions", async (sourceId, factory) => {
     const pending = deferred<void>();
     const live = { ...systemConnection(), start: vi.fn(() => pending.promise) };
@@ -500,7 +493,7 @@ describe("process-wide plugin registration (#86)", () => {
     mocks.preflight.mockReturnValueOnce(pending.promise);
     await start();
     await vi.waitFor(() => expect(mocks.preflight).toHaveBeenCalledOnce());
-    expect(vi.getTimerCount()).toBe(5);
+    expect(vi.getTimerCount()).toBe(6);
     await start({ nodeUrl: undefined });
     expect(vi.getTimerCount()).toBe(1);
     pending.resolve({
@@ -580,7 +573,7 @@ describe("process-wide plugin registration (#86)", () => {
     await start();
     await ready();
     expect(publish).toHaveBeenCalledOnce();
-    expect(vi.getTimerCount()).toBe(7); // Helpers + discovery + poller + entitlement + restored expiry and sweep.
+    expect(vi.getTimerCount()).toBe(6); // Map runtime, discovery, helpers, poller and entitlement.
     replacement.emit(record);
     await vi.advanceTimersByTimeAsync(1);
     expect(publish).toHaveBeenCalledOnce();

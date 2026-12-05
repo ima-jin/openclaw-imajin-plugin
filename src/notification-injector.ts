@@ -210,8 +210,7 @@ const DEFAULT_GATEWAY_PORT = 18789;
 // (the hook responds once the run is accepted, not once it finishes) while
 // still failing fast to the Telegram fallback on a wedged/unreachable Gateway.
 export const HOOK_REQUEST_TIMEOUT_MS = 10_000;
-// Falls back here when `wsNotifications.hookToken` is omitted — same pattern
-// as `attestation.internalApiKey` / `ATTESTATION_INTERNAL_API_KEY`.
+// Local Gateway wake admission only; never authorizes kernel activity.
 export const HOOK_TOKEN_ENV = "IMAJIN_WAKE_HOOK_TOKEN";
 // Backoff schedule for `POST /hooks/agent` retries (#26): a transient
 // gateway hiccup (5xx, timeout, connection refused) gets these 3 retries

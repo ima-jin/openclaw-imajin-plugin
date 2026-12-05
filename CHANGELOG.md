@@ -1,6 +1,19 @@
 # Changelog
 
 ## Unreleased
+- **Breaking: singleton authority retired (#155).** Plugin boot requires an
+  `agents` map and reports the exact manual migration path otherwise. Tools,
+  wakes and gateway publishers use resolved sealed map identities only;
+  top-level identity/config keys remain inert and operator config is never
+  rewritten. File-key support in `ImajinClient`, the legacy runtime/provider/
+  router and legacy status identity are removed. Turn usage is signed only
+  through the gateway agent's client, with its configured acting principal;
+  internal bearer/config/environment fallback is removed. Approval notifications
+  mint that same agent's own app-service token with operator-approved
+  `notify:send`; shared-webhook notification/outcome authority is retired.
+  The standalone vault-exec consumer bootstrap remains unchanged and narrow.
+  Missing identities/auth fail closed; tenant publishing stays off under #154
+  and status diagnostics retain their value-free projection.
 - Vault fetch preserves `grant_revoked` from bounded HTTP 403 bodies; all other error mappings stay unchanged (imajin-ai#3429).
 - **Agent identity recovery (#178).** Failed sealed-key resolutions retry with
   exponential backoff capped at 30 seconds and a 20-second attempt deadline.
