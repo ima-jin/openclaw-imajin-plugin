@@ -487,6 +487,15 @@ usable (connector, model) pair the kernel reports
 `imajin/<id>`, named `<id> (via <connector>)`, with zero hand-edited
 provider config.
 
+**Cost metadata (imajin-ai#3329):** discovery projects
+`data[].imajin.pricing.inputPer1M` / `outputPer1M` directly to runtime
+`cost.input` / `cost.output`, in USD per 1,000,000 tokens. The kernel catalog
+is the only price source; `data[].imajin.connector` remains routing metadata.
+Only finite, non-negative numeric rates are accepted, independently per field.
+Missing or malformed rates keep zero-cost behavior, meaning unpriced, not free.
+The kernel supplies no cache rates, so `cacheRead` and `cacheWrite` stay `0`
+(unpriced); the plugin invents neither cache prices nor a fallback price table.
+
 **Two URLs, two jobs**:
 
 - *Discovery* (the catalog) goes straight to the **kernel**:
@@ -563,13 +572,13 @@ For restrictive policies, each catalog refresh is reconciled within the source's
 `config.get`/`config.patch`; no shell or manual per-model config edit is needed.
 Discovery, polling, rejection and failed discovery never write policy.
 
-Dropped `imajin/*` refs require the same approval before removal. Static
-`imajin-openai/<id>` / `imajin-xai/<id>` refs are proposed for retirement only
-after the discovered `imajin/<id>` equivalent is already allowed (a separate
-card after enabling replacements). Wildcards, aliases, other providers,
-provider blocks and explicit agent/session models are untouched. The same card
-can now propose the inherited-default migration described below (#106). Repoint
-explicit lanes before approving a legacy removal if they still use those refs.
+Dropped `imajin/*` refs require the same approval before removal. The source
+only reconciles exact `imajin/*` refs; the legacy `imajin-openai` /
+`imajin-xai` providers and their retirement-card lane have been removed
+(imajin-ai#3329). Leftover legacy allow-list refs and provider blocks require
+operator cleanup, not catalog approval. Wildcards, aliases, other providers,
+provider blocks and explicit agent/session models are untouched by this source.
+The same card can propose the inherited-default migration described below (#106).
 
 Unchanged or reordered catalogs do not duplicate cards. Pending identities and
 Ignore decisions survive restarts in the existing private bridge state;
@@ -638,11 +647,13 @@ live config cannot be read, rather than implying permission. Healthy looks like:
   "catalog": [{ "ref": "imajin/grok-4", "connector": "xai" }, ...] }
 ```
 
-**Retiring static providers**: the approval source only retires their exact
-allow-list refs, never the `models.providers.imajin-xai` / `imajin-openai`
-blocks or lane configuration. After replacement `imajin/*` refs are allowed,
-repoint any lanes/fallbacks still using legacy refs before approving the
-retirement card. Provider-block cleanup is a separate operator choice.
+**Retired static providers — operator cleanup (imajin-ai#3329)**:
+`imajin-openai` and `imajin-xai` are no longer registered or supported.
+After replacement `imajin/*` refs are allowed, repoint any lanes/fallbacks
+still using legacy refs, then remove those refs from the gateway allowlist and
+remove `models.providers.imajin-openai` / `models.providers.imajin-xai`.
+Jin owns this post-merge gateway config cleanup; no retirement card is generated.
+The plugin does not automatically remove leftover legacy configuration.
 
 Note completions still depend on the kernel passthrough proxy being healthy
 (`imajin-ai#2453`); discovery working does not by itself prove completions do.
@@ -2389,11 +2400,11 @@ the entry, rather than keeping its old signer.
 
 ### Calling-agent inference authentication (#150)
 
-`imajin`, `imajin-openai` and `imajin-xai` share one `wrapStreamFn` signing
-hook. OpenClaw must supply the calling `agentId`; there is no agentDir,
+`imajin` is the only registered provider and the only provider ID declared
+in the manifest. Its `wrapStreamFn` hook signs each inference request.
+OpenClaw must supply the calling `agentId`; there is no agentDir,
 gatewayAgent, main, legacy file, environment-key or shared-key fallback.
-The two config-only providers retain their existing model lists and URLs.
-All three IDs are declared in the manifest so OpenClaw can find their hooks.
+Legacy config-only providers are no longer registered and have no signing hooks.
 
 Configure each caller at `plugins.entries.imajin.config.agents.<id>` with
 `did`, a sealed `keypair` SecretRef and optional `actAs`. This is separate
@@ -2599,12 +2610,13 @@ models and session selections distinct from the configured default stay pinned.
 There is no session-level act-as switch.
 
 **Migration:** `imajin/*` is the only family route. Legacy `imajin-openai` /
-`imajin-xai` allow-list refs retire through the existing `imajin-catalog`
-approval-card path after their canonical replacements are allowed and lanes are
-repointed (see **Operator-approved live allow-list** above). This is not a
-legacy-provider support promise. Provider-block cleanup remains an operator
-choice; the plugin never deletes, migrates or rewrites those blocks or any host
-configuration.
+`imajin-xai` providers and their catalog retirement-card lane have been removed
+(imajin-ai#3329). After canonical replacements are allowed and lanes are
+repointed, Jin must remove leftover legacy allow-list refs and
+`models.providers.imajin-openai` / `models.providers.imajin-xai` entries
+from the gateway config (see **Retired static providers — operator cleanup**
+above). This is post-merge operator work, not a plugin approval-card action;
+the plugin does not automatically migrate or remove that legacy configuration.
 
 **Live proof still required:** with the branch build loaded on the gateway,
 capture `openclaw models list --provider imajin`, the Artifact turn's resolved
