@@ -48,7 +48,7 @@ function apiMutation(args: string[]): Mutation | undefined {
 }
 
 function isGraphqlEndpoint(arg: string): boolean {
-  return /(?:^|\/)graphql$/.test(arg);
+  return /(?:^|\/)graphql(?:[?#]|$)/.test(arg);
 }
 
 function headerOrInputFlag(arg: string): boolean {
@@ -112,7 +112,7 @@ function curlBody(option: string, payload: string | undefined): string | null {
   // Never read local files to decide authority. Literal-only options do not expand @.
   if (option !== "--data-raw" && option !== "--form-string"
     && (payload.startsWith("@") || curlFileField(option, payload))) return null;
-  if (option !== "--data-urlencode") return payload;
+  if (!["-d", "--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode"].includes(option)) return payload;
   try {
     return decodeURIComponent(payload.replaceAll("+", " "));
   } catch {

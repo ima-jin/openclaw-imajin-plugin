@@ -161,6 +161,8 @@ describe("curl/raw HTTP wake merge gate (#149)", () => {
   ];
   const inlineOptions = ["--data", "-d", "--data-raw", "--data-binary", "--json", "--data-ascii"];
   const fieldOptions = ["--data-urlencode", "-F", "--form", "--form-string"];
+  const encodedOptions = ["-d", "--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode"];
+  const endpointSuffixes = ["?x=1", "#frag", "?x=1#frag"];
   const separators = (option: string) => option.startsWith("--") ? [" ", "="] : [" ", "", "="];
 
   describe.each([
@@ -177,6 +179,17 @@ describe("curl/raw HTTP wake merge gate (#149)", () => {
 
     it.each(mutations)("refuses REST merge and GraphQL merge/enqueue: %s", async (command) => {
       expect(await curlGate(command)).toMatchObject({ block: true });
+    });
+
+    it.each(endpointSuffixes)("protects GraphQL endpoints with suffix %s", async (suffix) => {
+      for (const options of [
+        `-d '{"query":"mutation{x}"}'`,
+        `--data 'query=mut%61tion{x}'`,
+        `--future-body=opaque`,
+        `-d @/tmp/mutation`,
+      ]) {
+        expect(await curlGate(`curl ${options} '${api}/graphql${suffix}'`)).toMatchObject({ block: true });
+      }
     });
 
     it.each([
@@ -234,15 +247,18 @@ describe("curl/raw HTTP wake merge gate (#149)", () => {
       }
     });
 
-    it.each([" ", "="])("decodes urlencoded bodies before scanning with separator %j", async (separator) => {
+    it.each(encodedOptions)("decodes form-encoded bodies before scanning with %s", async (option) => {
       for (const payload of [
+        "query=mut%61tion{x}",
         "query=%6D%75%74%61%74%69%6F%6E%7BmergePullRequest%7D",
         "query=query%7Bviewer%7Blogin%7D%7D+%4D%55%54%41%54%49%4F%4E%7BenqueuePullRequest%7D",
         "query=%73%75%62%73%63%72%69%70%74%69%6F%6E%7Bviewer%7D",
         encodeURIComponent(JSON.stringify({ query: "\n" + query() })),
       ]) {
-        expect(await curlGate(`curl ${api}/graphql --data-urlencode${separator}'${payload}'`))
-          .toMatchObject({ block: true });
+        for (const separator of separators(option)) {
+          expect(await curlGate(`curl ${api}/graphql ${option}${separator}'${payload}'`))
+            .toMatchObject({ block: true });
+        }
       }
     });
 
@@ -265,8 +281,10 @@ describe("curl/raw HTTP wake merge gate (#149)", () => {
       expect(await curlGate(`curl ${api}/graphql ${option}`)).toMatchObject({ block: true });
     });
 
-    it.each(["query=%", "query=%C0%AF"])("refuses malformed urlencoding: %s", async (payload) => {
-      expect(await curlGate(`curl ${api}/graphql --data-urlencode '${payload}'`)).toMatchObject({ block: true });
+    it.each(encodedOptions)("refuses malformed form encoding with %s", async (option) => {
+      for (const payload of ["query=%", "query=%C0%AF"]) {
+        expect(await curlGate(`curl ${api}/graphql ${option} '${payload}'`)).toMatchObject({ block: true });
+      }
     });
 
     it("checks repeated payloads and attached short flags with an absolute curl path", async () => {
@@ -355,14 +373,25 @@ describe("curl/raw HTTP wake merge gate (#149)", () => {
     expect(source.pullRequest).not.toHaveBeenCalled();
   });
 
-  it.each(["query=query%7Bviewer%7Blogin%7D%7D", "query=query+%7B+viewer+%7B+login+%7D+%7D"])(
-    "leaves URL-decoded pure queries alone: %s", async (payload) => {
+  it.each(encodedOptions)(
+    "leaves form-decoded pure queries alone with %s", async (option) => {
       const { source } = gradingFixture();
-      expect(await gateDecisionMutation(exec(`curl ${api}/graphql --data-urlencode '${payload}'`), undefined, source, "/usr/bin/gh"))
-        .toBeUndefined();
+      for (const suffix of ["", ...endpointSuffixes]) {
+        for (const payload of ["query=query%7Bviewer%7Blogin%7D%7D", "query=query+%7B+viewer+%7B+login+%7D+%7D"]) {
+          expect(await gateDecisionMutation(exec(`curl '${api}/graphql${suffix}' ${option} '${payload}'`), undefined, source, "/usr/bin/gh"))
+            .toBeUndefined();
+        }
+      }
       expect(source.pullRequest).not.toHaveBeenCalled();
     },
   );
+
+  it.each(["graphql-other", "graphql/other"])("does not protect unrelated endpoint %s", async (endpoint) => {
+    const { source } = gradingFixture();
+    expect(await gateDecisionMutation(exec(`curl --future-body=opaque ${api}/${endpoint}`), undefined, source, "/usr/bin/gh"))
+      .toBeUndefined();
+    expect(source.pullRequest).not.toHaveBeenCalled();
+  });
 });
 
 describe("1. GraphQL endpoint goes through the strict GraphQL check only", () => {
