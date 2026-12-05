@@ -3,7 +3,7 @@
   "activation": {
     "onStartup": true
   },
-  "providers": ["imajin", "imajin-openai", "imajin-xai"],
+  "providers": ["imajin"],
   "contracts": {
     "tools": [
       "imajin_identity",

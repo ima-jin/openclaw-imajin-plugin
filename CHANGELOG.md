@@ -14,6 +14,18 @@
   The standalone vault-exec consumer bootstrap remains unchanged and narrow.
   Missing identities/auth fail closed; tenant publishing stays off under #154
   and status diagnostics retain their value-free projection.
+- **Catalog pricing and legacy provider retirement (imajin-ai#3329).**
+  `GET /infer/v1/models/usable` projects `data[].imajin.pricing.inputPer1M` /
+  `outputPer1M` to runtime `cost.input` / `cost.output`, unchanged USD per
+  1,000,000 tokens; connector metadata still selects routing. Only finite,
+  non-negative numeric rates are accepted, independently per field. Missing or
+  malformed rates remain zero (unpriced); cache read/write rates also stay zero
+  because the kernel supplies none. No plugin price table or fabricated rates.
+  `imajin` is now the only registered/manifest provider: `imajin-openai` /
+  `imajin-xai` and their allow-list retirement-card lane are removed. Jin owns
+  post-merge cleanup of leftover legacy allow-list refs and gateway provider
+  blocks after replacements are allowed and lanes are repointed; the plugin
+  does not automatically remove that configuration.
 - Vault fetch preserves `grant_revoked` from bounded HTTP 403 bodies; all other error mappings stay unchanged (imajin-ai#3429).
 - **Agent identity recovery (#178).** Failed sealed-key resolutions retry with
   exponential backoff capped at 30 seconds and a 20-second attempt deadline.
@@ -29,18 +41,19 @@
   acting identity, with isolated caches and bounded kernel error diagnostics.
   Unconfigured tenant defaults follow their own kernel pick; main is unchanged.
   Missing identities and refused routes fail closed. `imajin/*` is the only
-  family route; legacy `imajin-openai` / `imajin-xai` allow-list refs retire
-  through the existing catalog-card approval path, without a legacy-provider
-  support promise. Provider-block cleanup remains an operator choice; the
-  plugin never rewrites host configuration.
+  family route. The legacy `imajin-openai` / `imajin-xai` providers and their
+  catalog-card retirement lane are now removed (imajin-ai#3329); leftover
+  allow-list refs and gateway provider blocks require Jin's post-merge operator
+  cleanup, not an approval card.
 - **Inference subject correction (PR #151).** App-token minting always uses
   the calling agent DID for both `azp` and `sub`; configured `actAs` stays
   solely in `x-acting-as`. Verifier/controller-shaped regressions for
   main→Ryan and artifact→@artifact refuse target-subject tokens without
   changing kernel authentication.
-- **Calling-agent inference authentication (#150).** `imajin`, `imajin-openai`
-  and `imajin-xai` use each caller's sealed identity to mint its own `app+jwt`
-  and send its configured `x-acting-as`. Inherited static credentials are
+- **Calling-agent inference authentication (#150).** Originally `imajin`,
+  `imajin-openai` and `imajin-xai` used each caller's sealed identity; only
+  `imajin` remains registered after imajin-ai#3329. Each caller mints its own
+  `app+jwt` and sends its configured `x-acting-as`. Inherited static credentials are
   removed. Missing agent identity/context fails closed; a credential 401
   refreshes once as the same agent, while 403 is not retried. Credentials
   are cached per identity/selector/audience and retired on service stop.
@@ -86,8 +99,10 @@
 ### Added
 - **Live catalog allow-list reconciliation (#105).** One /jin operator card
   lists exact additions and removals; signed approval applies only that delta.
-  Legacy imajin-openai/* / imajin-xai/* exact refs retire only after their live
-  replacements are allowed. Pending/rejected cards survive restarts; unchanged
+  Originally, legacy imajin-openai/* / imajin-xai/* exact refs retired only after
+  their live replacements were allowed; that lane is now removed
+  (imajin-ai#3329), leaving legacy config cleanup to the operator.
+  Pending/rejected cards survive restarts; unchanged
   refreshes do not duplicate cards. Failed discovery never removes policy.
   imajin_status now partitions discovered refs by live policy coverage.
   The opt-in catalog source uses its own operator.admin config connection and
@@ -259,8 +274,9 @@
   or name from `exclude`); then tighten with a `toolFilter` from `imajin_status` → `mcp.allowlist.suggestedToolFilter`. The
   passthrough needs an `mcp` route configured (imajin-ai#2368). No plugin
   version bump is part of this change.
-- The static `imajin-xai` / `imajin-openai` provider blocks can be retired once
-  `imajin_status` shows `outcome: ok` with your brains listed. This release does
-  not touch Gateway config; see README "Retiring the static provider blocks".
+- The static `imajin-xai` / `imajin-openai` providers are now removed
+  (imajin-ai#3329). Once replacements are allowed and lanes are repointed,
+  Jin must remove leftover allow-list refs and provider blocks from Gateway
+  config; see README "Retired static providers — operator cleanup".
 
 
