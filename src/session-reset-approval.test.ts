@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
 import * as ed from "@noble/ed25519";
 import { canonicalize, verifyMessage } from "./approval-bridge.js";
-import { createHttpKernelNotifyClient, GatewayApprovalsBridge, KernelNotifyError, type KernelApprovalRequestedPayload, type KernelBusEventFrame } from "./gateway-approvals-bridge.js";
+import { GatewayApprovalsBridge, KernelNotifyError, type KernelApprovalRequestedPayload, type KernelBusEventFrame } from "./gateway-approvals-bridge.js";
+import { createAgentNotifyClient } from "./agent-notify.js";
 import { createSessionResetApprovals, executeApprovedSessionReset, type SessionResetRequest } from "./session-reset-approval.js";
 import { createSessionGateway, type GatewaySession } from "./session-command-gateway.js";
 import { buildSessionCommandBody, createSessionCommandAttester, createSessionCommandExecutor, signSessionCommandBody, type SessionCommandFrame } from "./session-commands.js";
@@ -157,7 +158,7 @@ async function fixture(principal = personalDid) {
   }
   const agentPublicKey = Buffer.from(await ed.getPublicKeyAsync(Buffer.from(agentKey, "hex"))).toString("hex");
   return { reset, bridge, start, decision, rows, sent, read, serviceOf, command, executor, published,
-    publishBinding, signedOutcome, agentPublicKey, resolveOperatorPublicKey, loopId };
+    publishBinding, signedOutcome, agentPublicKey, resolveOperatorPublicKey, loopId, signer };
 }
 
 describe("per-request reset operator approval", () => {
@@ -180,14 +181,31 @@ describe("per-request reset operator approval", () => {
     const bytes = new TextEncoder().encode(canonicalize(digest));
     expect(contentHash).toBe(`sha256:${createHash("sha256").update(bytes).digest("hex")}`);
     expect(await ed.verifyAsync(Buffer.from(signature, "hex"), bytes, Buffer.from(h.agentPublicKey, "hex"))).toBe(true);
-    const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response("{}", { status: 200 }));
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const token = `${encode({ typ: "app-service+jwt", alg: "EdDSA" })}.${encode({
+      azp: agentDid, sub: agentDid, aud: "imajin:apps", scope: "notify:send", exp: Date.now() / 1000 + 600,
+    })}.fixture`;
+    const fetch = vi.fn(async (url: string, _init: RequestInit) => Response.json(
+      url.endsWith("/token/service") ? { token, expiresIn: 600, scopes: ["notify:send"] } : {},
+    ));
     vi.stubGlobal("fetch", fetch);
-    const client = createHttpKernelNotifyClient({
-      nodeUrl: "https://kernel.test/", operatorDid: principal, webhookSecret: randomBytes(32).toString("hex"),
+    const client = createAgentNotifyClient({
+      nodeUrl: "https://kernel.test/", operatorDid: principal, signer: h.signer, actAs: principal,
     });
     await client.publishApprovalRequested(card);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[0][0]).toBe("https://kernel.test/auth/api/apps/token/service");
+    const mint = JSON.parse(fetch.mock.calls[0][1].body as string);
+    expect(mint.appDid).toBe(agentDid);
+    expect(await ed.verifyAsync(Buffer.from(mint.signature, "hex"),
+      new TextEncoder().encode(`${agentDid}:${mint.nonce}:${mint.timestamp}`),
+      Buffer.from(h.agentPublicKey, "hex"))).toBe(true);
     expect(fetch).toHaveBeenCalledWith("https://kernel.test/notify/api/send", expect.objectContaining({ method: "POST" }));
-    const body = JSON.parse(fetch.mock.calls[0][1].body as string);
+    const headers = new Headers(fetch.mock.calls[1][1].headers);
+    expect(headers.get("authorization")).toBe(`Bearer ${token}`);
+    expect(headers.get("x-acting-as")).toBe(principal);
+    expect(headers.has("x-webhook-secret")).toBe(false);
+    const body = JSON.parse(fetch.mock.calls[1][1].body as string);
     expect(body).toEqual({ to: principal, scope: "operator.approval.requested", data: card });
     expect(JSON.stringify(body)).not.toContain(sessionKey);
     h.reset.dispose();
