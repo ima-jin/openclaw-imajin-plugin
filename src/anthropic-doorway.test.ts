@@ -47,8 +47,20 @@ describe("kernel-derived route families", () => {
 describe("agent-scoped app+jwt discovery", () => {
   it.each(["main", "artifact"])("%s discovers with its own JWT and only its configured selector", async (agentId) => {
     const { auth } = fixture();
-    const fetcher = vi.fn(async () => Response.json(list("anthropic", "sonnet")));
-    await createAgentModelsFetcher(auth, agentId, "https://kernel.invalid/", "/infer/v1/models/usable", fetcher)();
+    const pricing = agentId === "artifact"
+      ? { inputPer1M: 4.321, outputPer1M: 8.765 }
+      : { inputPer1M: 1.234, outputPer1M: 5.678 };
+    const fetcher = vi.fn(async () => Response.json({ data: [{
+      id: "sonnet", imajin: { connector: "anthropic", pricing },
+    }] }));
+    const cache = new ImajinCatalogCache(
+      createAgentModelsFetcher(auth, agentId, "https://kernel.invalid/", "/infer/v1/models/usable", fetcher),
+      60_000, Date.now, logger(),
+    );
+    expect((await cache.get()).models[0]).toMatchObject({
+      id: "sonnet", connector: "anthropic",
+      cost: { input: pricing.inputPer1M, output: pricing.outputPer1M, cacheRead: 0, cacheWrite: 0 },
+    });
     const [url, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("https://kernel.invalid/infer/v1/models/usable");
     expect(init.redirect).toBe("error");
@@ -165,7 +177,7 @@ describe("agent-scoped app+jwt discovery", () => {
     expect(catalog.provider.models[0]).toMatchObject({ id: "sonnet", api: "anthropic-messages" });
     expect(providers[0].normalizeResolvedModel({ model: catalog.provider.models[0] }))
       .toMatchObject({ api: "anthropic-messages", baseUrl: "http://127.0.0.1:8787/anthropic" });
-    expect(providers.map((entry) => entry.id)).toEqual(["imajin", "imajin-openai", "imajin-xai"]);
+    expect(providers.map((entry) => entry.id)).toEqual(["imajin"]);
     expect(providers.map((entry) => entry.id)).not.toContain("imajin-anthropic");
     const canonical = providers.find((entry) => entry.id === "imajin");
     expect(await canonical.prepareDynamicModel({ modelId: "sonnet" }))

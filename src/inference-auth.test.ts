@@ -321,10 +321,6 @@ describe("calling-agent provider wire contract", () => {
       expect.objectContaining({ azp: "did:imajin:artifact", actAs: "did:imajin:org" }),
     ]));
     expect(provider.resolveSyntheticAuth().apiKey).toBe("imajin-local-proxy");
-    if (providerId !== "imajin") {
-      expect(provider.catalog).toBeUndefined();
-      expect(provider.staticCatalog).toBeUndefined();
-    }
   });
 
   it("personal context omits even inherited selectors and uses only its own DID as mint principal", async () => {
