@@ -7,6 +7,20 @@ Licensed under [Apache-2.0](LICENSE).
 OpenClaw plugin for [Imajin](https://imajin.ai), the trust layer for AI agents.
 Imajin is in alpha.
 
+## Delegated WebSocket registration
+
+If the kernel refuses an agent's configured `actAs` registration, its primary
+authenticated socket stays connected. `imajin_status` reports the target DID,
+`state: "refused"`, the kernel's `reason`, and `nextRetryAt` (Unix milliseconds)
+under `identity.ws.actAs`. One warning names the agent and acting target and
+asks the owner to renew that target's delegation grant; it does not infer expiry
+from a generic authorization refusal.
+
+Registration retries on the same socket after 1, 2, 4, 8, then 15 minutes
+(capped at 15 minutes). Network reconnects preserve the refusal deadline.
+A matching `registered_also` acknowledgement clears the refusal and resets
+backoff. Genuine session authentication failures still refresh and reconnect.
+
 ## Live grant introspection
 
 Call `imajin_whoami` with `{}` to read the authenticated agent DID and its live

@@ -5,6 +5,7 @@ import { ImajinClient, validateDid, type ImajinSigner } from "./client.js";
 import type { WsNotificationsConfig } from "./notification-injector.js";
 import type { WarpToolConfig } from "./tools.js";
 import { buildStatusIdentity } from "./status-identity.js";
+import type { WsServiceStatus } from "./ws-service.js";
 
 export const AGENT_TOOL_NAMES = [
   "imajin_status", "imajin_identity", "imajin_identity_card", "imajin_attest", "imajin_transact",
@@ -205,7 +206,7 @@ export class AgentIdentities {
     return agentId ? this.diagnostics.get(agentId) : undefined;
   }
 
-  status(agentId: string, isGatewayAgent: boolean, ws?: { state: string }, warnings: string[] = []) {
+  status(agentId: string, isGatewayAgent: boolean, ws?: WsServiceStatus, warnings: string[] = []) {
     const diagnostic = this.diagnostics.get(agentId);
     if (!diagnostic) return undefined;
     const { config } = diagnostic;

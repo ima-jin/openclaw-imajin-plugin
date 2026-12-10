@@ -5,6 +5,8 @@ import {
   parseFrame,
   isNotificationFrame,
   isAuthFailureFrame,
+  isRegisterAlsoRefusalFrame,
+  computeRegisterAlsoDelayMs,
   computeReconnectDelayMs,
   AUTH_REFRESH_INTERVAL_MS,
   type NotificationFrame,
@@ -17,6 +19,174 @@ const KEYPAIR_JSON = JSON.stringify({
   did: "did:imajin:agent",
   publicKey: "aa".repeat(32),
   privateKey: "11".repeat(32),
+});
+
+describe("register_also refusal (#197)", () => {
+  const denial = { type: "error", message: "Not authorized to register for this DID" };
+  const agent = "did:imajin:agent";
+
+  async function fixture(actAs: string | undefined = "did:imajin:org") {
+    vi.useFakeTimers();
+    const logger = silentLogger();
+    const invalidateAuthentication = vi.fn();
+    const service = new ImajinWsService({
+      nodeUrl: NODE_URL, did: agent, keypairPath: KEYPAIR_PATH, actAs, invalidateAuthentication,
+    }, logger);
+    await service.start();
+    const socket = FakeSocket.instances[0];
+    socket.autoPong = true;
+    socket.triggerOpen();
+    socket.triggerMessage('{"type":"connected"}');
+    const registrations = () => socket.sent.map((raw) => JSON.parse(raw))
+      .filter((frame) => frame.type === "register_also");
+    return { service, socket, logger, invalidateAuthentication, registrations };
+  }
+
+  it("classifies the exact kernel wire refusal, not arbitrary auth or log text", () => {
+    expect(isRegisterAlsoRefusalFrame(denial)).toBe(true);
+    expect(isAuthFailureFrame(denial)).toBe(false);
+    for (const frame of [
+      { type: "notification", message: denial.message },
+      { type: "error", message: "denied register_also (no delegation)" },
+      { type: "error", message: "Not authenticated" },
+      { type: "error", message: "Authentication failed" },
+      { type: "error", message: 403 },
+    ]) expect(isRegisterAlsoRefusalFrame(frame)).toBe(false);
+    expect(isAuthFailureFrame({ type: "error", message: "Not authenticated" })).toBe(true);
+  });
+
+  it.each(["did:imajin:personal", "did:imajin:org"])(
+    "retains primary traffic and shows the refused acting target %s without re-auth", async (actAs) => {
+      const { service, socket, logger, invalidateAuthentication, registrations } = await fixture(actAs);
+      try {
+        const handler = vi.fn();
+        service.onFrame(handler);
+        socket.triggerMessage(JSON.stringify(denial));
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(socket.closedWith).toBeNull();
+        expect(FakeSocket.instances).toHaveLength(1);
+        expect(invalidateAuthentication).not.toHaveBeenCalled();
+        expect(global.fetch).toHaveBeenCalledTimes(3); // challenge, verify, WS token, no retry
+        expect(registrations()).toEqual([{ type: "register_also", did: actAs }]);
+        expect(service.status()).toEqual({
+          state: "open", actAs: {
+            did: actAs, state: "refused", reason: denial.message, nextRetryAt: expect.any(Number),
+          },
+        });
+        service.status().actAs!.state = "registered";
+        expect(service.status().actAs?.state).toBe("refused");
+        const notification = {
+          type: "notification", id: "primary", scope: "test", title: "Primary still works",
+        };
+        socket.triggerMessage(JSON.stringify(notification));
+        service.send({ type: "notification_ack", id: "primary" });
+        expect(handler).toHaveBeenCalledWith(notification);
+        expect(JSON.parse(socket.sent.at(-1)!)).toEqual({ type: "notification_ack", id: "primary" });
+        expect(logger.warn).toHaveBeenCalledOnce();
+        const warning = logger.warn.mock.calls[0][0];
+        expect(warning).toContain(agent);
+        expect(warning).toContain(actAs);
+        expect(warning).toContain("renew the delegation grant");
+        expect(warning).not.toMatch(/sess_abc123|wstok_123|privateKey/);
+      } finally { service.stop(); }
+    });
+
+  it("backs off on the same socket, deduplicates warnings and resets after a matching ack", async () => {
+    const { service, socket, logger, registrations } = await fixture();
+    try {
+      expect([0, 1, 2, 3, 4, 100].map(computeRegisterAlsoDelayMs))
+        .toEqual([60_000, 120_000, 240_000, 480_000, 900_000, 900_000]);
+      socket.triggerMessage(JSON.stringify(denial));
+      for (const delay of [60_000, 120_000, 240_000, 480_000, 900_000, 900_000]) {
+        const count = registrations().length;
+        socket.triggerMessage('{"type":"connected"}'); // cannot bypass a refusal window
+        socket.triggerMessage(JSON.stringify(denial)); // duplicate is not another attempt
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(registrations()).toHaveLength(count);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(registrations()).toHaveLength(count + 1);
+        socket.triggerMessage(JSON.stringify(denial));
+        expect(service.status().actAs?.nextRetryAt).toBeGreaterThan(Date.now());
+      }
+      expect(logger.warn).toHaveBeenCalledOnce();
+      expect(socket.closedWith).toBeNull();
+      await vi.advanceTimersByTimeAsync(900_000);
+      socket.triggerMessage('{"type":"registered_also","did":"did:imajin:foreign"}');
+      expect(service.status().actAs?.state).toBe("refused");
+      socket.triggerMessage('{"type":"registered_also","did":"did:imajin:org"}');
+      expect(service.status().actAs).toEqual({ did: "did:imajin:org", state: "registered" });
+      const recoveredCount = registrations().length;
+      await vi.advanceTimersByTimeAsync(900_000);
+      expect(registrations()).toHaveLength(recoveredCount);
+      // A new connection starts a fresh registration, and a new refusal warns again.
+      socket.close(1006);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.waitFor(() => expect(FakeSocket.instances[1]).toBeDefined());
+      const second = FakeSocket.instances[1];
+      second.triggerOpen();
+      second.triggerMessage('{"type":"connected"}');
+      second.triggerMessage(JSON.stringify(denial));
+      expect(service.status().actAs?.nextRetryAt).toBe(Date.now() + 60_000);
+      expect(logger.warn.mock.calls.filter(([message]) => message.includes("actAs"))).toHaveLength(2);
+    } finally { service.stop(); }
+  });
+
+  it("preserves refusal backoff across network reconnects and cancels timers on stop", async () => {
+    const { service, socket, registrations } = await fixture();
+    socket.triggerMessage(JSON.stringify(denial));
+    socket.close(1006);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.waitFor(() => expect(FakeSocket.instances[1]).toBeDefined());
+    const second = FakeSocket.instances[1];
+    second.autoPong = true;
+    second.triggerOpen();
+    second.triggerMessage('{"type":"connected"}');
+    const sent = () => second.sent.map((raw) => JSON.parse(raw))
+      .filter((frame) => frame.type === "register_also");
+    expect(sent()).toEqual([]);
+    expect(service.status().actAs?.state).toBe("refused");
+    await vi.advanceTimersByTimeAsync(service.status().actAs!.nextRetryAt! - Date.now() - 1);
+    expect(sent()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sent()).toEqual([{ type: "register_also", did: "did:imajin:org" }]);
+    expect(registrations()).toHaveLength(1);
+    socket.triggerMessage('{"type":"registered_also","did":"did:imajin:org"}');
+    expect(service.status().actAs?.state).toBe("refused"); // stale socket cannot clear refusal
+    second.triggerMessage(JSON.stringify(denial));
+    service.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(900_000);
+    expect(sent()).toHaveLength(1);
+  });
+
+  it("does not invent an actAs registration from unsolicited refusal/ack frames", async () => {
+    const { service, socket } = await fixture("");
+    try {
+      socket.triggerMessage(JSON.stringify(denial));
+      socket.triggerMessage('{"type":"registered_also","did":"did:imajin:org"}');
+      expect(service.status()).toEqual({ state: "open" });
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(socket.sent.map((raw) => JSON.parse(raw).type)).not.toContain("register_also");
+    } finally { service.stop(); }
+  });
+
+  it.each([
+    { type: "auth_required" },
+    { type: "error", message: "Authentication failed" },
+    { type: "error", message: "Not authenticated. Send auth message first." },
+  ])("still refreshes and reconnects on genuine auth failure %j during registration", async (frame) => {
+    const { service, socket, invalidateAuthentication } = await fixture();
+    try {
+      socket.triggerMessage(JSON.stringify(frame));
+      expect(socket.closedWith).toEqual({ code: 4001, reason: "auth refresh" });
+      expect(invalidateAuthentication).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(2));
+      expect(FakeSocket.instances).toHaveLength(2);
+      expect(global.fetch).toHaveBeenCalledTimes(6);
+      expect(service.status().actAs?.state).toBe("unregistered");
+    } finally { service.stop(); }
+  });
 });
 
 vi.mock("node:fs/promises", () => ({ readFile: vi.fn() }));
@@ -39,6 +209,7 @@ class FakeSocket {
   static instances: FakeSocket[] = [];
 
   readyState = 0;
+  autoPong = false;
   sent: string[] = [];
   closedWith: { code?: number; reason?: string } | null = null;
   private listeners: Record<string, Array<(evt: any) => void>> = {};
@@ -56,6 +227,9 @@ class FakeSocket {
 
   send(data: string): void {
     this.sent.push(data);
+    if (this.autoPong && JSON.parse(data).type === "ping") {
+      queueMicrotask(() => this.triggerMessage('{"type":"pong"}'));
+    }
   }
 
   close(code?: number, reason?: string): void {

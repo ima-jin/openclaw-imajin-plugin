@@ -128,10 +128,15 @@ export function isNotificationFrame(frame: InboundFrame): frame is NotificationF
   );
 }
 
-/** True for the kernel's `auth_required` control frame or an auth-flavored `error` frame. */
+/** The kernel's wire reason, not its diagnostic log line (also-registry.js). */
+export function isRegisterAlsoRefusalFrame(frame: InboundFrame): boolean {
+  return frame.type === "error" && frame.message === "Not authorized to register for this DID";
+}
+
+/** True for session failures, never a delegated registration refusal. */
 export function isAuthFailureFrame(frame: InboundFrame): boolean {
   if (frame.type === "auth_required") return true;
-  if (frame.type !== "error") return false;
+  if (frame.type !== "error" || isRegisterAlsoRefusalFrame(frame)) return false;
   const message = (frame as { message?: unknown }).message;
   return typeof message === "string" && /auth/i.test(message);
 }
@@ -152,6 +157,21 @@ export function computeReconnectDelayMs(attempt: number): number {
   return Math.min(RECONNECT_BASE_MS * Math.pow(2, attempt), RECONNECT_MAX_MS);
 }
 
+/** Delegation retries start at one minute and cap at fifteen minutes. */
+export function computeRegisterAlsoDelayMs(attempt: number): number {
+  return Math.min(60_000 * Math.pow(2, attempt), 15 * 60_000);
+}
+
+export interface WsServiceStatus {
+  state: string;
+  actAs?: {
+    did: string;
+    state: "unregistered" | "pending" | "registered" | "refused";
+    reason?: string;
+    nextRetryAt?: number;
+  };
+}
+
 export class ImajinWsService {
   private ws: WebSocket | null = null;
   private keypair: Keypair | null = null;
@@ -161,6 +181,10 @@ export class ImajinWsService {
   private heartbeatInterval: ReturnType<typeof setInterval> | null = null;
   private heartbeatTimeout: ReturnType<typeof setTimeout> | null = null;
   private authRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private registrationTimer: ReturnType<typeof setTimeout> | null = null;
+  private registrationAttempt = 0;
+  private registrationPending = false;
+  private registration: WsServiceStatus["actAs"];
   private stopped = false;
   private handlers: FrameHandler[] = [];
   private connectedHandlers: ConnectedHandler[] = [];
@@ -177,12 +201,53 @@ export class ImajinWsService {
     };
   }
 
+  private registerAlso(ws: WebSocket): void {
+    const did = this.config.actAs;
+    if (!did || this.registrationPending || this.registrationTimer) return;
+    const delay = (this.registration?.nextRetryAt ?? 0) - Date.now();
+    if (delay > 0) {
+      this.registrationTimer = setTimeout(() => {
+        this.registrationTimer = null;
+        this.registerAlso(ws);
+      }, delay);
+      return;
+    }
+    if (this.stopped || ws !== this.ws || ws.readyState !== WebSocket.OPEN) return;
+    this.registrationPending = true;
+    if (this.registration?.state !== "refused") this.registration = { did, state: "pending" };
+    ws.send(JSON.stringify({ type: "register_also", did }));
+  }
+
+  private handleRegistrationFrame(ws: WebSocket, frame: InboundFrame): boolean {
+    if (!this.registrationPending) return false;
+    if (frame.type === "registered_also" && frame.did === this.config.actAs) {
+      this.registrationPending = false;
+      this.registrationAttempt = 0;
+      this.registration = { did: this.config.actAs!, state: "registered" };
+      return true;
+    }
+    if (!isRegisterAlsoRefusalFrame(frame)) return false;
+    this.registrationPending = false;
+    // The current kernel returns no DID with this error. Only correlate it to
+    // our single in-flight configured actAs, never another primary/agent DID.
+    const reason = "Not authorized to register for this DID";
+    const nextRetryAt = Date.now() + computeRegisterAlsoDelayMs(this.registrationAttempt++);
+    if (this.registration?.state !== "refused") {
+      this.logger.warn(`agent ${this.config.did ?? this.keypair?.did ?? "unknown"}: actAs ${this.config.actAs} refused (${reason}); renew the delegation grant for this actAs; primary socket retained`);
+    }
+    this.registration = { did: this.config.actAs!, state: "refused", reason, nextRetryAt };
+    this.registerAlso(ws);
+    return true;
+  }
+
   /** Current socket state only; no connection or authentication side effects. */
-  status(): { state: string } {
-    if (this.stopped) return { state: "stopped" };
-    if (this.reconnectTimer) return { state: "reconnecting" };
+  status(): WsServiceStatus {
     const states = ["connecting", "open", "closing", "closed"];
-    return { state: this.ws ? states[this.ws.readyState] ?? "closed" : "idle" };
+    let state = "idle";
+    if (this.stopped) state = "stopped";
+    else if (this.reconnectTimer) state = "reconnecting";
+    else if (this.ws) state = states[this.ws.readyState] ?? "closed";
+    return { state, ...(this.registration ? { actAs: { ...this.registration } } : {}) };
   }
 
   /** Register a handler for inbound frames. */
@@ -391,6 +456,7 @@ export class ImajinWsService {
       });
 
       ws.addEventListener("message", (event: MessageEvent | { data: unknown }) => {
+        if (ws !== this.ws || this.stopped) return;
         this.resetHeartbeatTimeout();
         const raw = typeof event === "object" && "data" in event
           ? String(event.data)
@@ -410,12 +476,12 @@ export class ImajinWsService {
           // The native fallback's auth message is processed asynchronously
           // by the kernel. Register only after auth-ok, never racing auth
           // from the socket-open callback (#68 principal reach delivery).
-          if (this.config.actAs) {
-            ws.send(JSON.stringify({ type: "register_also", did: this.config.actAs }));
-          }
+          this.registerAlso(ws);
           this.notifyConnected();
           return;
         }
+
+        if (this.handleRegistrationFrame(ws, frame)) return;
 
         // Native sockets receive one initial prompt even though the token is
         // already in flight. Later prompts/auth errors remain real failures.
@@ -442,6 +508,10 @@ export class ImajinWsService {
         const reason = event.reason ?? "";
         this.logger.warn(`disconnected (code=${code}, reason=${reason})`);
         this.clearTimers();
+        this.registrationPending = false;
+        if (this.registration && this.registration.state !== "refused") {
+          this.registration = { did: this.registration.did, state: "unregistered" };
+        }
         this.ws = null;
         this.scheduleReconnect();
       });
@@ -552,6 +622,10 @@ export class ImajinWsService {
   }
 
   private clearTimers(): void {
+    if (this.registrationTimer) {
+      clearTimeout(this.registrationTimer);
+      this.registrationTimer = null;
+    }
     if (this.heartbeatInterval) {
       clearInterval(this.heartbeatInterval);
       this.heartbeatInterval = null;
