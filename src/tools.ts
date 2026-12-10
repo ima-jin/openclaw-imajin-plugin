@@ -30,6 +30,8 @@ import { SelfAuthorizeError } from "./self-authorize.js";
 
 export { createCloudflareTool } from "./cloudflare-tool.js";
 export { createIdentityCardTool } from "./identity-card.js";
+export { createWhoamiTool } from "./whoami-tool.js";
+export { createCorpusTool } from "./corpus-tool.js";
 
 type ToolContent = { type: "text"; text: string };
 type ToolResult = {
@@ -608,10 +610,14 @@ export function createWarpTool(client: ImajinClient, config: WarpToolConfig = {}
       "not other pages; total usdEst is rounded after summing credits. " +
       "get_transcript (read a run's raw transcript by runId — the self-diagnosis path for a failed run; " +
       "optional maxChars caps the returned text), " +
+      "list_environments (read every environment visible to the acting principal's sealed key: " +
+      "id, name, image, repos and setupCommands), " +
+      "get_environment (read the full environment config by id; secret values are removed kernel-side; " +
+      "unsupported Warp API errors surface without an empty-list or list-lookup fallback), " +
       "seal_key (seal a Warp Agent API key for the principal as a delegation-grant vault field — " +
       "owner-authored; the key is never logged or echoed). " +
       "Authority is enforced kernel-side: a missing warp:dispatch grant fails 403, an unsealed key fails 409. " +
-      "Every action reaches only runs the acting principal's own sealed key created — there is no " +
+      "Run actions reach only runs the acting principal's own sealed key created — there is no " +
       "cross-DID surface to grant separately.",
     parameters: {
       type: "object" as const,
@@ -625,6 +631,8 @@ export function createWarpTool(client: ImajinClient, config: WarpToolConfig = {}
             "send_followup",
             "list_runs",
             "get_transcript",
+            "list_environments",
+            "get_environment",
             "seal_key",
           ],
           description: "Action to perform",
@@ -686,6 +694,10 @@ export function createWarpTool(client: ImajinClient, config: WarpToolConfig = {}
           type: "string" as const,
           description:
             "The run id returned by dispatch (for get_run, cancel_run, send_followup, get_transcript)",
+        },
+        id: {
+          type: "string" as const,
+          description: "Environment ID (required for get_environment; not the default-env preference)",
         },
         message: {
           type: "string" as const,
@@ -769,6 +781,7 @@ export function createWarpTool(client: ImajinClient, config: WarpToolConfig = {}
         attachImajinMcp?: boolean;
         computerUseEnabled?: boolean;
         runId?: string;
+        id?: string;
         message?: string;
         mode?: string;
         resume?: boolean;
@@ -878,6 +891,10 @@ export function createWarpTool(client: ImajinClient, config: WarpToolConfig = {}
             );
             return jsonResult(transcript);
           }
+          case "list_environments":
+            return jsonResult(await client.listWarpEnvironments(params.onBehalfOf));
+          case "get_environment":
+            return jsonResult(await client.getWarpEnvironment(params.id ?? "", params.onBehalfOf));
           case "seal_key": {
             if (!params.agentKey) return errorResult("seal_key requires 'agentKey'");
             await client.sealWarpKey(params.agentKey, params.onBehalfOf);

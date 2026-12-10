@@ -585,7 +585,7 @@ describe("imajin_status tool (#55)", () => {
     const probe = { url: mcpUrl, ok: true, outcome: "ok" as const, toolCount: 0, tools: [] };
     const cache = new ImajinCatalogCache(async () => ({ data: [{ id: "test-model" }] }), 60_000, Date.now, quiet);
     await cache.refresh();
-    const identity = buildStatusIdentity({ mode: "legacy", did: "did:imajin:caller", isGatewayAgent: true });
+    const identity = buildStatusIdentity({ mode: "map", did: "did:imajin:caller", isGatewayAgent: true });
     const tool = createImajinStatusTool({
       baseUrl, cache, discovery, nodeUrl, mcpUrl, getIdentity: () => identity,
       probeMcp: async () => probe,
@@ -604,34 +604,34 @@ describe("imajin_status tool (#55)", () => {
     });
   });
   it("reports configured refs and partitions discovery into allow-listed and not-allowed without MCP", async () => {
-    const cache = new ImajinCatalogCache(async () => ({ data: [{ id: "grok-4" }, { id: "gpt-6-astra" }] }),
+    const cache = new ImajinCatalogCache(async () => ({ data: [{ id: "grok-model" }, { id: "gpt-model" }] }),
       60_000, Date.now, quiet);
     const getConfig = vi.fn(() => ({ agents: { defaults: { modelPolicy: {
-      allow: ["imajin/grok-4", "imajin-openai/gpt-6-astra"],
+      allow: ["imajin/grok-model", "custom-openai/gpt-model"],
     } } } }));
     const tool = createImajinStatusTool({ baseUrl: "http://127.0.0.1:8787/openai/v1", cache, getConfig });
     const body = JSON.parse((await tool.execute()).content[0].text);
     expect(body.allowList).toEqual({
-      configured: ["imajin/grok-4", "imajin-openai/gpt-6-astra"],
-      allowListed: ["imajin/grok-4"], discoveredButNotAllowed: ["imajin/gpt-6-astra"],
+      configured: ["imajin/grok-model", "custom-openai/gpt-model"],
+      allowListed: ["imajin/grok-model"], discoveredButNotAllowed: ["imajin/gpt-model"],
     });
     expect(getConfig).toHaveBeenCalledTimes(1);
   });
 
   it.each([{ allow: ["imajin/*"] }, { allow: [] }, {}])("respects wildcard and omitted/empty allow-any policies: %j", async (modelPolicy) => {
-    const cache = new ImajinCatalogCache(async () => ({ data: [{ id: "grok-4" }] }), 60_000, Date.now, quiet);
+    const cache = new ImajinCatalogCache(async () => ({ data: [{ id: "grok-model" }] }), 60_000, Date.now, quiet);
     const tool = createImajinStatusTool({
       baseUrl: "http://127.0.0.1:8787/openai/v1", cache,
       getConfig: () => ({ agents: { defaults: { modelPolicy } } }),
     });
     expect(JSON.parse((await tool.execute()).content[0].text).allowList).toMatchObject({
-      allowListed: ["imajin/grok-4"], discoveredButNotAllowed: [],
+      allowListed: ["imajin/grok-model"], discoveredButNotAllowed: [],
     });
   });
 
   it.each([undefined, { agents: { defaults: { modelPolicy: { allow: "bad" } } } }])(
     "reports unknown rather than allow-any for unreadable/invalid policy: %j", async (config) => {
-      const cache = new ImajinCatalogCache(async () => ({ data: [{ id: "grok-4" }] }), 60_000, Date.now, quiet);
+      const cache = new ImajinCatalogCache(async () => ({ data: [{ id: "grok-model" }] }), 60_000, Date.now, quiet);
       const tool = createImajinStatusTool({ baseUrl: "http://127.0.0.1:8787/openai/v1", cache, getConfig: () => config });
       expect(JSON.parse((await tool.execute()).content[0].text).allowList).toEqual({
         configured: null, allowListed: null, discoveredButNotAllowed: null,
@@ -641,7 +641,7 @@ describe("imajin_status tool (#55)", () => {
   it("runs one discovery attempt when none has happened yet, and reports ok + imajin/<id> refs", async () => {
     const fetcher = vi.fn().mockResolvedValue({
       object: "list",
-      data: [{ id: "grok-4", imajin: { connector: "xai", servable: true } }],
+      data: [{ id: "grok-model", imajin: { connector: "xai", servable: true } }],
     });
     const cache = new ImajinCatalogCache(fetcher, 60_000, Date.now, quiet);
     const tool = createImajinStatusTool({ baseUrl: "http://127.0.0.1:8787/openai/v1", cache, discovery });
@@ -651,7 +651,7 @@ describe("imajin_status tool (#55)", () => {
 
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(body.lastDiscovery).toMatchObject({ outcome: "ok", modelCount: 1 });
-    expect(body.catalog[0]).toMatchObject({ ref: "imajin/grok-4", connector: "xai" });
+    expect(body.catalog[0]).toMatchObject({ ref: "imajin/grok-model", connector: "xai" });
     expect(body.discovery).toEqual(discovery);
   });
 

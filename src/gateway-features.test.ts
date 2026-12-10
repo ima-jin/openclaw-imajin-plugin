@@ -10,10 +10,16 @@ import { buildSessionCommandBody, signSessionCommandBody } from "./session-comma
 import { ImajinClient } from "./client.js";
 import type { ImajinWsService } from "./ws-service.js";
 import type { LoopLifecycle } from "./loop-hooks.js";
+import { createLoopTracker } from "./loop-tracker.js";
+import type { ApprovalSource, ApprovalSourceRequest } from "./sources/types.js";
 
-const mocks = vi.hoisted(() => ({ resolve: vi.fn(), startBridge: vi.fn() }));
+const mocks = vi.hoisted(() => ({ resolve: vi.fn(), startBridge: vi.fn(), reset: vi.fn() }));
 vi.mock("openclaw/plugin-sdk/approval-gateway-runtime", () => ({ resolveApprovalOverGateway: mocks.resolve }));
 vi.mock("./gateway-approvals-bridge.js", () => ({ startGatewayApprovalsBridge: mocks.startBridge }));
+vi.mock("./session-reset-approval.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./session-reset-approval.js")>(),
+  executeApprovedSessionReset: mocks.reset,
+}));
 
 const lifecycles: RegistrationLifecycle[] = [];
 afterEach(() => {
@@ -23,6 +29,58 @@ afterEach(() => {
 });
 
 describe("shared gateway features", () => {
+  it.each(["did:imajin:person", "did:imajin:organization"])("wires reset consent to the acting principal %s", async (principal) => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const privateKey = ed.utils.randomPrivateKey();
+    const privateHex = Buffer.from(privateKey).toString("hex");
+    const publicHex = Buffer.from(await ed.getPublicKeyAsync(privateKey)).toString("hex");
+    const did = "did:imajin:agent";
+    const signer = { did, signChallenge: async (message: string) =>
+      Buffer.from(await ed.signAsync(new TextEncoder().encode(message), privateKey)).toString("hex") };
+    const client = new ImajinClient({ nodeUrl: "https://kernel.invalid", did, signer });
+    vi.spyOn(client, "getServiceOf").mockResolvedValue([principal]);
+    vi.spyOn(client, "getIdentity").mockResolvedValue({ did: principal, scope: "actor", subtype: "human", publicKey: publicHex });
+    const tracker = createLoopTracker({ did, emit: () => {} });
+    tracker.onSessionSnapshot({ key: "agent:main:dashboard", sessionId: "native" });
+    const loopId = tracker.lookupSession("agent:main:dashboard")!.loopId;
+    const cards: ApprovalSourceRequest[] = [];
+    let source!: ApprovalSource;
+    mocks.startBridge.mockImplementation(async (_api, _config, deps) => {
+      source = deps.sessionResetSource;
+      source.subscribe((card) => cards.push(card));
+      return undefined;
+    });
+    mocks.reset.mockResolvedValue(undefined);
+    const lifecycle = new RegistrationLifecycle();
+    lifecycles.push(lifecycle);
+    const send = vi.fn();
+    const features = registerGatewayFeatures({ config: {} }, {
+      nodeUrl: "https://kernel.invalid", did, signer, actAs: principal,
+      approvals: { enabled: true, operatorDid: principal },
+      sessionCommands: { enabled: true, kernelPublicKeyHex: publicHex },
+    }, client, { send, onConnected: vi.fn() } as unknown as ImajinWsService, lifecycle, {
+      loopLifecycle: { tracker } as LoopLifecycle,
+      sessionGateway: { gateway: { list: async () => [{ key: "agent:main:dashboard", sessionId: "native" }] } } as any,
+    });
+    const frame: any = {
+      type: "session.reset", commandId: "reset", to: did, principal, issuer: "did:imajin:kernel",
+      issuedAt: new Date().toISOString(), payload: { loopId },
+    };
+    frame.signature = await signSessionCommandBody(buildSessionCommandBody(frame), privateHex);
+    frame.countersignature = frame.signature;
+    expect(features.handleFrame(frame)).toBe(true);
+    await vi.waitFor(() => expect(cards).toHaveLength(1));
+    expect(mocks.reset).not.toHaveBeenCalled();
+    expect(cards[0].detail?.principal).toBe(principal);
+    await source.resolve(cards[0].proposalId, "approve", cards[0].sourceRevision);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(mocks.reset).toHaveBeenCalledWith(expect.objectContaining({
+      principal, commandId: "reset", expectedSessionId: "native",
+    }), expect.objectContaining({ signal: lifecycle.signal }));
+    expect(send.mock.calls[0][0].attestation.payload).toMatchObject({ outcome: "completed", principal });
+    expect(await verifyMessage(send.mock.calls[0][0].attestation, publicHex)).toBe(true);
+  });
+
   it.each(["legacy", "sealed"])("preserves verified approval resolution and shared session claims with %s signing", async (mode) => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     const privateKey = ed.utils.randomPrivateKey();

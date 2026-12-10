@@ -143,6 +143,16 @@ describe("map-mode gateway principal (#139)", () => {
           Buffer.from(identity.publicKey, "hex"))).toBe(true);
         return Response.json({}, { headers: { "set-cookie": `session=${identity.did}` } });
       }
+      if (path.endsWith("/token/service")) {
+        const identity = body.appDid === main.did ? main : tenant;
+        expect(await ed.verifyAsync(Buffer.from(body.signature, "hex"),
+          new TextEncoder().encode(`${body.appDid}:${body.nonce}:${body.timestamp}`),
+          Buffer.from(identity.publicKey, "hex"))).toBe(true);
+        const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+        return Response.json({ token: `${encode({ typ: "app-service+jwt", alg: "EdDSA" })}.${encode({
+          azp: body.appDid, sub: body.appDid, aud: "imajin:apps", scope: "notify:send", exp: Date.now() / 1000 + 600,
+        })}.fixture`, expiresIn: 600, scopes: ["notify:send"] });
+      }
       const cursor = new URL(url).searchParams.get("cursor") ?? "0";
       const events = cursor === "0" ? caughtUp : [];
       return Response.json({ events, nextCursor: caughtUp.length ? "1" : "0", entitledEventTypes: ["operator.approval.decided"] });
@@ -401,13 +411,15 @@ describe("map-mode gateway principal (#139)", () => {
     await registration.emit("session_start", { sessionId: "session" }, { sessionKey: "agent:main:main" });
     await vi.waitFor(() => expect(publishes().some(row => row.body.type === "step.queued")).toBe(true));
     await verifyPublished();
-    const files = await readFile(join(dir, "main", "horizon-sync",
-      (await import("./horizon/model.js")).digest([
-        "https://kernel.invalid", deriveLoopId(main.did, "openclaw.session", "session"), main.did, "did:imajin:operator",
-      ]) + ".json"), "utf8");
-    expect(JSON.parse(files).steps).toHaveProperty(
-      publishes().find(row => row.body.type === "step.queued")!.body.payload.stepId,
-    );
+    await vi.waitFor(async () => {
+      const files = await readFile(join(dir, "main", "horizon-sync",
+        (await import("./horizon/model.js")).digest([
+          "https://kernel.invalid", deriveLoopId(main.did, "openclaw.session", "session"), main.did, "did:imajin:operator",
+        ]) + ".json"), "utf8");
+      expect(JSON.parse(files).steps).toHaveProperty(
+        publishes().find(row => row.body.type === "step.queued")!.body.payload.stepId,
+      );
+    });
     await register({ gatewayAgent: undefined }).start();
     const count = publishes().length;
     await registration.emit("agent_end", {}, { sessionKey: "agent:main:main" });
@@ -426,7 +438,7 @@ describe("map-mode gateway principal (#139)", () => {
       if (init?.method !== "GET" || !String(url).includes("/api/loops/")) return originalFetch(url, init);
       const headers = init.headers as Record<string, string>;
       expect(headers.Cookie).toBe(`session=${main.did}`);
-      expect(headers["X-Acting-For"]).toBe(acting === "org" ? principal : undefined);
+      expect(headers["X-Acting-As"]).toBe(acting === "org" ? principal : undefined);
       return Response.json({
         loop: { loopId: config.loopId, principal },
         horizon: { steps: [{
@@ -676,7 +688,7 @@ describe("map-mode gateway principal (#139)", () => {
     for (const invalid of ["", "Main", "../main", " main", "a".repeat(65)]) expect(pattern.test(invalid)).toBe(false);
     expect(manifest.configSchema.properties.sessionCommands.additionalProperties).toBe(false);
     const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
-    for (const required of ['gatewayAgent: "main"', "epic #138", "never a fallback", "sealed"]) {
+    for (const required of ['gatewayAgent: "main"', "map mode is mandatory", "never a fallback", "sealed"]) {
       expect(readme.toLowerCase()).toContain(required.toLowerCase());
     }
   });

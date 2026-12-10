@@ -1,13 +1,36 @@
 # @openclaw/imajin-plugin
 
+Licensed under [Apache-2.0](LICENSE).
+
 **identity and authority for AI agents.**
 
 OpenClaw plugin for [Imajin](https://imajin.ai), the trust layer for AI agents.
 Imajin is in alpha.
 
+## Live grant introspection
+
+Call `imajin_whoami` with `{}` to read the authenticated agent DID and its live
+grants in one tool call. Pass `{ "scope": "corpus:" }` to return only matching
+capabilities (prefix match, not a separate grant). Results are available as both
+text and structured `details`: `{ agentDid, groups }`, grouped by `delegatorDid`
+and `onBehalfOf` target chain. Each grant includes its audience, issue/expiry
+timestamps and renewal eligibility; eligibility does not authorize renewal.
+
+Every call reads `/auth/api/agents/me/grants` afresh, so revoked/expired grants
+disappear on the next call. This always authenticates as the agent itself,
+including when personal/org acting context is configured; it cannot select
+another grantee. Issuers and target DIDs come from the kernel, never session
+labels. HTTP failures explicitly name the status; authentication, network and
+malformed-response failures are errors, not empty grant lists.
+
+Read-only and metadata-only: no grant issuance, mutation or renewal, and no
+secret fields. Vault secrets stay behind `imajin_vault`. Available only through per-agent
+map identities; include `imajin_whoami` in an explicit tool allowlist.
+
 Release ordering (#161): ship the clean loop/exec publisher before deploying imajin-ai PR #3265 so newly started loops retain native command authority; keep the session-to-loop map private to the harness.
 
 Agents with an Imajin identity must fail closed when kernel discovery refuses or is unavailable, never fall back to a built-in provider.
+Model pricing metadata comes only from the kernel catalog; absent prices and unpublished cache rates remain zero.
 
 ## Kernel boundary rollout (#161)
 
@@ -52,8 +75,53 @@ Gives your OpenClaw agent access to the Imajin network through five tools mappin
 | `imajin_discover` | Discovery   | Search non-soft identities by handle/name/DID fragment; no events, market, or stub search |
 | `imajin_vault`    | Vault       | Fetch owner-granted secrets (delegation grants) as protected handles — values never enter model context (#40); `ack` signs what the agent did with a fetched grant (#42) |
 | `imajin_usage`    | Usage       | Read-only spend: `summary` (UTC range → totals + per-day, per provider/vendor/source; **incurred** = our meter and **billed** = counterparty statement kept separate and labeled, plus drift) and `rollup` (public signed `usage.rollup` attestation). Acts for `onBehalfOf` (default `actAs`); the kernel's 401/403 surface as errors (#72) |
-| `imajin_warp`     | Warp        | Dispatch/inspect Warp cloud agents; `list_runs` takes `compact: true` to drop `statusMessage` + artifact `data` per run (plugin-side, kernel call unchanged) for wide spend/volume pulls (#72) |
+| `imajin_warp`     | Warp        | Dispatch/inspect Warp cloud agents; `list_environments` returns every visible environment's id, name, image, repos and setupCommands; `get_environment` takes `id` for the full kernel-redacted config (no secret values). Read-only environment calls preserve upstream errors, never substitute an empty list (#131). `list_runs` takes `compact: true` to drop `statusMessage` + artifact `data` per run for wide spend/volume pulls (#72) |
 | `imajin_cloudflare` | Cloudflare | DNS-only writes, classification, proxy/cache previews and human-approved proposals, settings/SSL, custom hostnames and signed history through kernel-only zone grants; never fetches a Cloudflare token (#98) |
+| `imajin_corpus` | Corpus | Search prior threads/rulings, list sources, inspect sync status, and manage sources through the kernel's corpus grant checks (#130) |
+
+### Corpus search and sources (#130)
+
+`imajin_corpus` talks only to the configured kernel `nodeUrl`, never directly
+to the corpus service. It uses the calling agent's existing authenticated
+client in both legacy and per-agent mode (include `imajin_corpus` in an
+explicit `agents.<id>.tools` allow-list).
+
+- `search`: `query` is required; optional `source`, `kind` (including
+  `decision`), and integer `limit` (1–100). Evidence, URLs and freshness are
+  returned unchanged in both text and structured `details`.
+- `sources`: `operation` defaults to `list`. `add`/`remove` require `source`;
+  `add` optionally accepts `credentialRef: "github:work"` (an owner connector
+  reference, never a token). These mutations are kernel-gated on `corpus:write`.
+- `status`: returns per-source last sync and errors without hiding stale or
+  failing sources. Both reads and search require `corpus:read`.
+
+`onBehalfOf` is the target corpus DID, defaulting to the configured **acting
+identity**, not the personal session DID when acting as an org. `"self"`
+selects the caller's own corpus and suppresses delegation headers. An explicit
+target is sent in the request body (GET query for reads); it does not overwrite
+the authenticated caller's configured `X-Acting-As`/`X-Acting-For` context.
+The kernel checks owner-issued grants, mints access claims and records audit
+attestations. A refusal returns `{error: true, status: 403, message: <kernel error>}`
+with the kernel's missing-scope message verbatim; there is no retry as self,
+empty-result fallback, direct-service access, or local search.
+
+Example call: `imajin_corpus {action:"search", query:"corpus owner",
+kind:"decision", onBehalfOf:"did:imajin:ryan"}` (replace the illustrative DID
+with Ryan's actual DID).
+
+**Decision search:** kernel PR #3467
+([imajin-ai#3087](https://github.com/ima-jin/imajin-ai/issues/3087)), shipped in
+v0.8.42, adds `kind:"decision"` and projected ruling provenance (`quote`,
+`permalink`, `date`, `author`, `sourceDid`, and `status`). This tool forwards
+the filter and response unchanged; it never maps the filter to thread `type`
+(GitHub rulings live in `issue` comments, not a `decision` thread type).
+An older kernel's HTTP 400 is still surfaced, never retried without `kind`.
+An authenticated caller and the target corpus's `corpus:read` grant are
+required; an unauthenticated 401 does not prove successful decision retrieval.
+Searches, sources and status use:
+`POST /auth/api/corpus/search`, `GET /auth/api/corpus/sources`,
+`GET /auth/api/corpus/status`, `POST /auth/api/corpus/sources`, and
+`DELETE /auth/api/corpus/source`.
 
 ### Calling-agent identity card (imajin-ai#3251)
 GitHub grant-time verification (#163) never claims Observed live; call-bound verification is deferred to #167.
@@ -62,8 +130,8 @@ Call `imajin_identity_card` with no arguments. It returns data in the existing
 agent-signed `{from, type, timestamp, payload, signature}` envelope, not a chat
 card or a receipt. `details` and text contain the same complete envelope.
 The key is the calling agent's resolved sealed signer; legacy shared-key
-configuration cannot establish that binding and returns a safe unavailable
-result. Existing identity/status tools are unchanged.
+configuration is rejected at boot; missing map identities never borrow
+that shared key. Existing identity/status tools are unchanged.
 
 `payload.identity` comes from `GET /infer/v1/self` under that agent's own
 app token and configured `x-acting-as`. The token uses the same authentication
@@ -111,6 +179,25 @@ release containing imajin-ai PR #3253 and the plugin release containing this
 tool: Artifact-Jin calls it from its own Telegram session. No release version
 is assigned by this feature PR.
 
+### Warp environment discovery (#131)
+
+Use `imajin_warp action:list_environments` to read all environments visible to
+the acting principal's sealed Warp key, without the run list's display cap.
+The result retains the kernel's `{ environments: [...] }` envelope; each record
+includes `id`, `name`, `image`, `repos`, `setupCommands` and the provider config.
+Use `imajin_warp action:get_environment id:<envId>` for a full record/config.
+Environment IDs must be non-blank and not `.` or `..`.
+
+Both actions are read-only GETs through `/warp/api/environments` and
+`/warp/api/environments/{id}`, not the default-env preference endpoint.
+The kernel removes secret/variable values (names remain) before the plugin
+receives the config. No Warp credential is fetched by the plugin.
+`onBehalfOf` defaults to the client's configured `actAs`; `"self"` suppresses
+delegation, and assigned-org clients use `X-Acting-As`. The kernel enforces
+acting identity, `warp:dispatch`, and sealed-key access. Kernel/upstream error
+status and body appear in the tool error, including unsupported API errors;
+there is no empty-list, list-lookup, or default-env fallback.
+
 ### Warp usage units (#111)
 
 `imajin_warp` `get_run` and `list_runs`, in both full and `compact: true` output,
@@ -126,7 +213,7 @@ Totals do not include other pages; follow `nextCursor` for those. Total `usdEst`
 is calculated from summed credits and then rounded, not from rounded per-run USD.
 Empty pages return `runs: []` with zero totals and the normal pagination fields.
 
-Set `plugins.entries.imajin.config.warp` to `{ "usdPerCredit": 0.0154 }` to
+Set `plugins.entries.imajin.config.agents.<id>.warp` to `{ "usdPerCredit": 0.0154 }` to
 override the conversion rate. The default approximates $100 per 6,500 credits;
 the rate must be finite and non-negative (zero is allowed).
 For example, `260.4375 + 12.3017 + 109.8067` yields `382.5459` credits and
@@ -135,7 +222,7 @@ For example, `260.4375 + 12.3017 + 109.8067` yields `382.5459` credits and
 ### Cloudflare zone access (#98)
 
 Setup: **seal the zone token on /jin, then grant the agent DID the zone capabilities on the zone card**.
-Use this plugin's own `did` and normal `keypairPath` session, not the MCP proxy's
+Use the calling map entry's `did` and sealed signer session, not the MCP proxy's
 app identity. There is no Cloudflare config field, environment variable, token
 import/fetch/export action, or direct provider request in this tool.
 
@@ -208,6 +295,52 @@ Classification policy remains kernel-owned (`ima-jin/imajin-ai#3004`, implementi
 
 ## Configuration
 
+### Required agent map and migration
+
+**Breaking change (#155): map mode is required.** Plugin registration without
+an own, object-valued `agents` map fails before registering tools, providers or
+services with `map mode required` and the migration path
+`plugins.entries.imajin.config.agents.<agentId>`. There is no singleton
+compatibility lane. An empty map grants no agent authority.
+
+The operator, not plugin code, must configure each participating host agent's
+own `did`, sealed `keypair` SecretRef (`source: store` or vault-backed `exec`),
+optional `actAs`, `warp` options and `wsNotifications` under that map entry.
+Set `gatewayAgent` to the exact map key owning gateway features. Omitting an
+agent or failing its key/auth resolution never selects main, another agent,
+a file key, a shared bearer or an environment credential instead.
+The existing operator gateway already uses map mode; no config rewrite is
+needed or performed by this retirement.
+
+With a map present, retired top-level `did`, `keypairPath`, `actAs`, `warp`
+and `wsNotifications` remain accepted but **inert for runtime authority**.
+`attestation.serviceUrl`, `attestation.internalApiKey`,
+`ATTESTATION_INTERNAL_API_KEY`, `approvals.notifyWebhookSecret` and
+`IMAJIN_NOTIFY_WEBHOOK_SECRET` no longer authorize activity. Signed usage
+uses `nodeUrl` and the selected gateway agent's signer/client and `actAs`.
+Tenant usage/loop publishing remains off under #154; tenant facts are never
+signed as main. Later feature snippets describe settings within this required
+map, not standalone singleton configurations.
+
+Approval notifications use the selected gateway agent's own proof of
+possession at `POST /auth/api/apps/token/service`, then its short-lived
+`app-service+jwt` at `POST /notify/api/send`. The same agent DID must have
+an active app registration and operator-approved `notify:send` service scope.
+Missing scope, rejected auth, or invalid token drops/refuses publication
+without an internal-key fallback. Its configured `actAs` is carried as
+`X-Acting-As`; it never changes the authenticated agent DID.
+The old internal-only exec-outcome HTTP adapter is retired, not substituted
+with another identity; a caller-scoped kernel outcome contract is separate.
+Local Gateway hook/operator tokens still admit local operations only; they
+are not kernel authorization.
+
+**Bootstrap is infrastructure, not agent authority.** The standalone
+`vault-exec.ts` resolver still reads the explicitly granted consumer's
+protected bootstrap file solely to fetch a mapped sealed target key. Its
+consumer DID/session is never passed to runtime tools or publishers. Keep
+those top-level bootstrap fields when that resolver needs them; they do not
+configure a runtime `main` entry. No operator config is written or migrated.
+
 Identity lookup uses `GET /auth/api/lookup/{did}`. Handles/names first resolve via
 `GET /auth/api/search?q=...&limit=20` (exact handle preferred, then exact name,
 then the first fuzzy match). Discovery uses the same search route: minimum two
@@ -228,8 +361,13 @@ In `openclaw.json`:
         "enabled": true,
         "config": {
           "nodeUrl": "https://jin.imajin.ai",
-          "did": "did:imajin:...",
-          "keypairPath": "/path/to/.jin-identity.json"
+          "gatewayAgent": "main",
+          "agents": {
+            "main": {
+              "did": "did:imajin:MAIN_AGENT_PUBLIC_DID",
+              "keypair": { "source": "store", "provider": "sealed", "id": "main-identity" }
+            }
+          }
         }
       }
     }
@@ -238,16 +376,14 @@ In `openclaw.json`:
 ```
 
 - **`nodeUrl`** (required) — URL of the Imajin node
-- **`did`** (optional) — Agent's DID for authenticated requests
-- **`keypairPath`** (optional) — Path to Ed25519 keypair for signing attestations
-- **`warp.usdPerCredit`** (optional) — USD estimate per Warp credit; defaults to `0.0154` ($100 per 6,500 credits, approximately).
+- **`agents`** (required) — exact host agent IDs mapped to their own DID and sealed keypair SecretRef.
+- **`gatewayAgent`** (optional) — exact map key for gateway approvals, commands and publishing; missing/unresolved disables those features.
+- **`agents.<id>.warp.usdPerCredit`** (optional) — USD estimate per Warp credit; defaults to `0.0154` ($100 per 6,500 credits, approximately).
 - **`attestation`** (optional) — configures the `agent_end` → `agent.turn.usage` hook (#1843):
-  - **`attestation.enabled`** — explicit opt-out; defaults to `true` when `serviceUrl` + the key both resolve
-  - **`attestation.serviceUrl`** — base URL for `POST /auth/api/attestations/internal`; defaults to `nodeUrl`
-  - **`attestation.internalApiKey`** — Bearer token for that endpoint; falls back to the `ATTESTATION_INTERNAL_API_KEY` env var
-- **`approvalBridge`** (optional, requires `did` + `keypairPath`) — routes OpenClaw gateway approvals to /jin (#1816):
+  - **`attestation.enabled`** — explicit opt-out; defaults to `true` for the resolved gateway agent's own sessions, signed at `POST /auth/api/attestations`.
+- **`approvalBridge`** (optional, requires the selected `gatewayAgent` sealed identity) — routes OpenClaw gateway approvals to /jin (#1816):
   - **`approvalBridge.pinnedApproverPublicKeyHex`** — Ed25519 public key (hex) of the sole trusted human approver; see "Approval bridge" below
-- **`wsNotifications`** (optional) — WS notification → agent session wiring (#1672); see "Wake on Warp completion" below:
+- **`agents.<id>.wsNotifications`** (optional) — WS notification → agent session wiring (#1672); see "Wake on Warp completion" below:
   - **`wsNotifications.hookToken`** — Bearer token for the Gateway's `POST /hooks/agent`; a plain string, or (recommended, #20) a SecretRef object resolved via the plugin SDK; falls back to the `IMAJIN_WAKE_HOOK_TOKEN` env var
   - **`wsNotifications.directSend`** — deterministic in-process OpenClaw channel delivery for completion pings, wake disclosures/alerts, bridge warnings, and opt-in reach escalation. `channel` defaults to `telegram`; `target` is the configured recipient. Uses the host's `runtime.channel.outbound.loadAdapter(channel)` and `sendText({ cfg, to, text })` contract (verified from published `openclaw@2026.10.4`), with a 20-second deadline and abort signal. Hosts without that outbound runtime fail explicitly; no CLI fallback or subprocess is used. `cliPath` remains accepted but is deprecated and ignored. No configuration migration is needed.
   - **`wsNotifications.hooksPath`** — Gateway hooks base path; defaults to `/hooks`
@@ -267,18 +403,18 @@ In `openclaw.json`:
   - **`wsNotifications.wakeCoalesceMs`** — trailing coalesce window in ms (#25); default `30000` (30s, was `300000`/5min); see "Coalescing" below
   - **`wsNotifications.wakeOwedMaxAgeMs`** — age bound in ms (#30) for already-injected legacy/fixed pending markers; default `3600000` (1h); fresh `injected: false` markers do not silently age-expire
   - **`wsNotifications.reportTo`** — explicit disclosure session keys; when unset/empty, disclosure uses `directSend.channel` (default `telegram`) and `directSend.target`; without either destination, startup warns once and silent-ending monitoring is disabled
-  - **`wsNotifications.stateDir`** — directory for this injector's persisted state (#26): the ack-dedup LRU and pending-wake markers; defaults to a directory colocated with `keypairPath` (see "Ack, dedup, and persisted wakes" below)
-- **`approvals`** (optional, requires `did` + `keypairPath`) — publishes staged Gateway proposals from one or more sources to the kernel and applies signed operator decisions from /jin (#24, generalized by #33); see "Gateway approvals bridge" below:
+  - **`wsNotifications.stateDir`** — directory for this injector's persisted state (#26): the ack-dedup LRU and pending-wake markers; defaults to `~/.openclaw/imajin-agents/<id>` (see "Ack, dedup, and persisted wakes" below)
+- **`approvals`** (optional, requires the selected `gatewayAgent` sealed identity) — publishes staged Gateway proposals from one or more sources to the kernel and applies signed operator decisions from /jin (#24, generalized by #33); see "Gateway approvals bridge" below:
   - **`approvals.enabled`** — explicit opt-in; `false`/omitted means nothing opens
   - **`approvals.operatorDid`** — the operator's Imajin DID
   - **`approvals.sources`** — which sources to drive: `"system-agent"` and/or `"skill-workshop"` (#33) default on when this array is omitted; `"imajin-catalog"` (opt-in per-model gating for newly discovered `imajin/*` models, #36) and `"gateway-exec"` (#38, OpenClaw host-exec approvals) are opt-in ONLY and must be listed explicitly — neither is ever included in that default; gateway-exec grants remote-execution-grade `operator.approvals` authority over live host-exec approvals. A source left out neither lists nor subscribes.
   - **`approvals.gatewayToken`** — optional bearer override for the plugin's own loopback Gateway operator connection(s); a plain string or a SecretRef object; Gateway auth otherwise resolves automatically from the host's own config
-  - **`approvals.notifyWebhookSecret`** — bearer value for the kernel's `POST /notify/api/send` `x-webhook-secret` header; a plain string or a SecretRef object; falls back to the `IMAJIN_NOTIFY_WEBHOOK_SECRET` env var; required for the bridge to publish anything
+  - **`approvals.notifyWebhookSecret`** — retired and inert; the selected agent instead needs operator-approved `notify:send` service scope
   - **`approvals.skillWorkshop.operatorScopes`** — operator scopes (#35) for the `skill-workshop` source's OWN loopback Gateway connection; defaults to `["operator.read", "operator.admin"]` when omitted or `[]` (#53) — exactly what `skills.proposals.list`/`apply`/`reject` require, fixing `FORBIDDEN: missing scope: operator.read` on strict/token-mode gateways; set `["operator.approvals"]` to opt out of the broader authority; see "Gateway approvals bridge" below
   - **`approvals.loopBlockSweepIntervalMs`** — how often (ms) the bridge re-checks the approvals it holds a loop block for and clears blocks whose approval was settled outside /jin (#66); default `60000`, floor `5000`, `0` disables; see "Blocked on an operator approval" below
   - **`approvals.requireOperatorCountersignature`** — mirrors the kernel's `OPERATOR_COUNTERSIGN_REQUIRED` (#44, `ima-jin/imajin-ai#2082`); default `false` (a decision missing `operatorSignature` is still applied, unchanged v1 behavior); `true` rejects any decision (including a withdrawal) that lacks a valid `operatorSignature` before it ever reaches a source — see "Operator countersignature" below
 - **`inferProxyBaseUrl`** (optional) — base URL of the local kernel inference proxy every discovered `imajin/<id>` model is registered with (completions go through it, #36); defaults to `http://127.0.0.1:8787/openai/v1`; see "Kernel brains as OpenClaw models" below
-- **`modelDiscovery`** (optional, #55) — model discovery against the kernel; needs `nodeUrl` + `keypairPath`:
+- **`modelDiscovery`** (optional, #55) — model discovery against the kernel; needs `nodeUrl` + the calling agent's sealed map identity:
   - **`modelDiscovery.refreshIntervalMs`** — periodic re-discovery interval; default `300000` (5 min), floor `10000`, `0` = start-up discovery only
   - **`modelDiscovery.modelsPath`** — kernel route, default `/infer/v1/models/usable`
   - **`modelDiscovery.breakGlassModel`** — deprecated historical direct `provider/model` reference, never a key. Retained for config compatibility but ignored for automatic routing (#150).
@@ -306,7 +442,7 @@ The existing outbound kernel WebSocket (`imajin-ws` / `wsNotifications`) consume
 gateway; this adapter neither polls private reach routes nor adds a gateway
 connection, wake token, secret, or configuration change.
 
-Configure `plugins.entries.imajin.config.wsNotifications`:
+Configure `plugins.entries.imajin.config.agents.<id>.wsNotifications`:
 
 ```json
 {
@@ -348,7 +484,7 @@ Configure `plugins.entries.imajin.config.wsNotifications`:
   Reach does not use generic Warp wakes, wake-failure pings, or `reportTo`.
   Adding reach scopes to `injectScopes` cannot bypass verification or this flag.
 - A separate `reach-event-dedup.json` LRU in the existing `stateDir` (default
-  next to `keypairPath`) prevents repeated signed deliveries/replies from being
+  under `~/.openclaw/imajin-agents/<id>`) prevents repeated signed deliveries/replies from being
   enqueued or escalated twice, including reconnects/restarts. Notification ACKs
   follow successful enqueue only; refused enqueues remain retryable. Dedup is
   best-effort if the state directory cannot be written; adapter failures are logged
@@ -396,14 +532,22 @@ usable (connector, model) pair the kernel reports
 `imajin/<id>`, named `<id> (via <connector>)`, with zero hand-edited
 provider config.
 
+**Cost metadata (imajin-ai#3329):** discovery projects
+`data[].imajin.pricing.inputPer1M` / `outputPer1M` directly to runtime
+`cost.input` / `cost.output`, in USD per 1,000,000 tokens. The kernel catalog
+is the only price source; `data[].imajin.connector` remains routing metadata.
+Only finite, non-negative numeric rates are accepted, independently per field.
+Missing or malformed rates keep zero-cost behavior, meaning unpriced, not free.
+The kernel supplies no cache rates, so `cacheRead` and `cacheWrite` stay `0`
+(unpriced); the plugin invents neither cache prices nor a fallback price table.
+
 **Two URLs, two jobs**:
 
 - *Discovery* (the catalog) goes straight to the **kernel**:
   `GET <nodeUrl>/infer/v1/models/usable`, authenticated with the plugin's
-  existing agent-DID challenge-response session (plus `X-Acting-For` from
-  `actAs`, so the list is the principal's usable brains). No static bearer.
-  Needs `nodeUrl` + `keypairPath`; without them discovery reports
-  `unconfigured` and the plugin still starts. (The kernel's bare
+  calling agent's signed app JWT and configured `X-Acting-As`.
+  Needs `nodeUrl` and that agent's sealed map identity; missing or rejected
+  identity fails closed. (The kernel's bare
   `/infer/v1/models` is the Anthropic model-catalog passthrough — a different
   shape — so it is deliberately not used; override with
   `modelDiscovery.modelsPath` if that ever moves.)
@@ -414,7 +558,7 @@ provider config.
   `imajin_status`. There is no user credential to configure.
 
 **Live discovery + refresh (#55)**: discovery runs (1) at plugin start
-(the `imajin-model-discovery` service), (2) every
+(the map runtime's `imajin-ws` service), (2) every
 `modelDiscovery.refreshIntervalMs` (default **5 minutes**, floor 10 s, `0`
 disables the periodic run), (3) immediately on a kernel notification whose
 scope is `connector.credential.sealed`, `connector.credential.unsealed`, or
@@ -442,7 +586,7 @@ Outcomes:
 - `route-error` — kernel answered non-2xx (e.g. 404, 500); `httpStatus` is set
 - `auth-error` — 401/403, or the DID login/keypair failed
 - `malformed` — 2xx but not an OpenAI list
-- `unconfigured` — no `nodeUrl`/`keypairPath`
+- `unconfigured` — no `nodeUrl` or resolved calling-agent map identity
 
 **The allow-list step (one-time)**: OpenClaw's own
 `agents.defaults.modelPolicy.allow` accepts trailing prefix wildcards
@@ -473,13 +617,13 @@ For restrictive policies, each catalog refresh is reconciled within the source's
 `config.get`/`config.patch`; no shell or manual per-model config edit is needed.
 Discovery, polling, rejection and failed discovery never write policy.
 
-Dropped `imajin/*` refs require the same approval before removal. Static
-`imajin-openai/<id>` / `imajin-xai/<id>` refs are proposed for retirement only
-after the discovered `imajin/<id>` equivalent is already allowed (a separate
-card after enabling replacements). Wildcards, aliases, other providers,
-provider blocks and explicit agent/session models are untouched. The same card
-can now propose the inherited-default migration described below (#106). Repoint
-explicit lanes before approving a legacy removal if they still use those refs.
+Dropped `imajin/*` refs require the same approval before removal. The source
+only reconciles exact `imajin/*` refs; the legacy `imajin-openai` /
+`imajin-xai` providers and their retirement-card lane have been removed
+(imajin-ai#3329). Leftover legacy allow-list refs and provider blocks require
+operator cleanup, not catalog approval. Wildcards, aliases, other providers,
+provider blocks and explicit agent/session models are untouched by this source.
+The same card can propose the inherited-default migration described below (#106).
 
 Unchanged or reordered catalogs do not duplicate cards. Pending identities and
 Ignore decisions survive restarts in the existing private bridge state;
@@ -548,11 +692,13 @@ live config cannot be read, rather than implying permission. Healthy looks like:
   "catalog": [{ "ref": "imajin/grok-4", "connector": "xai" }, ...] }
 ```
 
-**Retiring static providers**: the approval source only retires their exact
-allow-list refs, never the `models.providers.imajin-xai` / `imajin-openai`
-blocks or lane configuration. After replacement `imajin/*` refs are allowed,
-repoint any lanes/fallbacks still using legacy refs before approving the
-retirement card. Provider-block cleanup is a separate operator choice.
+**Retired static providers — operator cleanup (imajin-ai#3329)**:
+`imajin-openai` and `imajin-xai` are no longer registered or supported.
+After replacement `imajin/*` refs are allowed, repoint any lanes/fallbacks
+still using legacy refs, then remove those refs from the gateway allowlist and
+remove `models.providers.imajin-openai` / `models.providers.imajin-xai`.
+Jin owns this post-merge gateway config cleanup; no retirement card is generated.
+The plugin does not automatically remove leftover legacy configuration.
 
 Note completions still depend on the kernel passthrough proxy being healthy
 (`imajin-ai#2453`); discovery working does not by itself prove completions do.
@@ -596,13 +742,22 @@ rather than fabricating correlation or reusing another turn's speaker.
 
 No speaker is threaded into provider dispatch, tools, MCP or later turns.
 Agent-map tool requests use `X-Acting-As` (including multipart calls);
-legacy top-level client delegation remains unchanged. Cron, heartbeat and
+legacy top-level client authority is retired. Cron, heartbeat and
 wake turns have no inbound speaker record. All speaker data stays in the
 ingress invocation and its signed history entry, including concurrent turns
 in the same group/session. Shutdown aborts pending lookup/publication.
 
-Admission/refusal remains #157 under this brief: this hook never claims or
-blocks the message, even when the kernel reports `admitted:false`.
+Org-bot admission is enforced separately at the global `before_dispatch` hook:
+only the kernel's `admitted:true` answer continues; a denied/unlinked sender or
+unavailable check receives a static refusal before model dispatch and billing.
+Telegram allowlists are only early spam filters, never a second member list.
+See [Org-bot channel admission](docs/org-channel-admission.md) for the exact
+Artifact group binding, account policy, member **Approve** flow and Imajin chat
+follow-up. Important host limitation: published OpenClaw 2026.10.9 invokes
+`inbound_claim` only for plugin-owned conversations; ordinary agent bindings
+use `before_dispatch`, which lacks `runId`. The existing receipt handler above
+is preserved, but run-correlated receipts on ordinary bindings remain a #156
+follow-up; this change does not claim to complete that part of the epic.
 MCP requesting-agent credentials remain #152; this feature does not claim
 to supply the host-owned MCP transport's caller credential.
 
@@ -751,8 +906,8 @@ It is not used as a fallback for caller-bound probes or host tool calls.
 
 ### Approval bridge (#1816)
 
-When `approvalBridge.pinnedApproverPublicKeyHex` is configured (alongside `did` +
-`keypairPath`), the plugin can act as a signed bridge between OpenClaw gateway
+When `approvalBridge.pinnedApproverPublicKeyHex` is configured with a resolved
+sealed `gatewayAgent` identity, the plugin can act as a signed bridge between OpenClaw gateway
 approvals (exec elevation, Skill Workshop proposals) and a human approver on /jin:
 
 - **Request leg** (`ApprovalBridge.publishRequest`, `src/approval-bridge.ts`): signs
@@ -773,9 +928,7 @@ approvals (exec elevation, Skill Workshop proposals) and a human approver on /ji
 - **Known gap**: nothing yet calls `publishRequest` automatically. OpenClaw has no
   generic, non-channel plugin hook for "a new exec/plugin approval was raised" —
   the supported path is registering as a full `ChannelPlugin` with an
-  `approvalCapability.nativeRuntime` (see the `TODO(#1816 request leg)` comment in
-  `index.ts`), which is a larger lift tracked as follow-up alongside the existing
-  "Imajin chat as a full messaging channel" TODO.
+  `approvalCapability.nativeRuntime`, a separate full-channel integration.
 
 ### Gateway approvals bridge (#24, generalized by #33)
 
@@ -1089,7 +1242,6 @@ and outcome reporting).
             enabled: true,
             operatorDid: "did:imajin:operator",
             sources: ["system-agent", "skill-workshop", "gateway-exec"],
-            notifyWebhookSecret: { source: "store", provider: "default", id: "IMAJIN_NOTIFY_WEBHOOK_SECRET" },
           },
         },
       },
@@ -1213,19 +1365,12 @@ hypothetical `allow-always`) throw rather than reach the Gateway. The
 generic bridge itself already drops any kernel-decided value outside
 `approve`/`reject`/`withdrawn` before any source is ever touched.
 
-**Outcome reporting**: after the Gateway reports an approved exec finished,
-the source posts `{proposalId, exitCode, durationMs, outputHash}` to the
-kernel's dedicated outcome endpoint (`ima-jin/imajin-ai` PR #2223, via
-`createHttpKernelExecOutcomeClient`):
-`POST /notify/api/internal/operator-approvals/outcome`, header
-`x-webhook-secret: <NOTIFY_WEBHOOK_SECRET>` (the same secret this bridge
-already resolves for every other kernel write). `200 {ok:true}` on success;
-`400`/`401`/`404` on a validation error, a bad secret, or an unknown
-proposal, respectively. Re-posting for the same `proposalId` OVERWRITES the
-previously posted outcome (idempotent by kernel design). The Gateway-side
-"exec finished" trigger event this listens for is still an unconfirmed,
-narrowly-guarded best-effort placeholder — see the `TODO` in
-`gateway-exec.ts`'s module doc.
+**Outcome reporting retirement (#155):** the shared-credential adapter for
+`POST /notify/api/internal/operator-approvals/outcome` is removed and no
+finished-exec callback is wired to that internal-only route. The previous
+trigger was an unconfirmed best-effort placeholder. A future agent-owned
+outcome path needs a caller-scoped kernel contract; no internal credential
+is retained to bridge that gap.
 
 **The trust chain**
 
@@ -1261,8 +1406,8 @@ hash (twice)` → `Gateway approval store`. Concretely:
 
 **Config keys**: `approvals.enabled`, `approvals.operatorDid`,
 `approvals.sources` (optional, defaults to both), `approvals.gatewayToken`
-(optional), `approvals.notifyWebhookSecret` (required to publish) — see
-"Configuration" above.
+(optional), and the selected agent's operator-approved `notify:send`
+service scope — see "Required agent map and migration" above.
 
 **What the Gateway payload did / didn't expose for `keysTouched`**
 
@@ -1749,7 +1894,7 @@ repointing it at a DM:
 How it works:
 
 - The plugin hooks `agent_end`. When a correlated turn ends in a derived wake
-  session (or the fixed session in legacy mode), it takes that turn's **final
+  session (or an explicitly configured fixed wake session), it takes that turn's **final
   assistant message** and posts it to each `reportTo` session via
   `POST /hooks/agent` (`deliver: true`, run name `imajin-wake-report`, using
   the same `hookToken`/`hooksPath` as wakes; the agent id is parsed from the
@@ -1784,7 +1929,7 @@ does.
 
 ### Real-time notifications (#1904)
 
-When `keypairPath` is configured, the plugin opens a persistent, authenticated
+For each resolved sealed map identity, the plugin opens a persistent, authenticated
 WebSocket to the kernel's `/chat/ws` endpoint (`src/ws-service.ts`), registered
 via `api.registerService` so it starts and stops with the plugin lifecycle:
 
@@ -1834,13 +1979,11 @@ plugin implements its half of that contract:
   (5s / 15s / 45s backoff); the owed marker is kept through the
   retries and even through the channel alert, and is cleared on eventual
   admission or a correlated terminal hook.
-- **State directory (`wsNotifications.stateDir`).** Defaults to a directory
-  named `imajin-ws-state` colocated with `keypairPath` (e.g.
-  `/path/to/imajin-ws-state/` next to `/path/to/.jin-identity.json`).
-  Persistence is best-effort: a missing/corrupt state file degrades to empty
-  state rather than throwing, and this plugin still works exactly as before
-  (in-memory-only dedup/coalesce, no cross-restart durability) if `keypairPath`
-  and `stateDir` are both unset.
+- **State directory (`agents.<id>.wsNotifications.stateDir`).** Each entry
+  gets its own `<configured-root>/<id>` directory, or
+  `~/.openclaw/imajin-agents/<id>`. Persistence is best-effort: a missing or
+  corrupt state file degrades to empty state without borrowing another
+  agent's state or identity.
 
 ### Loop lifecycle events (#46)
 
@@ -1852,7 +1995,7 @@ of a loop is these signed events only. Top-level inventory (#109) adds label,
 agent ID, last activity and blocked-on-you, plus bounded, redacted typed history
 (`text` / `tool_call` / `tool_result`) through the #2406 output contract.
 
-On by default once `nodeUrl`, `did` and `keypairPath` are configured; opt out
+On by default for trusted sessions of the resolved `gatewayAgent`; opt out
 with `loops.enabled: false`. Observe hooks only: a failed publish is logged
 (rate-limited, never with the payload) and dropped, never retried, and can
 never block or fail the session / subagent / cron run it describes.
@@ -2075,8 +2218,39 @@ do not substitute an inline value or a plaintext key file.
 Per-agent `keypair` rejects strings, inline key objects, `keypairPath`, and
 `env`/`file` refs. Duplicate DIDs or identical SecretRefs disable both entries.
 Resolution happens at full service startup, not during metadata discovery;
-before resolution, after stop, or on failure, the factory returns no tools.
-Restart/reload the plugin after provisioning or rotating an identity.
+after stop the factory returns no tools. An unresolved configured agent exposes
+only its allowlisted `imajin_status`, with a value-free keypair-unavailable
+warning; inference fails closed without another agent or provider.
+
+### Identity recovery and secrets reload (#178)
+
+Failed startup resolutions retry automatically after 1, 2, 4, 8, 16 seconds,
+then at a 30-second backoff ceiling (delays measured after each attempt).
+Each resolution attempt has a 20-second deadline. Only unavailable identities
+are retried; healthy agents keep their clients and sockets during those retries.
+Shared DID/reference configuration remains disabled, never retried as authority.
+
+After `openclaw secrets reload`, agent keypairs are re-read without restarting
+the gateway. The public SDK has no secrets-reloaded callback: the full service
+observes replacement of `api.runtime.config.current()` every second. A reload
+that retains the same runtime snapshot is covered by a fresh read every 60
+seconds, plus resolution time. This bounded background read also supports hosts
+without the current-snapshot API; no undocumented hook or SDK monkey-patch is used.
+
+A reload withdraws the previous identity before resolution. If the provider
+still fails, that agent stays unavailable, its old socket/notification and
+gateway resources are retired, and automatic retry continues. Success creates
+a fresh signer/client and agent resources, including previously unavailable
+gateway features. New calls use fresh identity-bound inference/MCP auth and
+catalogs. Already-admitted HTTP requests, token mints and inference streams
+finish with their captured old identity; retained tools cannot start another
+call on a retired identity. Stop/replacement cancels supervision and ignores
+late resolver results. Logs name `agents.<id>` and a safe resolution/validation
+failure category, never provider exception text or secret values.
+
+All replacement material must still match the configured DID and its
+Ed25519 public/private relationship. A different self-certifying public key
+requires its matching configured DID; a foreign-DID secret is not auto-adopted.
 
 ### Register the agent and bind it to an org
 
@@ -2264,26 +2438,18 @@ the entry, rather than keeping its old signer.
   Loop/horizon publishers and turn-usage attestations use only that gateway
   principal (#140, below). Global model discovery uses only the resolved
   `gatewayAgent` client (#141), never a tenant's session.
-- **Legacy zero-edit compatibility:** omit `agents` entirely to retain the
-  existing top-level `did`, `keypairPath`, `actAs`, `warp` and
-  `wsNotifications.wakeSessionKey` behavior, tools and services.
-  **Exception (#150):** inference through all three Imajin providers requires
-  the calling agent's sealed map identity; legacy credentials never authorize
-  model calls. Migrate participating agents before rollout.
-  (`wakeSessionKey` lives in `wsNotifications`, not `warp`, on current main.)
-  Adding even an empty `agents: {}` switches off legacy identity fallback:
-  an absent or invalid agent receives **zero `imajin_*` tools**, including
-  status. A valid entry with an unresolved or duplicate key receives only
-  `imajin_status`, if its tool allowlist permits it. Move every participating
-  identity into the map; merely retaining top-level credentials does not
-  configure `main` in this mode.
+- **Map mode required (#155):** no-agents boot is an explicit migration error.
+  Top-level identity fields are inert for runtime actions. An absent/invalid
+  entry receives no tools; a valid unresolved/duplicate entry receives only
+  allowlisted status diagnostics. See "Required agent map and migration".
+
 ### Calling-agent inference authentication (#150)
 
-`imajin`, `imajin-openai` and `imajin-xai` share one `wrapStreamFn` signing
-hook. OpenClaw must supply the calling `agentId`; there is no agentDir,
+`imajin` is the only registered provider and the only provider ID declared
+in the manifest. Its `wrapStreamFn` hook signs each inference request.
+OpenClaw must supply the calling `agentId`; there is no agentDir,
 gatewayAgent, main, legacy file, environment-key or shared-key fallback.
-The two config-only providers retain their existing model lists and URLs.
-All three IDs are declared in the manifest so OpenClaw can find their hooks.
+Legacy config-only providers are no longer registered and have no signing hooks.
 
 Configure each caller at `plugins.entries.imajin.config.agents.<id>` with
 `did`, a sealed `keypair` SecretRef and optional `actAs`. This is separate
@@ -2368,11 +2534,11 @@ by this change. The PR contains the complete manual rollout and rollback.
 
 `imajin_status` adds `identity` and `sources`; all existing result fields retain
 their shapes. The host's calling `agentId` selects the map entry, never a tool
-argument, another agent, or a top-level legacy fallback. Legacy mode reports
-the top-level identity and `mode: "legacy"`.
+argument, another agent, or a top-level legacy fallback. Status reports
+only `mode: "map"`; no singleton runtime can be registered.
 
 `identity` contains `agentId`, `mode`, `did`, optional `actAs`, `isGatewayAgent`,
-`keypairSource` (`store:<id>`, `exec:<id>`, or legacy `file`), `publicKey` (the
+`keypairSource` (`store:<id>` or `exec:<id>`), `publicKey` (the
 first 12 hex characters of SHA-256 over public-key bytes), `auth` (last HTTP
 challenge-response `{ ok, at, error? }`), `ws: { state }`, and `warnings`.
 Unknown DID, key source, fingerprint, or not-yet-attempted auth is `null`.
@@ -2392,9 +2558,8 @@ requests. For example, a 422 `no_route_configured` remains
 
 ### Map-mode gateway principal (#139)
 
-**Rollout hold:** keep the deployed Gateway on legacy config until epic #138
-lands. This change supplies approvals/session commands only; it is not a
-Gateway `openclaw.json` migration.
+**Map mode is mandatory (#155).** The operator gateway already uses it.
+This plugin never migrates or rewrites Gateway `openclaw.json`.
 
 Set `gatewayAgent: "main"` alongside `agents` to name the **exact valid map
 entry** that owns Gateway approvals and commands. There is no default, alias,
@@ -2417,8 +2582,7 @@ change.
 Commands targeting sessions or spawning agents are restricted to the selected
 agent's namespace in map mode; they cannot sign a tenant session's activity as
 main. Command-only loopback access does not start inventory or loop publishers;
-history publishing awaits #140. Legacy mode retains its existing loop/inventory
-requirements. `registerAgentPlugin` returns `getGatewayIdentity()`, exposing the
+gateway-wide history inventory is intentionally not enabled. `registerAgentPlugin` returns `getGatewayIdentity()`, exposing the
 active `GatewayAgentIdentity` (`client`, sealed `signer`, `ws`, config and agent
 id) for #140/#141; it returns `undefined` before startup, after stop/replacement,
 or on failed resolution. No private key material is exposed.
@@ -2453,8 +2617,8 @@ to POST self-issued/self-subject `agent.turn.usage` to `/auth/api/attestations`.
 Map mode ignores the legacy `attestation.serviceUrl`, `internalApiKey` and
 internal-key environment fallback; it never borrows a top-level bearer.
 Zero-cost turns remain visible. Failed publishes are dropped with value-free
-warnings, without retries or failing the turn. Legacy mode keeps its original
-internal endpoint and publisher behavior unchanged.
+warnings, without retries or failing the turn. The legacy internal endpoint
+and publisher lane are removed.
 
 ### Agent-signed Anthropic doorway (imajin-ai#3198)
 
@@ -2491,12 +2655,13 @@ models and session selections distinct from the configured default stay pinned.
 There is no session-level act-as switch.
 
 **Migration:** `imajin/*` is the only family route. Legacy `imajin-openai` /
-`imajin-xai` allow-list refs retire through the existing `imajin-catalog`
-approval-card path after their canonical replacements are allowed and lanes are
-repointed (see **Operator-approved live allow-list** above). This is not a
-legacy-provider support promise. Provider-block cleanup remains an operator
-choice; the plugin never deletes, migrates or rewrites those blocks or any host
-configuration.
+`imajin-xai` providers and their catalog retirement-card lane have been removed
+(imajin-ai#3329). After canonical replacements are allowed and lanes are
+repointed, Jin must remove leftover legacy allow-list refs and
+`models.providers.imajin-openai` / `models.providers.imajin-xai` entries
+from the gateway config (see **Retired static providers — operator cleanup**
+above). This is post-merge operator work, not a plugin approval-card action;
+the plugin does not automatically migrate or remove that legacy configuration.
 
 **Live proof still required:** with the branch build loaded on the gateway,
 capture `openclaw models list --provider imajin`, the Artifact turn's resolved

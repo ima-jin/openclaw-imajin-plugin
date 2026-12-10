@@ -6,6 +6,8 @@ import {
 } from "./agent-identities.js";
 import { ImajinClient } from "./client.js";
 import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { getPublicKeyAsync } from "@noble/ed25519";
 
 const sdk = vi.hoisted(() => ({ resolve: vi.fn() }));
 vi.mock("openclaw/plugin-sdk/secret-ref-runtime", () => ({ resolveSecretRefValues: sdk.resolve }));
@@ -122,6 +124,44 @@ describe("sealed per-agent config", () => {
     sdk.resolve.mockResolvedValue(new Map());
     await expect(resolveAgentSigner(config, entry.keypair, entry.did)).rejects.toThrow("unavailable");
     await expect(resolveAgentSigner(config, "inline" as any, entry.did)).rejects.toThrow("reference");
+  });
+
+  it("bounds a hanging resolver attempt and ignores its late result", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const identities = new AgentIdentities();
+    let finish!: (signer: any) => void;
+    const pending = identities.prepare("https://kernel.invalid", { tenant: agent("tenant") }, {},
+      () => new Promise((resolve) => { finish = resolve; }));
+    await vi.advanceTimersByTimeAsync(20_000);
+    await pending;
+    expect(identities.unresolved()).toEqual(new Set(["tenant"]));
+    finish(await fakeSigner({}, {}, "did:imajin:tenant"));
+    await Promise.resolve();
+    expect(identities.get("tenant")).toBeUndefined();
+    vi.useRealTimers();
+  });
+
+  it.each([undefined, "did:imajin:business"])("re-reads SDK key material and refuses cross-DID or malformed replacements, acting as %s", async (actAs) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const privateBytes = randomBytes(32);
+    const publicKey = Buffer.from(await getPublicKeyAsync(privateBytes)).toString("hex");
+    const did = publicKeyDid(publicKey);
+    const entry = { ...agent("tenant"), did, actAs };
+    const raw = { did, publicKey, privateKey: privateBytes.toString("hex") };
+    sdk.resolve.mockResolvedValue(new Map([["ref", raw]]));
+    const identities = new AgentIdentities();
+    await identities.prepare("https://kernel.invalid", { tenant: entry }, {});
+    const first = identities.get("tenant")!;
+    expect(first.config.actAs).toBe(actAs);
+    await identities.prepare("https://kernel.invalid", { tenant: entry }, {});
+    expect(identities.get("tenant")!.signer).not.toBe(first.signer);
+    for (const replacement of [{ ...raw, did: "did:imajin:foreign" }, { ...raw, privateKey: "" }]) {
+      sdk.resolve.mockResolvedValue(new Map([["ref", replacement]]));
+      await identities.prepare("https://kernel.invalid", { tenant: entry }, {});
+      expect(identities.get("tenant")).toBeUndefined();
+      expect(identities.unresolved()).toEqual(new Set(["tenant"]));
+    }
   });
 
   it("scopes wake targets and persistence, preserving only explicit per-agent reportTo", () => {

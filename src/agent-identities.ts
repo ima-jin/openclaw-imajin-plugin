@@ -10,7 +10,7 @@ export const AGENT_TOOL_NAMES = [
   "imajin_status", "imajin_identity", "imajin_identity_card", "imajin_attest", "imajin_transact",
   "imajin_fair", "imajin_discover", "imajin_media", "imajin_warp",
   "imajin_infer", "imajin_usage", "imajin_vault", "imajin_cloudflare",
-  "imajin_chat", "imajin_wake_report",
+  "imajin_chat", "imajin_wake_report", "imajin_whoami", "imajin_corpus",
 ] as const;
 
 export interface AgentIdentityConfig {
@@ -21,6 +21,21 @@ export interface AgentIdentityConfig {
   tools?: string[];
   warp?: WarpToolConfig;
   wsNotifications?: WsNotificationsConfig;
+}
+
+async function resolveWithDeadline(resolve: () => Promise<ImajinSigner>): Promise<ImajinSigner> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      resolve(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Identity resolution timed out")), 20_000);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export interface AgentIdentity {
@@ -65,7 +80,7 @@ export function validAgentConfig(agentId: string, value: unknown): value is Agen
       && new Set(entry.tools).size === entry.tools.length));
 }
 
-/** Resolve once per service start; catch at the caller without logging SDK errors/values. */
+/** Resolve a fresh provider value; catch at the caller without logging SDK errors/values. */
 export async function resolveAgentSigner(
   config: unknown, ref: SecretRef, did: string,
 ): Promise<ImajinSigner> {
@@ -133,8 +148,9 @@ export class AgentIdentities {
     hostConfig: unknown,
     resolveSigner = resolveAgentSigner,
     active = () => true,
+    selected?: ReadonlySet<string>,
   ): Promise<void> {
-    this.clear();
+    if (!selected) this.clear();
     // Do not let two configured agents share a DID or reference accidentally.
     const didCounts = new Map<string, number>();
     const refCounts = new Map<string, number>();
@@ -144,8 +160,10 @@ export class AgentIdentities {
       didCounts.set(entry.did, (didCounts.get(entry.did) ?? 0) + 1);
       refCounts.set(refKey(entry), (refCounts.get(refKey(entry)) ?? 0) + 1);
     }
-    for (const [id, entry] of entries) {
+    const selectedEntries = entries.filter(([id]) => !selected || selected.has(id));
+    for (const [id, entry] of selectedEntries) {
       if (!active()) return;
+      this.identities.delete(id);
       const diagnostic = { config: entry, warnings: [] as string[] };
       this.diagnostics.set(id, diagnostic);
       if (didCounts.get(entry.did) !== 1 || refCounts.get(refKey(entry)) !== 1) {
@@ -153,7 +171,7 @@ export class AgentIdentities {
         continue;
       }
       try {
-        const signer = await resolveSigner(hostConfig, entry.keypair, entry.did);
+        const signer = await resolveWithDeadline(() => resolveSigner(hostConfig, entry.keypair, entry.did));
         if (!active()) return;
         this.identities.set(id, {
           config: entry,
@@ -164,9 +182,15 @@ export class AgentIdentities {
         // Provider errors can contain secret values. Deliberately value-free.
         if (!active()) return;
         diagnostic.warnings.push("Identity keypair unavailable; authenticated tools disabled");
-        console.warn("[imajin-plugin] agent identity unavailable; tools disabled");
+        console.warn(`[imajin-plugin] agents.${id}: identity keypair unavailable (sealed reference resolution or validation failed); authenticated tools disabled`);
       }
     }
+  }
+
+  unresolved(): Set<string> {
+    return new Set([...this.diagnostics].filter(([, entry]) =>
+      entry.warnings.includes("Identity keypair unavailable; authenticated tools disabled"),
+    ).map(([id]) => id));
   }
 
   get(agentId: string | undefined): AgentIdentity | undefined {

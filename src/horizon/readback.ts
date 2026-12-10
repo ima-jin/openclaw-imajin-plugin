@@ -87,7 +87,7 @@ export async function readBackHorizon(options: LoopSenderOptions, loopId: string
         headers: {
           "Cache-Control": "no-cache",
           ...(cookie ? { Cookie: cookie } : {}),
-          ...(principal !== options.did ? { "X-Acting-For": principal } : {}),
+          ...(principal !== options.did ? { "X-Acting-As": principal } : {}),
         },
         signal: AbortSignal.any([AbortSignal.timeout(10_000), ...options.signal ? [options.signal] : []]),
       },

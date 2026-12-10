@@ -142,6 +142,30 @@ describe("calling-agent provider wire contract", () => {
 
   const call = (id: string, stream?: StreamFn) =>
     createAgentInferenceWrapper(auth)({ agentId: id, streamFn: stream ?? inner })(model, {}, {});
+  it.each([undefined, "did:imajin:org"])("an in-flight stream finishes on its captured identity after rotation, acting as %s", async (actAs) => {
+    identities.set("artifact", agent("artifact", actAs));
+    let finish!: () => void;
+    let admitted!: () => void;
+    const ready = new Promise<void>((resolve) => { admitted = resolve; });
+    const wait = new Promise<void>((resolve) => { finish = resolve; });
+    const seen: Array<Record<string, string> | undefined> = [];
+    const stream: StreamFn = async function* (_model, _context, options) {
+      seen.push(options?.headers);
+      admitted();
+      yield { type: "text_delta", delta: "started" };
+      await wait;
+      yield { type: "done", reason: "stop", message: message() };
+    };
+    const pending = events(call("artifact", stream));
+    await ready;
+    identities.set("artifact", agent("artifact", actAs));
+    finish();
+    expect((await pending).map((event) => event.type)).toEqual(["text_delta", "done"]);
+    await events(call("artifact", stream));
+    expect(seen[0]?.Authorization).not.toBe(seen[1]?.Authorization);
+    expect(seen.map((headers) => headers?.["x-acting-as"])).toEqual([actAs, actAs]);
+    expect(mints).toHaveLength(2);
+  });
   it.each(["main", "artifact"])("%s self-discovery uses own app-token, never a session cookie or another agent", async (agentId) => {
     const identity = identities.get(agentId)!;
     const snapshot = await auth.discoverSelf(agentId);
@@ -297,10 +321,6 @@ describe("calling-agent provider wire contract", () => {
       expect.objectContaining({ azp: "did:imajin:artifact", actAs: "did:imajin:org" }),
     ]));
     expect(provider.resolveSyntheticAuth().apiKey).toBe("imajin-local-proxy");
-    if (providerId !== "imajin") {
-      expect(provider.catalog).toBeUndefined();
-      expect(provider.staticCatalog).toBeUndefined();
-    }
   });
 
   it("personal context omits even inherited selectors and uses only its own DID as mint principal", async () => {
@@ -478,6 +498,26 @@ describe("calling-agent provider wire contract", () => {
 describe("mint validation and expiration", () => {
   let identity: AgentIdentity;
   beforeEach(() => { identity = agent("main", "did:imajin:principal"); });
+  it("an admitted mint finishes on the old signer without repopulating the new generation", async () => {
+    let finish!: () => void;
+    const wait = new Promise<void>((resolve) => { finish = resolve; });
+    const mint = vi.fn(async () => {
+      await wait;
+      return Response.json({ token: mintJwt("did:imajin:main", "did:imajin:main"), expiresIn: 600, scopes: ["infer:completions"] });
+    });
+    const auth = new AgentInferenceAuth("https://kernel.invalid", () => identity, mint);
+    const request = auth.forRequest("main");
+    const pending = request.credential("main");
+    const old = identity;
+    identity = agent("main", "did:imajin:principal");
+    finish();
+    const previous = await pending;
+    expect(request.identity("main")).toBe(old);
+    expect(auth.identity("main")).toBe(identity);
+    expect((await auth.credential("main")).token).not.toBe(previous.token);
+    expect(mint).toHaveBeenCalledTimes(2);
+    expect(() => request.identity("artifact")).toThrow("agents.artifact");
+  });
   it("isolates configured selector changes and a replaced signer generation", async () => {
     const mint = vi.fn(async (_url: unknown, init?: RequestInit) => {
       const body = JSON.parse(init!.body as string);

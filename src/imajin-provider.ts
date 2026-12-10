@@ -16,7 +16,7 @@
  * {
  *   "object": "list",
  *   "data": [
- *     { "id": "grok-4", "object": "model", "owned_by": "xai", "created": 0,
+ *     { "id": "grok-model", "object": "model", "owned_by": "xai", "created": 0,
  *       "imajin": { "connector": "xai", "credentialDid": "did:...", "servable": true } }
  *   ]
  * }
@@ -30,7 +30,7 @@
  * ## Auth (no user credential)
  * Every inference call uses the calling agent's sealed identity to obtain
  * its own kernel app+jwt (#150), plus its configured x-acting-as selector.
- * The same wrapStreamFn owns imajin, imajin-openai and imajin-xai. The
+ * The wrapStreamFn owns the canonical imajin provider. The
  * non-secret IMAJIN_SYNTHETIC_API_KEY only satisfies SDK auth resolution;
  * the wrapper replaces it and removes inherited credentials before egress.
  * Missing agentId/identity fails closed, including legacy single-config mode.
@@ -74,7 +74,7 @@ import { familyBaseUrl, inferenceFamily, type InferenceApi } from "./inference-f
 import { AgentCatalogs, type AgentCatalogOptions, type CatalogContext } from "./agent-catalogs.js";
 
 export const IMAJIN_PROVIDER_ID = "imajin";
-export const IMAJIN_PROVIDER_IDS = ["imajin", "imajin-openai", "imajin-xai"] as const;
+export const IMAJIN_PROVIDER_IDS = [IMAJIN_PROVIDER_ID] as const;
 export const IMAJIN_DEFAULT_MODEL_ID = "default";
 export const IMAJIN_DEFAULT_MODEL_REF = "imajin/default";
 export const IMAJIN_PROVIDER_LABEL = "Imajin (kernel seat)";
@@ -113,6 +113,22 @@ export interface ImajinCatalogRowMetadata {
   credentialDid?: string;
   servable?: boolean;
   picked?: boolean;
+  /** Untrusted kernel rates in USD per 1,000,000 tokens; never per-token prices. */
+  pricing?: { inputPer1M?: unknown; outputPer1M?: unknown } | null;
+}
+
+function catalogRate(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+function projectCatalogCost(metadata: ImajinCatalogRowMetadata | undefined): ImajinRuntimeModel["cost"] {
+  return {
+    input: catalogRate(metadata?.pricing?.inputPer1M),
+    output: catalogRate(metadata?.pricing?.outputPer1M),
+    // The kernel publishes no cache rates. Zero means unpriced, not a free-cache claim.
+    cacheRead: 0,
+    cacheWrite: 0,
+  };
 }
 
 function projectCatalogMetadata(metadata: ImajinCatalogRowMetadata | undefined) {
@@ -210,7 +226,7 @@ export function projectImajinCatalogRows(
       name: connector ? `${id} (via ${connector})` : id,
       reasoning: false,
       input: ["text"],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      cost: projectCatalogCost(row.imajin),
       contextWindow: DEFAULT_CONTEXT_WINDOW,
       maxTokens: DEFAULT_MAX_TOKENS,
       ...metadata,
@@ -805,13 +821,6 @@ export function registerImajinProvider(
       run: () => Promise.resolve({ provider: buildImajinProviderConfig({ baseUrl, models: [] }) }),
     },
   });
-
-  // Literal owners are necessary: config-only providers do not inherit imajin hooks.
-  for (const id of IMAJIN_PROVIDER_IDS.slice(1)) {
-    api.registerProvider({
-      id, label: `${id} (calling-agent auth)`, ...signingHooks,
-    });
-  }
 
   return {
     resolveSpeaker: createChannelSpeakerResolver(options.nodeUrl ?? "", auth),

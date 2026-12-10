@@ -101,7 +101,7 @@ describe("identity and discovery kernel contracts (#74)", () => {
     expect(JSON.parse(result.content[0].text)).toEqual([connection]);
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher).toHaveBeenCalledWith(`${BASE_URL}/connections/api/connections`, {
-      headers: { Accept: "application/json", "X-Agent-DID": AGENT, "X-Acting-For": DID },
+      headers: { Accept: "application/json", "X-Agent-DID": AGENT, "X-Acting-As": DID },
     });
   });
 
@@ -109,21 +109,21 @@ describe("identity and discovery kernel contracts (#74)", () => {
     client = new ImajinClient({ nodeUrl: BASE_URL, did: AGENT, actAs: DID });
     respond({ connections: [connection] });
     expect(await client.getConnections(DID, DID)).toEqual([connection]);
-    expect(fetcher.mock.calls[0][1]?.headers).toMatchObject({ "X-Acting-For": DID });
+    expect(fetcher.mock.calls[0][1]?.headers).toMatchObject({ "X-Acting-As": DID });
   });
 
   it("self reads the agent's own graph without the configured delegation", async () => {
     client = new ImajinClient({ nodeUrl: BASE_URL, did: AGENT, actAs: DID });
     respond({ connections: [] });
     expect(await client.getConnections(AGENT, "self")).toEqual([]);
-    expect(fetcher.mock.calls[0][1]?.headers).not.toHaveProperty("X-Acting-For");
+    expect(fetcher.mock.calls[0][1]?.headers).not.toHaveProperty("X-Acting-As");
   });
 
   it("an own-DID read needs no delegation header", async () => {
     respond({ connections: [] });
     const result = await createIdentityTool(client).execute("1", { action: "connections", query: AGENT });
     expect(result.content[0].text).toContain("No connections found");
-    expect(fetcher.mock.calls[0][1]?.headers).not.toHaveProperty("X-Acting-For");
+    expect(fetcher.mock.calls[0][1]?.headers).not.toHaveProperty("X-Acting-As");
   });
 
   it("refuses inconsistent principals and invalid connection DIDs before HTTP", async () => {

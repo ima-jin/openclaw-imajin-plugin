@@ -28,7 +28,7 @@ describe("createSessionGateway", () => {
 
   it("rejects reset with a static scope failure and never escalates the production connection", async () => {
     const request = vi.fn();
-    await expect(createSessionGateway(request, ["operator.write", "operator.approvals"]).reset({ sessionKey: "k" })).rejects.toMatchObject({
+    await expect(createSessionGateway(request).reset({ sessionKey: "k" })).rejects.toMatchObject({
       reason: "missing_scope", message: expect.stringContaining("requires operator.admin"),
     });
     expect(request).not.toHaveBeenCalled();

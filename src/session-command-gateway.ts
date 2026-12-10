@@ -15,7 +15,8 @@
  *
  * `sessions.create` is only ever sent params that keep it on `operator.write`
  * (never `permissionMode`, `toolOverrides`, `execNode`, `incognito`), so a
- * remote command can never request the broader `operator.admin` scope.
+ * spawn can never request the broader `operator.admin` scope. Reset uses a
+ * separate per-request approval connection, never this shared client.
  * `allow-always` is intentionally unreachable: a standing approval is a
  * separate delegation-grant feature, never a one-shot remote command.
  *
@@ -92,7 +93,6 @@ function optionalString(value: unknown): string | undefined {
 
 export function createSessionGateway(
   request: GatewayRequest,
-  scopes: readonly string[] = SESSION_GATEWAY_SCOPES,
 ): SessionGateway {
   const list = async (): Promise<GatewaySession[]> => {
     const sessions: GatewaySession[] = [];
@@ -139,12 +139,8 @@ export function createSessionGateway(
     },
     async archive({ sessionKey }) { await patch(sessionKey, { archived: true }); },
     async label({ sessionKey, label }) { await patch(sessionKey, { label }); },
-    async reset({ sessionKey }) {
-      if (!scopes.includes("operator.admin")) {
-        throw new SessionGatewayFailure("missing_scope", "sessions.reset requires operator.admin; session client holds operator.write + operator.approvals");
-      }
-      const session = await existing(sessionKey);
-      await request("sessions.reset", { key: sessionKey, expectedSessionId: session.sessionId, reason: "reset" });
+    async reset() {
+      throw new SessionGatewayFailure("missing_scope", "sessions.reset requires operator.admin through a per-request approval on /jin → Operator approvals; session client holds operator.write + operator.approvals");
     },
     async send({ sessionKey, message, agentId, idempotencyKey }) {
       const result = asRecord(
@@ -203,7 +199,8 @@ export interface LoopbackSessionGateway {
 /**
  * Shared loopback client with the existing write + approvals scope ceiling.
  * Inventory explicitly starts it when loops are enabled; otherwise the first
- * request connects lazily. Reset requires admin and is rejected, not escalated.
+ * request connects lazily. Reset is rejected here; only the separate verified
+ * operator approval source may open a one-shot admin connection.
  */
 export function createLoopbackSessionGateway(opts: {
   getConfig: () => Record<string, unknown>;

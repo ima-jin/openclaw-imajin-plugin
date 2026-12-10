@@ -173,6 +173,35 @@ describe("imajin_vault tool — grep-proof value safety", () => {
     expect(result.content[0].text).toMatch(/grant_not_active/);
   });
 
+  it.each([undefined, "did:imajin:org"])("preserves grant_revoked without leaking the body in acting context %s", async (actAs) => {
+    client = new ImajinClient({ nodeUrl: "https://test.imajin.ai", did: "did:imajin:agent", actAs });
+    tool = createVaultTool(client);
+    // The fixed response shape emitted by the kernel's fetch route (PR #3424).
+    global.fetch = mockFetch({ error: "This grant has been revoked", code: "grant_revoked", value: KNOWN_SECRET }, 403);
+    const result = await tool.execute("1", { action: "fetch", grantId: "vdg_1", name: "GH_TOKEN" });
+    expect(result.content[0].text).toBe("Error: grant_revoked: Grant has been revoked.");
+    const [, init] = vi.mocked(global.fetch).mock.calls[0];
+    expect(init?.headers).toMatchObject({ "X-Agent-DID": "did:imajin:agent" });
+    expect((init?.headers as Record<string, string>)["X-Acting-As"]).toBe(actAs);
+    assertNoLeak(result);
+  });
+
+  it.each([
+    ["missing", JSON.stringify({ error: KNOWN_SECRET })],
+    ["unknown", JSON.stringify({ code: KNOWN_SECRET })],
+    ["malformed", `{"code":"grant_revoked",${KNOWN_SECRET}`],
+    ["oversized", JSON.stringify({ code: "grant_revoked", padding: "x".repeat(4096), value: KNOWN_SECRET })],
+  ])("keeps a %s 403 body value-free with the existing fallback", async (_label, text) => {
+    global.fetch = vi.fn().mockResolvedValue({
+      status: 403,
+      headers: new Headers({ "content-type": "application/json" }),
+      text: async () => text,
+    } as unknown as Response);
+    const result = await tool.execute("1", { action: "fetch", grantId: "vdg_1", name: "GH_TOKEN" });
+    expect(result.content[0].text).toBe("Error: grant_not_active: Grant is inactive, expired, or revoked.");
+    assertNoLeak(result);
+  });
+
   it("redacts an upstream 500 error — the tool result never contains the raw upstream body", async () => {
     const upstreamBody = `<html>crash dump: ${KNOWN_SECRET}</html>`;
     global.fetch = vi.fn().mockResolvedValue({

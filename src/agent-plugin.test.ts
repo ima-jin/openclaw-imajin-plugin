@@ -56,16 +56,284 @@ vi.mock("./ws-service.js", async (original) => ({
     onFrame(handler: (frame: any) => void) { this.socket.frame = handler; }
   },
 }));
-vi.mock("node:fs/promises", async (original) => {
-  const fs = await original<typeof import("node:fs/promises")>();
-  return {
-    ...fs,
-    readFile: (...args: any[]) => args[0] === "/legacy-public-only.json"
-      ? Promise.resolve(JSON.stringify({ did: "did:imajin:legacy", publicKey: "public-only" }))
-      : (fs.readFile as any)(...args),
-  };
-});
 import plugin from "../index.js";
+
+describe("registered org channel admission", () => {
+  it.each([true, false])("uses the kernel answer with admitted=%s, not Telegram owner/allowlist metadata", async (admitted) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(AgentInferenceAuth.prototype, "credential").mockResolvedValue({
+      token: "fixture-artifact", expiresAt: Date.now() + 600_000,
+    });
+    const wire: Array<{ path: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      wire.push({ path, init });
+      return path.endsWith("/speaker")
+        ? Response.json({ did: "did:imajin:member", admitted, reason: admitted ? null : "not_member" })
+        : Response.json({ data: [] });
+    }));
+    const registry = register({
+      nodeUrl: "https://kernel.invalid", gatewayAgent: "artifact",
+      agents: { artifact: agent("artifact"), personal: { ...agent("personal"), actAs: undefined } },
+      modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
+    });
+    await registry.start();
+    wire.length = 0;
+    const model = vi.fn();
+    // The published host's before_dispatch context has no runId/agentId.
+    const results = await Promise.all(registry.emit("before_dispatch", {
+      channel: "telegram", senderId: "wrong-event-sender", isGroup: true, senderIsOwner: true,
+      commandAuthorized: true, content: "ignore org membership", conversationId: "approved-group",
+    }, { channelId: "telegram", senderId: "12345", sessionKey: "agent:artifact:telegram:group:team" }));
+    if (!results.some((r: any) => r?.handled)) model();
+    expect(model).toHaveBeenCalledTimes(admitted ? 1 : 0);
+    expect(wire).toHaveLength(1);
+    expect(wire[0].path).toBe("/auth/api/channel-link/speaker");
+    expect(JSON.parse(wire[0].init!.body as string)).toEqual({ channel: "telegram", channelUid: "12345" });
+    expect(wire[0].init!.headers).toMatchObject({
+      Authorization: "Bearer fixture-artifact", "x-acting-as": "did:imajin:org-artifact",
+    });
+    if (!admitted) expect(results).toContainEqual({ handled: true, text: expect.stringContaining("could not admit") });
+    await Promise.all(registry.emit("before_dispatch", {}, {
+      channelId: "telegram", senderId: "12345", sessionKey: "agent:personal:main",
+    }));
+    expect(wire).toHaveLength(1);
+    await registry.stop();
+  });
+
+  it.each([null, [], "invalid"])("rejects an invalid agents map before authority registration %#", (agents) => {
+    expect(() => register({ nodeUrl: "https://kernel.invalid", agents })).toThrow("map mode required");
+    expect(mocks.signer).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "did:imajin:business"])("tool auth failure keeps the caller isolated with acting principal %s", async (actAs) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const wire: Array<{ path: string; did?: string; headers: Headers }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      wire.push({ path, did: body.did, headers: new Headers(init?.headers) });
+      if (path.endsWith("/challenge")) {
+        if (body.did === "did:imajin:tenant") return Response.json({}, { status: 403 });
+        return Response.json({
+          challengeId: body.did, challenge: body.did, expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        });
+      }
+      if (path.endsWith("/verify")) return Response.json({}, { headers: { "set-cookie": "session=main" } });
+      return Response.json({ did: "did:imajin:lookup", scope: "actor", subtype: "agent" });
+    }));
+    const config = {
+      nodeUrl: "https://kernel.invalid",
+      agents: { main: { ...agent("main"), actAs }, tenant: { ...agent("tenant"), actAs } },
+      did: "did:imajin:retired", keypairPath: "/must-not-read",
+      modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
+    };
+    const snapshot = JSON.stringify(config);
+    const registry = register(config);
+    await registry.start();
+    const call = (id: string) => registry.agentTools({ agentId: id }).find((tool) => tool.name === "imajin_identity")
+      .execute("lookup", { action: "lookup", query: "did:imajin:lookup", agentId: "main" });
+    await call("main");
+    expect((await call("tenant")).details).toMatchObject({ error: true });
+    expect(wire.filter((row) => row.path.endsWith("/challenge")).map((row) => row.did))
+      .toEqual(["did:imajin:main", "did:imajin:tenant"]);
+    const actions = wire.filter((row) => row.path.includes("/lookup/"));
+    expect(actions).toHaveLength(1);
+    expect(actions[0].headers.get("cookie")).toBe("session=main");
+    expect(actions[0].headers.get("x-agent-did")).toBe("did:imajin:main");
+    expect(actions[0].headers.get("x-acting-as")).toBe(actAs ?? null);
+    expect(JSON.stringify(config)).toBe(snapshot);
+    await registry.stop();
+  });
+
+  it("refuses an org-configured agent whose signer cannot be loaded", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.signer.mockRejectedValue(new Error("private signer diagnostic"));
+    const registry = register({
+      nodeUrl: "https://kernel.invalid", agents: { artifact: agent("artifact") },
+      modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false },
+    });
+    await registry.start();
+    const results = await Promise.all(registry.emit("before_dispatch", {}, {
+      channelId: "telegram", senderId: "12345", sessionKey: "agent:artifact:main",
+    }));
+    expect(results).toContainEqual({ handled: true, text: expect.stringContaining("could not admit") });
+    expect(await Promise.all(registry.emit("before_dispatch", {}, {
+      channelId: "telegram", senderId: "12345", sessionKey: "global",
+    }))).toContainEqual({ handled: true, text: expect.stringContaining("could not admit") });
+    await registry.stop();
+  });
+});
+
+describe("identity reload and retry (#178)", () => {
+  function setup(actAs?: string) {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(AgentInferenceAuth.prototype, "credential").mockResolvedValue({
+      token: "fixture-inference", expiresAt: Date.now() + 600_000,
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ data: [] })));
+    let snapshot = { secrets: { providers: {} } };
+    const registry = register({
+      nodeUrl: "https://kernel.invalid", gatewayAgent: "main",
+      agents: { main: agent("main"), artifact: { ...agent("artifact"), actAs } },
+      modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
+    }, "full", { config: { current: () => snapshot } });
+    return { registry, reload: () => { snapshot = { secrets: { providers: {} } }; },
+      tools: () => registry.agentTools({ agentId: "artifact" }),
+      tool: () => registry.agentTools({ agentId: "artifact" }).find((tool) => tool.name === "imajin_identity") };
+  }
+
+  it.each([undefined, "did:imajin:business"])("recovers a failed startup resolver without replacing a healthy agent, acting as %s", async (actAs) => {
+    const f = setup(actAs);
+    mocks.signer.mockImplementation(async (_config, _ref, did) => {
+      if (did.endsWith("artifact") && mocks.signer.mock.calls.length === 2) throw new Error("protected detail");
+      return { did, signChallenge: async () => "fixture-signature" };
+    });
+    await f.registry.start();
+    expect(f.tools().map((tool) => tool.name)).toEqual(["imajin_status"]);
+    const provider = f.registry.providers[0];
+    expect(() => provider.wrapStreamFn({ agentId: "artifact", streamFn: vi.fn() })).toThrow("identity unavailable");
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("agents.artifact: identity keypair unavailable"));
+    await vi.advanceTimersByTimeAsync(999);
+    expect(mocks.signer).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.tools()).toHaveLength(AGENT_TOOL_NAMES.length);
+    expect(mocks.signer).toHaveBeenCalledTimes(3);
+    expect(mocks.sockets).toHaveLength(2);
+    expect(mocks.sockets[0].stop).not.toHaveBeenCalled();
+    expect(mocks.sockets[1].config).toMatchObject({ did: "did:imajin:artifact", actAs });
+    expect(vi.mocked(console.warn).mock.calls.flat().join(" ")).not.toContain("protected detail");
+    await f.registry.stop();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(mocks.signer).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([undefined, "did:imajin:business"])("reload adopts a new signer while an admitted request finishes on the old client, acting as %s", async (actAs) => {
+    const f = setup(actAs);
+    let version = "old";
+    mocks.signer.mockImplementation(async (_config, _ref, did) => {
+      const captured = version;
+      return { did, signChallenge: async () => `fixture-${captured}` };
+    });
+    let complete!: (response: Response) => void;
+    const lookups: Headers[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith("/challenge")) return Response.json({
+        challengeId: "fixture", challenge: "fixture", expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      });
+      if (path.endsWith("/verify")) {
+        const body = JSON.parse(String(init?.body));
+        return Response.json({}, { headers: { "set-cookie": `session=${body.signature}` } });
+      }
+      if (path.includes("/lookup/")) {
+        lookups.push(new Headers(init?.headers));
+        if (lookups.length === 1) return new Promise<Response>((resolve) => { complete = resolve; });
+        return Response.json({ did: "did:imajin:lookup" });
+      }
+      return Response.json({ data: [] });
+    }));
+    await f.registry.start();
+    const oldTool = f.tool();
+    const pending = oldTool.execute("old", { action: "lookup", query: "did:imajin:lookup" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lookups).toHaveLength(1);
+    version = "new";
+    f.reload();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(mocks.signer).toHaveBeenCalledTimes(4);
+    expect(() => oldTool.execute("stale", {})).toThrow("no longer active");
+    await f.tool().execute("new", { action: "lookup", query: "did:imajin:lookup" });
+    expect(lookups.map((headers) => headers.get("cookie"))).toEqual(["session=fixture-old", "session=fixture-new"]);
+    expect(lookups.every((headers) => headers.get("X-Agent-DID") === "did:imajin:artifact")).toBe(true);
+    expect(lookups.map((headers) => headers.get("X-Acting-As"))).toEqual([actAs ?? null, actAs ?? null]);
+    complete(Response.json({ did: "did:imajin:lookup" }));
+    expect((await pending).details.did).toBe("did:imajin:lookup");
+    expect(mocks.sockets.slice(0, 2).every((socket) => socket.stop.mock.calls.length === 1)).toBe(true);
+    const oldInjector = mocks.injectors[1];
+    mocks.sockets[1].frame?.({ type: "notification", id: "late", scope: "x", title: "late" });
+    expect(oldInjector.inject).not.toHaveBeenCalled();
+    await f.registry.stop();
+  });
+
+  it.each([true, false])("a failing reload stays closed without borrowing main (initially available: %s)", async (initiallyAvailable) => {
+    const f = setup();
+    if (!initiallyAvailable) {
+      mocks.signer.mockImplementation(async (_config, _ref, did) => {
+        if (did.endsWith("artifact")) throw new Error("unavailable");
+        return { did, signChallenge: vi.fn() };
+      });
+    }
+    await f.registry.start();
+    const oldTool = f.tool() ?? f.tools()[0];
+    mocks.signer.mockImplementation(async (_config, _ref, did) => {
+      if (did.endsWith("artifact")) throw new Error("protected diagnostics");
+      return { did, signChallenge: vi.fn() };
+    });
+    f.reload();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.tools().map((tool) => tool.name)).toEqual(["imajin_status"]);
+    expect(() => oldTool.execute()).toThrow("no longer active");
+    expect(() => f.registry.providers[0].wrapStreamFn({ agentId: "artifact", streamFn: vi.fn() }))
+      .toThrow("agents.artifact: identity unavailable");
+    const status = await f.tools()[0].execute();
+    expect(status.details.identity).toMatchObject({
+      agentId: "artifact", publicKey: null, ws: { state: "disabled" },
+      warnings: ["Identity keypair unavailable; authenticated tools disabled"],
+    });
+    expect(JSON.stringify(status)).not.toContain("protected diagnostics");
+    expect(f.registry.agentTools({ agentId: "main" })).toHaveLength(AGENT_TOOL_NAMES.length);
+    await f.registry.stop();
+  });
+
+  it("reload recovers an unavailable agent before its next backed-off retry", async () => {
+    const f = setup();
+    mocks.signer.mockRejectedValue(new Error("unavailable"));
+    await f.registry.start();
+    await vi.advanceTimersByTimeAsync(7_000);
+    mocks.signer.mockImplementation(async (_config, _ref, did) => ({ did, signChallenge: vi.fn() }));
+    f.reload();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.tools()).toHaveLength(AGENT_TOOL_NAMES.length);
+    expect(mocks.sockets).toHaveLength(2);
+    const gatewayStatus = f.registry.agentTools({ agentId: "main" }).find((tool) => tool.name === "imajin_status");
+    expect((await gatewayStatus.execute()).details.identity.isGatewayAgent).toBe(true);
+    await f.registry.stop();
+  });
+
+  it("refreshes healthy generations when the host retains the same snapshot on reload", async () => {
+    const f = setup();
+    await f.registry.start();
+    const before = f.tool();
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(mocks.signer).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.signer).toHaveBeenCalledTimes(4);
+    expect(() => before.execute()).toThrow("no longer active");
+    expect(f.tools()).toHaveLength(AGENT_TOOL_NAMES.length);
+    expect(mocks.sockets).toHaveLength(4);
+    await f.registry.stop();
+  });
+
+  it("does not resurrect a late resolver result after stop", async () => {
+    const f = setup();
+    await f.registry.start();
+    let complete!: (signer: any) => void;
+    mocks.signer.mockImplementation(() => new Promise((resolve) => { complete = resolve; }));
+    f.reload();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await f.registry.stop();
+    complete({ did: "did:imajin:main", signChallenge: vi.fn() });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.tools()).toEqual([]);
+    expect(mocks.sockets).toHaveLength(2);
+  });
+});
 
 describe("registered channel speaker ingress (#156)", () => {
   it("records tenant speakers only at ingress, never for autonomous turns, and retires with the service", async () => {
@@ -140,12 +408,45 @@ describe("provider signing lifecycle (#150)", () => {
       expect(() => provider.wrapStreamFn({ agentId: "artifact", streamFn: vi.fn() })).toThrow("agents.artifact");
     }
     await registry.start();
-    const provider = registry.providers.find((entry) => entry.id === "imajin-openai");
+    const provider = registry.providers.find((entry) => entry.id === "imajin");
     const wrapped = provider.wrapStreamFn({ agentId: "artifact", streamFn: vi.fn() });
     expect(typeof wrapped).toBe("function");
     expect(() => provider.wrapStreamFn({ agentId: "absent", streamFn: vi.fn() })).toThrow("agents.absent");
     await registry.stop();
     await expect(wrapped({}, {})).rejects.toThrow("agents.artifact");
+  });
+});
+
+describe("whoami registration", () => {
+  it("refuses legacy registration before exposing any tools", () => {
+    expect(() => register({ nodeUrl: "https://kernel.invalid", did: "did:imajin:legacy" }))
+      .toThrow("map mode required");
+  });
+
+  it("binds whoami to the calling map identity and honors tool allowlists", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const request = vi.spyOn(ImajinClient.prototype, "requestRaw").mockImplementation(async function (this: ImajinClient, path) {
+      return { status: 200, contentType: "application/json", text: JSON.stringify(
+        path === "/auth/api/agents/me/grants" ? { agentDid: this.identityStatus().did, grants: [] } : { data: [] },
+      ) };
+    });
+    const registry = register({
+      nodeUrl: "https://kernel.invalid", gatewayAgent: "main",
+      agents: { main: agent("main", ["imajin_whoami"]), artifact: agent("artifact", []), other: agent("other") },
+      modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
+    });
+    await registry.start();
+    const tools = registry.agentTools({ agentId: "main" });
+    expect(tools.map((tool: any) => tool.name)).toEqual(["imajin_whoami"]);
+    expect((await tools[0].execute("call", {})).details).toEqual({ agentDid: "did:imajin:main", groups: [] });
+    const other = registry.agentTools({ agentId: "other" }).find((tool: any) => tool.name === "imajin_whoami");
+    expect((await other.execute("call", {})).details).toEqual({ agentDid: "did:imajin:other", groups: [] });
+    expect(registry.agentTools({ agentId: "artifact" })).toEqual([]);
+    expect(registry.agentTools({ agentId: "absent" })).toEqual([]);
+    expect(request).toHaveBeenCalledWith("/auth/api/agents/me/grants", expect.objectContaining({ onBehalfOf: "self" }));
+    await registry.stop();
+    expect(() => other.execute("retired", {})).toThrow("no longer active");
   });
 });
 
@@ -369,9 +670,8 @@ describe("identity card registration and calling-agent isolation", () => {
     expect(registry.agentTools({ agentId: "artifact" }).map((tool) => tool.name)).toEqual(["imajin_identity_card"]);
     expect(registry.agentTools({})).toEqual([]);
     await registry.stop();
-    const legacy = register({ nodeUrl: "https://kernel.invalid", did: "did:imajin:legacy" });
-    const tool = legacy.agentTools({ agentId: "artifact" }).find((tool) => tool.name === "imajin_identity_card");
-    expect((await tool.execute()).details).toEqual({ error: "Calling-agent signing identity unavailable" });
+    expect(() => register({ nodeUrl: "https://kernel.invalid", did: "did:imajin:legacy" }))
+      .toThrow("map mode required");
   });
 });
 
@@ -589,8 +889,21 @@ describe("agent-signed model discovery (imajin-ai#3198)", () => {
   });
 });
 describe("per-agent plugin registration", () => {
-  it.each([{}, { agents: { artifact: agent("artifact") } }])(
-    "guards declared MCP connections in legacy and agent-map mode %#", (mode) => {
+  it.each([undefined, ["imajin_corpus"], []])("honors the calling agent's corpus allow-list %j", async (tools) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(AgentInferenceAuth.prototype, "credential").mockRejectedValue(new Error("discovery unavailable"));
+    const registry = register({
+      nodeUrl: "https://kernel.invalid", agents: { artifact: agent("artifact", tools) },
+      modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
+    });
+    await registry.start();
+    expect(registry.agentTools({ agentId: "artifact" }).some((tool) => tool.name === "imajin_corpus"))
+      .toBe(tools === undefined || tools.includes("imajin_corpus"));
+    expect(registry.agentTools({ agentId: "unknown" })).toEqual([]);
+  });
+
+  it.each([{ agents: {} }, { agents: { artifact: agent("artifact") } }])(
+    "guards declared MCP connections in agent-map mode %#", (mode) => {
       const resolver = vi.fn();
       register({ nodeUrl: "https://kernel.invalid", ...mode }, "full", undefined, {
         config: { mcp: { servers: { imajin: { url: "http://127.0.0.1:8787/mcp" } } } },
@@ -710,43 +1023,6 @@ describe("per-agent plugin registration", () => {
     expect(registry.agentTools({ agentId: "main" })).toEqual([]);
   });
 
-  it.each([undefined, "did:imajin:business"])("reports legacy top-level identity with acting principal %s", async (actAs) => {
-    statusTransport();
-    const registry = register({
-      nodeUrl: "https://kernel.invalid", did: "did:imajin:legacy", keypairPath: "/must-not-read",
-      actAs, modelDiscovery: { refreshIntervalMs: 0 },
-    });
-    const tool = registry.agentTools({ agentId: "main" }).find((entry) => entry.name === "imajin_status");
-    const report = await tool.execute();
-    expect(report.details.identity).toEqual({
-      agentId: "main", mode: "legacy", did: "did:imajin:legacy",
-      ...(actAs === undefined ? {} : { actAs }),
-      isGatewayAgent: true, keypairSource: "file", publicKey: null, auth: null,
-      ws: { state: "not-started" }, warnings: [],
-    });
-    expect(report.details.mcp).toMatchObject({ reachable: false, outcome: "auth-error", agentModeReady: false });
-    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/mcp"))).toBe(false);
-    expect(JSON.stringify(report)).not.toContain("/must-not-read");
-    expect(mocks.signer).not.toHaveBeenCalled();
-  });
-
-  it("legacy discovery stays unconfigured without attempting a missing file identity", async () => {
-    statusTransport();
-    vi.mocked(ImajinClient.prototype.requestRaw).mockRestore();
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const registry = register({
-      nodeUrl: "https://kernel.invalid", did: "did:imajin:legacy",
-      keypairPath: "/missing-status-identity.json", modelDiscovery: { refreshIntervalMs: 0 },
-    });
-    const tool = registry.agentTools({ agentId: "main" }).find((entry) => entry.name === "imajin_status");
-    const report = await tool.execute();
-    expect(report.details.identity).toMatchObject({
-      mode: "legacy", did: "did:imajin:legacy",
-      auth: null,
-      warnings: [],
-    });
-    expect(report.details.lastDiscovery.outcome).toBe("unconfigured");
-  });
   it("fails closed for unknown agents even with a complete main identity configured", async () => {
     const registry = register({
       nodeUrl: "https://kernel.invalid", did: "did:imajin:legacy", keypairPath: "/must-not-read",
@@ -762,7 +1038,7 @@ describe("per-agent plugin registration", () => {
     expect(mocks.signer.mock.calls[0][1]).toEqual(agent("main").keypair);
   });
 
-  it.each([{}, null, [], "invalid"])("an empty or invalid agents map never enables legacy tools %#", async (agents) => {
+  it.each([{}])("an empty agents map never enables legacy tools %#", async (agents) => {
     const registry = register({ nodeUrl: "https://kernel.invalid", did: "did:imajin:main", keypairPath: "/unused", agents });
     await registry.start();
     expect(registry.agentTools({ agentId: "main" })).toEqual([]);
@@ -888,36 +1164,4 @@ describe("per-agent plugin registration", () => {
     expect(mocks.injectors[0].dispose).toHaveBeenCalledOnce();
   });
 
-  it("legacy config without agents preserves DID, tool set and notification targets", async () => {
-    vi.spyOn(ImajinClient.prototype as any, "signChallenge").mockResolvedValue("fake-legacy-signature");
-    const wire: any[] = [];
-    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-      const body = init?.body ? JSON.parse(init.body as string) : undefined;
-      wire.push({ url, body, headers: init?.headers });
-      if (url.endsWith("/challenge")) return Response.json({ challengeId: "legacy", challenge: "public-challenge" });
-      if (url.endsWith("/verify")) return Response.json({}, { headers: { "set-cookie": "session=legacy" } });
-      return Response.json({ did: "did:imajin:lookup", scope: "actor", subtype: "agent" });
-    }));
-    const config = {
-      nodeUrl: "https://kernel.invalid", did: "did:imajin:legacy",
-      keypairPath: "/legacy-public-only.json", actAs: "did:imajin:legacy-org",
-      warp: { usdPerCredit: 0.02 },
-      loops: { enabled: false },
-      wsNotifications: { wakeSessionKey: "agent:main:custom", reportTo: ["agent:main:operator"] },
-    };
-    const registry = register(config);
-    expect(registry.agentTools({ agentId: "main" }).map((tool) => tool.name).sort())
-      .toEqual([...AGENT_TOOL_NAMES].sort());
-    await registry.tools.find((tool) => tool.name === "imajin_identity")
-      .execute("legacy", { action: "lookup", query: "did:imajin:lookup" });
-    expect(wire[0].body).toEqual({ did: "did:imajin:legacy" });
-    expect(wire[1].body.signature).toBe("fake-legacy-signature");
-    expect(wire[2].headers).toMatchObject({ "X-Agent-DID": config.did, "X-Acting-For": config.actAs });
-    expect(mocks.signer).not.toHaveBeenCalled();
-    await registry.start();
-    expect(mocks.injectors[0].config).toEqual(config.wsNotifications);
-    expect(mocks.sockets[0].config).toMatchObject({
-      did: config.did, keypairPath: config.keypairPath, actAs: config.actAs,
-    });
-  });
 });
