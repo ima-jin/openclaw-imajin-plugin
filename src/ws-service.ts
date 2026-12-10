@@ -17,7 +17,7 @@
  * kernel's deferred-auth branch never recognizes (it only looks at `msg.token`) — that
  * path silently never authenticated. See PR description for details.
  *
- * Registered via api.registerService() in the plugin entry.
+ * Registered via api.registerService(); actAs refusal must not invalidate primary auth (#197).
  */
 
 import { readFile } from "node:fs/promises";
