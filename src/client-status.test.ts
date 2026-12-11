@@ -2,12 +2,42 @@ import { createHash, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ImajinClient } from "./client.js";
 import { buildStatusIdentity } from "./status-identity.js";
+import { createImajinStatusTool } from "./tools.js";
+import { ImajinCatalogCache } from "./imajin-provider.js";
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("held identity authentication metadata", () => {
   const did = "did:imajin:caller";
   const publicKey = "ab".repeat(32);
+
+  it.each(["did:imajin:personal", "did:imajin:org"])(
+    "publishes refusal reason and retry time for acting identity %s through imajin_status", async (actAs) => {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ ok: true }));
+      const cache = new ImajinCatalogCache(async () => ({ data: [] }));
+      await cache.refresh();
+      const identity = buildStatusIdentity({
+        mode: "map", agentId: "caller", did, actAs, isGatewayAgent: false,
+        ws: {
+          state: "open", actAs: {
+            did: actAs, state: "refused", reason: "Not authorized to register for this DID",
+            nextRetryAt: 60_000,
+          },
+        },
+      });
+      const tool = createImajinStatusTool({
+        baseUrl: "https://proxy.invalid/openai/v1", cache, getIdentity: () => identity,
+      });
+      const result = await tool.execute();
+      expect(result.details).toMatchObject({ identity: {
+        did, actAs, ws: { state: "open", actAs: {
+          did: actAs, state: "refused", reason: "Not authorized to register for this DID",
+          nextRetryAt: 60_000,
+        } },
+      } });
+      expect(JSON.stringify(result.content)).toContain("Not authorized to register for this DID");
+      expect(JSON.stringify(result.content)).toContain(actAs);
+    });
 
   it("reads a short public-key hash without authentication or key-file IO", () => {
     const transport = vi.fn();

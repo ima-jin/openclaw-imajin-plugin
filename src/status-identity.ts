@@ -1,4 +1,5 @@
 import type { ImajinClient } from "./client.js";
+import type { WsServiceStatus } from "./ws-service.js";
 
 /** Explicit projection: no signer, config object, cookie, or provider diagnostics. */
 export function buildStatusIdentity(options: {
@@ -9,7 +10,7 @@ export function buildStatusIdentity(options: {
   isGatewayAgent: boolean;
   keypairSource?: string;
   client?: ImajinClient;
-  ws?: { state: string };
+  ws?: WsServiceStatus;
   warnings?: string[];
 }) {
   const held = options.client?.identityStatus();
