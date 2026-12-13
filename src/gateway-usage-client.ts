@@ -10,14 +10,28 @@ export function createGatewayUsageClient(options: {
 }) {
   const fetcher = options.fetchImpl ?? fetch;
   const now = options.now ?? Date.now;
-  const base = options.nodeUrl.replace(/\/+$/, "");
+  let end = options.nodeUrl.length;
+  while (end > 0 && options.nodeUrl.codePointAt(end - 1) === 47) end--;
+  const base = options.nodeUrl.slice(0, end);
   let credential: { token: string; expiresAt: number } | undefined;
   async function mint(signal: AbortSignal): Promise<string> {
     if (credential && credential.expiresAt - 60_000 > now()) return credential.token;
     const appDid = options.signer.did;
     const nonce = randomBytes(16).toString("hex");
     const timestamp = new Date(now()).toISOString();
-    const signature = await options.signer.signChallenge(`${appDid}:${nonce}:${timestamp}`);
+    let abort!: () => void;
+    const cancelled = new Promise<never>((_resolve, reject) => {
+      abort = () => reject(new Error("Usage signing cancelled"));
+      signal.addEventListener("abort", abort, { once: true });
+    });
+    let signature: string;
+    try {
+      signature = await Promise.race([
+        options.signer.signChallenge(`${appDid}:${nonce}:${timestamp}`), cancelled,
+      ]);
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
     signal.throwIfAborted();
     const response = await fetcher(`${base}/auth/api/apps/token/service`, {
       method: "POST", redirect: "error", signal,

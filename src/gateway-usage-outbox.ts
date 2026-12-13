@@ -32,15 +32,16 @@ export function createGatewayUsageOutbox(options: {
     ready = true;
   }
   async function drain(durable: ReadonlySet<string>) {
-    for (const [id, row] of rows) {
+    const deliver = async ([id, row]: [string, GatewayUsageRow]) => {
       if (options.signal?.aborted) return;
-      if (acknowledged.has(id)) continue;
-      if (!durable.has(id)) continue;
-      if (!await options.send(row)) continue;
+      if (acknowledged.has(id) || !durable.has(id)) return;
+      if (!await options.send(row)) return;
       acknowledged.add(id);
       try { await save(); }
       catch (error) { acknowledged.delete(id); throw error; }
-    }
+    };
+    // Preserve serial delivery and atomic acknowledgements, without concurrent writers.
+    await [...rows].reduce(async (prior, entry) => { await prior; await deliver(entry); }, Promise.resolve());
   }
   function schedule(): Promise<void> {
     chain = chain.then(async () => {

@@ -47,7 +47,7 @@ export function usageRecord(value: unknown): Record<string, unknown> {
 }
 
 function count(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 2_147_483_647 ? value : undefined;
 }
 
 function identifier(value: unknown): value is string {
@@ -56,6 +56,7 @@ function identifier(value: unknown): value is string {
 
 export function gatewayCost(provider: string, model: string, counts: readonly number[]): number | undefined {
   if (provider === "ollama") return 0;
+  if ((provider === "anthropic") !== model.startsWith("claude-")) return;
   const name = model.replace(/-\d{8}$/, "");
   const rate = RATES[model] ?? RATES[name];
   if (!rate || !["anthropic", "moonshot", "kimi", "moonshotai"].includes(provider)) return;

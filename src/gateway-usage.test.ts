@@ -47,6 +47,8 @@ describe("gateway metadata mapper", () => {
       expect(result?.cost_usd).toBeUndefined();
       expect(result?.tokens_in).toBeUndefined();
     }
+    expect(mapGatewayUsage({ ...base, provider: "kimi" })?.cost_usd).toBeUndefined();
+    expect(mapGatewayUsage({ ...base, usage: { ...usage, input: 2_147_483_648 } })?.tokens_in).toBeUndefined();
   });
   it("keeps external ids stable across retries and distinct across turns, agents and runs", () => {
     expect(row().external_id).toBe(row().external_id);
@@ -125,6 +127,18 @@ describe("gateway usage auth and acknowledgements", () => {
     await send(row());
     await send(row());
     expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith("/service"))).toHaveLength(2);
+  });
+  it("bounds a hung signer and never sends a credential after shutdown", async () => {
+    const controller = new AbortController();
+    const fetcher = vi.fn();
+    const send = createGatewayUsageClient({
+      nodeUrl: "https://kernel.invalid/", signer: { did, signChallenge: () => new Promise(() => {}) },
+      signal: controller.signal, fetchImpl: fetcher,
+    });
+    const pending = send(row());
+    controller.abort();
+    expect(await pending).toBe(false);
+    expect(fetcher).not.toHaveBeenCalled();
   });
 });
 
@@ -212,5 +226,20 @@ describe("gateway hooks and durable delivery", () => {
     await outbox.idle();
     expect(send).not.toHaveBeenCalled();
     expect(JSON.parse(await readFile(path, "utf8")).scope).toBe("other");
+  });
+  it("retries offline rows on the 30-second timer without blocking a turn", async () => {
+    vi.useFakeTimers();
+    const path = join(await mkdtemp(join(tmpdir(), "gateway-outbox-")), "usage.json");
+    const send = vi.fn(async () => false);
+    const outbox = createGatewayUsageOutbox({ path, scope: did, send });
+    stopped.push(() => outbox.stop());
+    expect(outbox.enqueue(row())).toBeUndefined();
+    await outbox.idle();
+    const attempts = send.mock.calls.length;
+    send.mockResolvedValue(true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await outbox.idle();
+    expect(send).toHaveBeenCalledTimes(attempts + 1);
+    expect(JSON.parse(await readFile(path, "utf8")).acknowledged).toContain(row().external_id);
   });
 });
