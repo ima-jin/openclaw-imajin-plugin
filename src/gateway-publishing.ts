@@ -6,6 +6,7 @@ import { registerHorizonSync, type HorizonConfig } from "./horizon/sync.js";
 import { createTurnUsageAttestationHandler, type TurnUsageAttestationConfig } from "./turn-usage-attestation.js";
 import type { RegistrationLifecycle } from "./registration-lifecycle.js";
 import type { RuntimeHookRegister } from "./plugin-service-runtime.js";
+import { registerGatewayUsage } from "./gateway-usage.js";
 
 interface PublishingConfig {
   nodeUrl: string;
@@ -70,6 +71,12 @@ export function registerGatewayPublishing(
       return scoped ? handler(scoped.event, scoped.ctx) : undefined;
     }, options),
   }, { nodeUrl: config.nodeUrl, did, actAs, signer, client, signal: lifecycle.signal, config: config.loops });
+
+  registerGatewayUsage({
+    agentId, nodeUrl: config.nodeUrl, signer, principal: actAs,
+    stateDir: agentNotifications(agentId, identity.config).stateDir!,
+    tracker: loops?.tracker, lifecycle, on,
+  });
 
   const usage = createTurnUsageAttestationHandler(did, { enabled: config.attestation?.enabled }, {
     nodeUrl: config.nodeUrl, signer, client, actAs, signal: lifecycle.signal,

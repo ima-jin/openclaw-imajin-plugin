@@ -339,6 +339,9 @@ export function registerAgentPlugin(api: any, config: {
   runtime.registerHook(api, "agent_end", "imajin-default:end");
   runtime.registerHook(api, "session_start", "imajin-gateway:horizon");
   runtime.registerHook(api, "agent_end", "turn-usage-attestation");
+  runtime.registerHook(api, "llm_input", "imajin-gateway:usage-input");
+  runtime.registerHook(api, "before_message_write", "imajin-gateway:usage-message");
+  runtime.registerHook(api, "llm_output", "imajin-gateway:usage-output");
   api.registerService({ id: "imajin-ws", start: runtime.start, stop: runtime.stop });
   return { getGatewayIdentity };
 }
