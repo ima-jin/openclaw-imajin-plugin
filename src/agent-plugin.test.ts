@@ -18,6 +18,9 @@ const mocks = vi.hoisted(() => ({
   }>,
 }));
 vi.mock("openclaw/plugin-sdk/plugin-entry", () => ({ definePluginEntry: (entry: unknown) => entry }));
+// Durable usage delivery is exercised with real files in gateway-usage.test.ts.
+// Identity refresh tests use fake timers and must not wait on unrelated disk I/O.
+vi.mock("./gateway-usage.js", () => ({ registerGatewayUsage: vi.fn() }));
 vi.mock("openclaw/plugin-sdk/agent-runtime", () => ({
   resolveAgentDir: (_config: unknown, id: string) => `/agents/${id}/agent`,
 }));

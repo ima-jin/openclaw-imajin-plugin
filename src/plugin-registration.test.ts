@@ -309,7 +309,7 @@ describe("process-wide plugin registration (#86)", () => {
     workshops[0].client.list.mockClear();
     await vi.advanceTimersByTimeAsync(30_000); // Beyond the observed ~20s failure.
     expect(workshops[0].client.list).toHaveBeenCalledTimes(2);
-    expect(vi.getTimerCount()).toBe(6); // Includes the single approvals entitlement timer.
+    expect(vi.getTimerCount()).toBe(7); // Includes approvals entitlement and gateway usage retry timers.
     for (let index = 0; index < 4; index++) systems[0].emit(record);
     await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce());
     const data = JSON.parse(publish.mock.calls[0][1].body).data;
@@ -379,7 +379,7 @@ describe("process-wide plugin registration (#86)", () => {
       expect(systems).toHaveLength(1);
       expect(mocks.sockets).toHaveLength(1);
       expect(mocks.sockets[0].stop).not.toHaveBeenCalled();
-      expect(vi.getTimerCount()).toBe(6);
+      expect(vi.getTimerCount()).toBe(7);
     },
   );
 
@@ -393,7 +393,7 @@ describe("process-wide plugin registration (#86)", () => {
     expect(systems).toHaveLength(1);
     expect(mocks.sockets[0].start).toHaveBeenCalledOnce();
     expect(mocks.discovery).toHaveLength(1);
-    expect(vi.getTimerCount()).toBe(6);
+    expect(vi.getTimerCount()).toBe(7);
   });
 
   it("N=3 leaves one client per source, one poller and one publish/notification", async () => {
@@ -413,7 +413,7 @@ describe("process-wide plugin registration (#86)", () => {
     expect(mocks.discovery.slice(0, 2).every((handle) => handle.stop.mock.calls.length === 1)).toBe(true);
     expect(mocks.helpers.slice(0, 4).every((handle) => handle.dispose.mock.calls.length === 1)).toBe(true);
     expect(mocks.sessionGateways.slice(0, 2).every((handle) => handle.dispose.mock.calls.length === 1)).toBe(true);
-    expect(vi.getTimerCount()).toBe(6); // Helpers + discovery + real Skill Workshop poller + entitlement.
+    expect(vi.getTimerCount()).toBe(7); // Helpers, discovery, Workshop, entitlement and usage retry.
     workshops.forEach((live) => live.client.list.mockClear());
     await vi.advanceTimersByTimeAsync(15_000);
     expect(workshops.map((live) => live.client.list.mock.calls.length)).toEqual([0, 0, 1]);
@@ -422,7 +422,7 @@ describe("process-wide plugin registration (#86)", () => {
     expect(JSON.parse(publish.mock.calls[0][1].body)).toMatchObject({
       scope: "operator.approval.requested", data: { proposalId: "proposal" },
     });
-    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(6)); // No global loop tracker in map mode.
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(7)); // No global loop tracker in map mode.
     registrations[2].ws.stop();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -493,7 +493,7 @@ describe("process-wide plugin registration (#86)", () => {
     mocks.preflight.mockReturnValueOnce(pending.promise);
     await start();
     await vi.waitFor(() => expect(mocks.preflight).toHaveBeenCalledOnce());
-    expect(vi.getTimerCount()).toBe(6);
+    expect(vi.getTimerCount()).toBe(7);
     await start({ nodeUrl: undefined });
     expect(vi.getTimerCount()).toBe(1);
     pending.resolve({
@@ -573,7 +573,7 @@ describe("process-wide plugin registration (#86)", () => {
     await start();
     await ready();
     expect(publish).toHaveBeenCalledOnce();
-    expect(vi.getTimerCount()).toBe(6); // Map runtime, discovery, helpers, poller and entitlement.
+    expect(vi.getTimerCount()).toBe(7); // Map runtime, discovery, helpers, poller, entitlement and usage.
     replacement.emit(record);
     await vi.advanceTimersByTimeAsync(1);
     expect(publish).toHaveBeenCalledOnce();
