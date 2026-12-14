@@ -173,11 +173,11 @@ export class AgentIdentities {
       refCounts.set(refKey(entry), (refCounts.get(refKey(entry)) ?? 0) + 1);
     }
     const selectedEntries = entries.filter(([id]) => !selected || selected.has(id));
-    for (const [id, entry] of selectedEntries) {
+    await Promise.all(selectedEntries.map(async ([id, entry]) => {
       if (!active()) return;
       await this.prepareAgent(nodeUrl, id, entry, hostConfig, resolveSigner, active,
         didCounts.get(entry.did) === 1 && refCounts.get(refKey(entry)) === 1);
-    }
+    }));
   }
 
   private retire(id: string, config: AgentIdentityConfig) {
