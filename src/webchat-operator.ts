@@ -26,7 +26,7 @@ export function readGatewayOperator(readScope: ScopeReader): GatewayOperator | u
     const scope = readScope();
     const client = scope?.client;
     const internal = client?.internal;
-    if (!client || client.connect.role !== "operator"
+    if (client?.connect.role !== "operator"
       || internal?.authenticatedControlUi !== true || internal.authenticatedOperator !== true
       || internal.syntheticClient || internal.agentRuntimeIdentity || internal.agentToolCaller
       || !scope.hasCurrentClientAuthority) return;

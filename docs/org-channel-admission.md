@@ -52,8 +52,8 @@ An older host lacking this SDK seam fails closed; gateway config, sender names,
 
 The authentication projection and SDK export were inspected in the published
 `openclaw@2026.10.9` and `openclaw@2026.12.10` packages:
-`src/gateway/server/ws-connection/connect-admission.ts` (handshake admission),
-`connect-user-profile.ts` (paired-device source),
+`src/gateway/server/ws-connection/connect-session.ts` (handshake markers),
+`connect-operator-access.ts` (paired-device source),
 `src/gateway/server-methods.ts` (request scope),
 and `src/plugins/runtime/gateway-request-scope.types.ts` (SDK contract).
 In the 2026.10.9 distribution, the handshake markers and paired source are in

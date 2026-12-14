@@ -72,6 +72,53 @@ export function createChannelSpeakerResolver(
   };
 }
 
+interface IngressTurn {
+  identity: AgentIdentity;
+  agentId: string;
+  channel: string;
+  sessionKey?: string;
+  runId?: string;
+  messageId?: string;
+  sender?: string;
+}
+
+async function publishIngressSpeaker(deps: ChannelIngressDeps, turn: IngressTurn): Promise<void> {
+  const warn = deps.warn ?? console.warn;
+  const { identity, agentId, channel, sessionKey, runId, messageId, sender } = turn;
+  const account = { channel, channelUid: bounded(sender) ? sender : "" };
+  try {
+    const operator = channel === "webchat" ? deps.getGatewayOperator?.() : undefined;
+    if (channel === "webchat" && !operator) return;
+    operator?.assertCurrent();
+    const speaker = operator ? {
+      account: { channel: "webchat" }, status: "admitted",
+      did: identity.config.actAs, admitted: true, reason: null,
+      basis: "gateway_operator", ...operator.deviceId ? { deviceId: operator.deviceId } : {},
+    } : await deps.resolveSpeaker(agentId, account, deps.signal);
+    if (deps.signal.aborted || deps.getIdentity(agentId) !== identity) return;
+    const transport = createLoopTransport({
+      nodeUrl: deps.nodeUrl, did: identity.config.did, signer: identity.signer,
+      signal: deps.signal, fetchImpl: deps.fetchImpl,
+    });
+    // A progress observation, not model completion. A dispatch messageId is not a runId.
+    const request = await transport.sign("loop.progress", {
+      loopId: deriveLoopId(identity.config.did, "openclaw.session", sessionKey ?? runId ?? messageId!),
+      kind: "openclaw.session", principal: identity.config.actAs,
+      parentLoopId: null, refs: bounded(runId) ? { runId } : {}, state: "running",
+      ...bounded(messageId) ? { messageId } : {},
+      summary: "channel turn received", at: new Date((deps.now ?? Date.now)()).toISOString(),
+      agentId, speaker,
+    });
+    if (deps.signal.aborted || deps.getIdentity(agentId) !== identity) return;
+    operator?.assertCurrent();
+    const response = await transport.post(request);
+    await response.body?.cancel();
+    if (!response.ok) warn("[imajin-speaker] signed ingress record rejected");
+  } catch {
+    warn("[imajin-speaker] signed ingress record unavailable");
+  }
+}
+
 function parseResolution(body: unknown, account: Readonly<ChannelAccount>): SpeakerResolution | undefined {
   if (!body || typeof body !== "object" || Array.isArray(body)) return undefined;
   const { did, admitted, reason } = body as Record<string, unknown>;
@@ -143,6 +190,25 @@ async function resolveAdmission(deps: AdmissionDeps, agentId: string, account: C
   }
 }
 
+function admitOperatorTurn(
+  deps: AdmissionDeps, agentId: string, identity: AgentIdentity,
+  event: ChannelIngressEvent, ctx?: ChannelIngressContext,
+): ChannelIngressRefusal | undefined {
+  try {
+    const operator = deps.getGatewayOperator?.();
+    if (!operator) return refuseChannelTurn();
+    operator.assertCurrent();
+    // Receipt I/O must not make the host time out this admission hook.
+    // The ingress writer catches failures and rechecks authority before POST.
+    void deps.recordOperatorTurn?.(event, ctx).catch(() => {});
+    operator.assertCurrent();
+    if (!deps.signal.aborted && deps.getIdentity(agentId) === identity) return undefined;
+  } catch {
+    // Missing, revoked or unavailable operator authority is never permission.
+  }
+  return refuseChannelTurn();
+}
+
 /**
  * before_dispatch is the global hook for ordinary agent bindings. inbound_claim
  * is targeted to plugin-owned conversations and is not an admission middleware.
@@ -163,21 +229,7 @@ export function createChannelAdmissionHandler(deps: AdmissionDeps) {
     if (!identity?.config.actAs || identity.config.actAs === identity.config.did) return refuseChannelTurn();
     const channel = ctx?.channelId ?? event?.channel;
     if (!bounded(channel, 64)) return refuseChannelTurn();
-    if (channel === "webchat") {
-      try {
-        const operator = deps.getGatewayOperator?.();
-        if (!operator) return refuseChannelTurn();
-        operator.assertCurrent();
-        // Receipt I/O must not make the host time out this admission hook.
-        // The ingress writer catches failures and rechecks authority before POST.
-        void deps.recordOperatorTurn?.(event, ctx).catch(() => {});
-        operator.assertCurrent();
-        if (!deps.signal.aborted && deps.getIdentity(agentId) === identity) return undefined;
-      } catch {
-        // Missing, revoked or unavailable operator authority is never permission.
-      }
-      return refuseChannelTurn();
-    }
+    if (channel === "webchat") return admitOperatorTurn(deps, agentId, identity, event, ctx);
     const sender = ctx?.senderId ?? event?.senderId;
     try {
       const speaker = await resolveAdmission(deps, agentId, {
@@ -213,39 +265,9 @@ export function createChannelIngressHandler(deps: ChannelIngressDeps) {
         : "[imajin-speaker] ingress record unavailable: host runId required");
       return;
     }
-    const sender = ctx?.senderId ?? event?.senderId;
-    const account = { channel, channelUid: bounded(sender) ? sender : "" };
-    try {
-      const operator = channel === "webchat" ? deps.getGatewayOperator?.() : undefined;
-      if (channel === "webchat" && !operator) return;
-      operator?.assertCurrent();
-      const speaker = operator ? {
-        account: { channel: "webchat" }, status: "admitted",
-        did: identity.config.actAs, admitted: true, reason: null,
-        basis: "gateway_operator", ...operator.deviceId ? { deviceId: operator.deviceId } : {},
-      } : await deps.resolveSpeaker(agentId, account, deps.signal);
-      if (deps.signal.aborted || deps.getIdentity(agentId) !== identity) return;
-      const transport = createLoopTransport({
-        nodeUrl: deps.nodeUrl, did: identity.config.did, signer: identity.signer,
-        signal: deps.signal, fetchImpl: deps.fetchImpl,
-      });
-      // A progress observation on the session rail, not a completion of the model
-      // turn. Do not relabel the dispatch hook's messageId as a runId.
-      const request = await transport.sign("loop.progress", {
-        loopId: deriveLoopId(identity.config.did, "openclaw.session", sessionKey ?? runId ?? messageId!),
-        kind: "openclaw.session", principal: identity.config.actAs,
-        parentLoopId: null, refs: bounded(runId) ? { runId } : {}, state: "running",
-        ...bounded(messageId) ? { messageId } : {},
-        summary: "channel turn received", at: new Date((deps.now ?? Date.now)()).toISOString(),
-        agentId, speaker,
-      });
-      if (deps.signal.aborted || deps.getIdentity(agentId) !== identity) return;
-      operator?.assertCurrent();
-      const response = await transport.post(request);
-      await response.body?.cancel();
-      if (!response.ok) warn("[imajin-speaker] signed ingress record rejected");
-    } catch {
-      warn("[imajin-speaker] signed ingress record unavailable");
-    }
+    await publishIngressSpeaker(deps, {
+      identity, agentId, channel, sessionKey, runId, messageId,
+      sender: ctx?.senderId ?? event?.senderId,
+    });
   };
 }
