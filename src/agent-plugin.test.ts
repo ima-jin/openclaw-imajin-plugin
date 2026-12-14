@@ -379,6 +379,9 @@ describe("identity reload and retry (#178)", () => {
 
   it.each([true, false])("a failing reload stays closed without borrowing main (initially available: %s)", async (initiallyAvailable) => {
     const f = setup();
+    mocks.signer.mockImplementation(async (_config, _ref, did) => ({
+      did, publicKey: "ab".repeat(32), signChallenge: vi.fn(),
+    }));
     if (!initiallyAvailable) {
       mocks.signer.mockImplementation(async (_config, _ref, did) => {
         if (did.endsWith("artifact")) throw new Error("unavailable");
@@ -436,7 +439,7 @@ describe("identity reload and retry (#178)", () => {
       if (path.endsWith("/challenge")) {
         const { did } = JSON.parse(String(init?.body));
         challenges.push(did);
-        return Response.json({ challengeId: did, challenge: did });
+        return Response.json({ challengeId: did, challenge: did, expiresAt: new Date(Date.now() + 300_000).toISOString() });
       }
       if (path.endsWith("/verify")) {
         return Response.json({}, { headers: { "set-cookie": "session=fixture" } });
@@ -468,6 +471,10 @@ describe("identity reload and retry (#178)", () => {
     expect(challenges).toEqual(["did:imajin:artifact"]);
     expect(lookups).toHaveLength(31);
     expect(lookups.every((headers) => headers.get("x-acting-as") === (actAs ?? null))).toBe(true);
+    await vi.advanceTimersByTimeAsync(31 * 60_000);
+    await invoke();
+    expect(challenges).toEqual(["did:imajin:artifact", "did:imajin:artifact"]);
+    expect(mocks.sockets).toHaveLength(2);
     // A real service stop must still invalidate the retained tool and close IO once.
     await f.registry.stop();
     expect(() => before.execute()).toThrow("no longer active");

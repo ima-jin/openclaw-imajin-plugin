@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import type { SecretRef } from "openclaw/plugin-sdk/secret-input-runtime";
 import { ImajinClient, validateDid, type ImajinSigner } from "./client.js";
 import type { WsNotificationsConfig } from "./notification-injector.js";
@@ -142,6 +143,7 @@ export function agentNotifications(agentId: string, config: AgentIdentityConfig)
 export class AgentIdentities {
   private readonly identities = new Map<string, AgentIdentity>();
   private readonly diagnostics = new Map<string, { config: AgentIdentityConfig; warnings: string[] }>();
+  private readonly configurations = new Map<string, { nodeUrl: string; config: AgentIdentityConfig }>();
 
   async prepare(
     nodeUrl: string,
@@ -151,11 +153,20 @@ export class AgentIdentities {
     active = () => true,
     selected?: ReadonlySet<string>,
   ): Promise<void> {
-    if (!selected) this.clear();
     // Do not let two configured agents share a DID or reference accidentally.
     const didCounts = new Map<string, number>();
     const refCounts = new Map<string, number>();
     const entries = Object.entries(agents).filter(([id, entry]) => validAgentConfig(id, entry));
+    if (!selected) {
+      const validIds = new Set(entries.map(([id]) => id));
+      for (const id of this.diagnostics.keys()) {
+        if (!validIds.has(id)) {
+          this.identities.delete(id);
+          this.diagnostics.delete(id);
+          this.configurations.delete(id);
+        }
+      }
+    }
     const refKey = (entry: AgentIdentityConfig) => JSON.stringify([entry.keypair.source, entry.keypair.provider, entry.keypair.id]);
     for (const [, entry] of entries) {
       didCounts.set(entry.did, (didCounts.get(entry.did) ?? 0) + 1);
@@ -164,27 +175,48 @@ export class AgentIdentities {
     const selectedEntries = entries.filter(([id]) => !selected || selected.has(id));
     for (const [id, entry] of selectedEntries) {
       if (!active()) return;
-      this.identities.delete(id);
-      const diagnostic = { config: entry, warnings: [] as string[] };
-      this.diagnostics.set(id, diagnostic);
-      if (didCounts.get(entry.did) !== 1 || refCounts.get(refKey(entry)) !== 1) {
-        diagnostic.warnings.push("Identity DID or key reference is shared; authenticated tools disabled");
-        continue;
-      }
-      try {
-        const signer = await resolveWithDeadline(() => resolveSigner(hostConfig, entry.keypair, entry.did));
-        if (!active()) return;
-        this.identities.set(id, {
-          config: entry,
-          signer,
-          client: new ImajinClient({ nodeUrl, did: entry.did, actAs: entry.actAs, actAsHeader: "X-Acting-As", signer }),
-        });
-      } catch {
-        // Provider errors can contain secret values. Deliberately value-free.
-        if (!active()) return;
-        diagnostic.warnings.push("Identity keypair unavailable; authenticated tools disabled");
-        console.warn(`[imajin-plugin] agents.${id}: identity keypair unavailable (sealed reference resolution or validation failed); authenticated tools disabled`);
-      }
+      await this.prepareAgent(nodeUrl, id, entry, hostConfig, resolveSigner, active,
+        didCounts.get(entry.did) === 1 && refCounts.get(refKey(entry)) === 1);
+    }
+  }
+
+  private retire(id: string, config: AgentIdentityConfig) {
+    this.identities.delete(id);
+    this.configurations.delete(id);
+    const diagnostic = { config, warnings: [] as string[] };
+    this.diagnostics.set(id, diagnostic);
+    return diagnostic;
+  }
+
+  private async prepareAgent(
+    nodeUrl: string, id: string, entry: AgentIdentityConfig, hostConfig: unknown,
+    resolveSigner: typeof resolveAgentSigner, active: () => boolean, unique: boolean,
+  ): Promise<void> {
+    const previous = this.identities.get(id);
+    const unchanged = isDeepStrictEqual(this.configurations.get(id), { nodeUrl, config: entry });
+    if (!unchanged || !unique) this.retire(id, entry);
+    if (!unique) {
+      this.diagnostics.get(id)!.warnings.push("Identity DID or key reference is shared; authenticated tools disabled");
+      return;
+    }
+    try {
+      const signer = await resolveWithDeadline(() => resolveSigner(hostConfig, entry.keypair, entry.did));
+      if (!active()) return;
+      // Re-read/validate every time, but a new signer closure for the same
+      // verified key is not a new identity generation. Keep its session, bound
+      // tools, catalog and socket. Missing public-key proof never permits reuse.
+      if (unchanged && previous?.signer.publicKey && signer.did === entry.did
+        && signer.publicKey === previous.signer.publicKey) return;
+      const client = new ImajinClient({ nodeUrl, did: entry.did, actAs: entry.actAs, actAsHeader: "X-Acting-As", signer });
+      this.retire(id, entry);
+      this.identities.set(id, { config: entry, signer, client });
+      this.configurations.set(id, { nodeUrl, config: structuredClone(entry) });
+    } catch {
+      // A refused/unavailable re-read retires even a previously healthy identity.
+      // Provider errors can contain secret values. Deliberately value-free.
+      if (!active()) return;
+      this.retire(id, entry).warnings.push("Identity keypair unavailable; authenticated tools disabled");
+      console.warn(`[imajin-plugin] agents.${id}: identity keypair unavailable (sealed reference resolution or validation failed); authenticated tools disabled`);
     }
   }
 
@@ -221,5 +253,6 @@ export class AgentIdentities {
   clear(): void {
     this.identities.clear();
     this.diagnostics.clear();
+    this.configurations.clear();
   }
 }
