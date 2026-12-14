@@ -102,8 +102,10 @@ export const MIN_DISCOVERY_REFRESH_INTERVAL_MS = 10_000;
 export const IMAJIN_SYNTHETIC_API_KEY = "imajin-local-proxy";
 
 // Kernel limit contract: imajin.contextWindow / imajin.maxOutputTokens (imajin-ai PR #3557).
-const DEFAULT_CONTEXT_WINDOW = 128_000;
-const DEFAULT_MAX_TOKENS = 8192;
+// Unknown limits compact early rather than assuming a modern model's large window.
+const DEFAULT_CONTEXT_WINDOW = 16_384;
+const DEFAULT_MAX_TOKENS = 2_048;
+const warnedLimitModelIds = new Set<string>();
 const DEFAULT_CACHE_TTL_MS = 60_000;
 const FETCH_TIMEOUT_MS = 5_000;
 
@@ -114,8 +116,35 @@ export interface ImajinCatalogRowMetadata {
   credentialDid?: string;
   servable?: boolean;
   picked?: boolean;
+  contextWindow?: number | null;
+  maxOutputTokens?: number | null;
   /** Untrusted kernel rates in USD per 1,000,000 tokens; never per-token prices. */
   pricing?: { inputPer1M?: unknown; outputPer1M?: unknown } | null;
+}
+
+function catalogLimit(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function projectCatalogLimits(
+  id: string,
+  metadata: ImajinCatalogRowMetadata | undefined,
+  logger: Pick<ImajinDiscoveryLogger, "warn">,
+): Pick<ImajinRuntimeModel, "contextWindow" | "maxTokens"> {
+  const contextWindow = catalogLimit(metadata?.contextWindow);
+  const maxTokens = catalogLimit(metadata?.maxOutputTokens);
+  const limits = {
+    contextWindow: contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+    maxTokens: maxTokens ?? Math.min(DEFAULT_MAX_TOKENS, contextWindow ?? DEFAULT_CONTEXT_WINDOW),
+  };
+  if ((contextWindow === undefined || maxTokens === undefined) && !warnedLimitModelIds.has(id)) {
+    warnedLimitModelIds.add(id);
+    logger.warn(
+      `[imajin-plugin] model ${JSON.stringify(id)} has unknown/invalid kernel limits; ` +
+        `using contextWindow=${limits.contextWindow}, maxTokens=${limits.maxTokens} (conservative fallback)`,
+    );
+  }
+  return limits;
 }
 
 function catalogRate(value: unknown): number {
@@ -206,7 +235,7 @@ function catalogConnector(row: ImajinCatalogRow, connector?: string): string | u
 
 export function projectImajinCatalogRows(
   response: ImajinModelsListResponse | null | undefined,
-  logger?: Pick<ImajinDiscoveryLogger, "warn">,
+  logger: Pick<ImajinDiscoveryLogger, "warn"> = consoleLogger,
 ): ImajinRuntimeModel[] {
   const rows = Array.isArray(response?.data) ? (response!.data as ImajinCatalogRow[]) : [];
   const models: ImajinRuntimeModel[] = [];
@@ -228,8 +257,7 @@ export function projectImajinCatalogRows(
       reasoning: false,
       input: ["text"],
       cost: projectCatalogCost(row.imajin),
-      contextWindow: DEFAULT_CONTEXT_WINDOW,
-      maxTokens: DEFAULT_MAX_TOKENS,
+      ...projectCatalogLimits(id, row.imajin, logger),
       ...metadata,
       ...(connector ? { connector } : {}),
       ...(family ? { api: family.api } : {}),

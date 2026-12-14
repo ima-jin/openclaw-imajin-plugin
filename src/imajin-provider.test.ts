@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import {
   IMAJIN_CATALOG_INVALIDATION_SCOPES,
   IMAJIN_PROVIDER_ID,
@@ -38,6 +40,90 @@ const TWO_ROW_KERNEL_RESPONSE: ImajinModelsListResponse = {
 };
 
 describe("projectImajinCatalogRows", () => {
+  it("uses the merged kernel contract's per-row limits, not names, connectors or top-level guesses", () => {
+    const logger = { warn: vi.fn() };
+    const models = projectImajinCatalogRows({ object: "list", data: [
+      { id: "opaque-large", imajin: { connector: "anthropic", credentialDid: "did:imajin:org",
+        servable: true, picked: true, contextWindow: 200_000, maxOutputTokens: 64_000, pricing: null } },
+      { id: "opaque-small", imajin: { connector: "openai", servable: true, picked: false,
+        contextWindow: 8_192, maxOutputTokens: 1_024 }, contextWindow: 128_000, maxOutputTokens: 8_192 },
+      { id: "opaque-128k", imajin: { contextWindow: 128_000, maxOutputTokens: 4_096 } },
+    ] }, logger);
+    expect(models.map(({ id, contextWindow, maxTokens }) => ({ id, contextWindow, maxTokens }))).toEqual([
+      { id: "opaque-large", contextWindow: 200_000, maxTokens: 64_000 },
+      { id: "opaque-small", contextWindow: 8_192, maxTokens: 1_024 },
+      { id: "opaque-128k", contextWindow: 128_000, maxTokens: 4_096 },
+    ]);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { kind: "null", metadata: { contextWindow: null, maxOutputTokens: null } },
+    { kind: "omitted", metadata: {} },
+    { kind: "no-metadata", metadata: undefined },
+  ])("uses conservative limits and warns once per model across refreshes for $kind", async ({ kind, metadata }) => {
+    const logger = { info: vi.fn(), warn: vi.fn() };
+    const response = { data: [
+      { id: `fallback-${kind}-one`, imajin: metadata, contextWindow: 128_000, maxTokens: 8_192 },
+      { id: `fallback-${kind}-two`, imajin: metadata },
+    ] };
+    const fetcher = vi.fn().mockResolvedValue(response);
+    const cache = new ImajinCatalogCache(fetcher, 60_000, Date.now, logger);
+    const first = await cache.get();
+    expect(first.models.map(({ contextWindow, maxTokens }) => ({ contextWindow, maxTokens }))).toEqual([
+      { contextWindow: 16_384, maxTokens: 2_048 }, { contextWindow: 16_384, maxTokens: 2_048 },
+    ]);
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+    expect(logger.warn).toHaveBeenNthCalledWith(1,
+      `[imajin-plugin] model "fallback-${kind}-one" has unknown/invalid kernel limits; ` +
+      "using contextWindow=16384, maxTokens=2048 (conservative fallback)");
+    expect(logger.warn.mock.calls[1][0]).toContain(`"fallback-${kind}-two"`);
+    expect(await cache.get()).toBe(first);
+    cache.invalidate();
+    await cache.get();
+    fetcher.mockResolvedValueOnce({ data: [] });
+    await cache.refresh();
+    await cache.refresh();
+    // Agent caches share the process-local warning history, not their catalogs.
+    await new ImajinCatalogCache(fetcher, 60_000, Date.now, logger).refresh();
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+    fetcher.mockResolvedValue({ data: [{ id: `fallback-${kind}-one`,
+      imajin: { contextWindow: 32_768, maxOutputTokens: 4_096 } }] });
+    expect((await cache.refresh()).models[0]).toMatchObject({ contextWindow: 32_768, maxTokens: 4_096 });
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([null, undefined, 0, -1, 1.5, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1,
+    "128000", true, {}, []])("rejects invalid limit %# independently without discarding the valid limit", (limit) => {
+    for (const field of ["contextWindow", "maxOutputTokens"]) {
+      const logger = { warn: vi.fn() };
+      const metadata = { contextWindow: 1_024, maxOutputTokens: 512, [field]: limit };
+      const [model] = projectImajinCatalogRows({ data: [
+        { id: `invalid-limit-${field}-${String(limit).replace(/\s/g, "")}`, imajin: metadata },
+      ] } as ImajinModelsListResponse, logger);
+      expect(model).toMatchObject({
+        contextWindow: field === "contextWindow" ? 16_384 : 1_024,
+        maxTokens: field === "maxOutputTokens" ? 1_024 : 512,
+      });
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("keeps the first duplicate's limits and does not warn for unservable or unsupported rows", () => {
+    const logger = { warn: vi.fn() };
+    const models = projectImajinCatalogRows({ data: [
+      { id: "duplicate-limits", imajin: { contextWindow: 4_096, maxOutputTokens: 1_024 } },
+      { id: "duplicate-limits", imajin: { contextWindow: null, maxOutputTokens: null } },
+      { id: "unservable-limits", imajin: { servable: false } },
+      { id: "unsupported-limits", imajin: { connector: "unsupported" } },
+      { id: "*" },
+    ] }, logger);
+    expect(models).toHaveLength(1);
+    expect(models[0]).toMatchObject({ contextWindow: 4_096, maxTokens: 1_024 });
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn.mock.calls[0][0]).toContain("unknown inference connector");
+  });
+
   it("copies only kernel USD-per-million rates, preserving connector routing and omitting cache prices", () => {
     const models = projectImajinCatalogRows({ data: [{
       id: "opaque-priced-model", owned_by: "openai",
@@ -142,6 +228,23 @@ describe("projectImajinCatalogRows", () => {
     expect(projectImajinCatalogRows(undefined)).toEqual([]);
     expect(projectImajinCatalogRows({})).toEqual([]);
     expect(projectImajinCatalogRows({ data: "not-an-array" } as unknown as ImajinModelsListResponse)).toEqual([]);
+  });
+});
+
+// Evidence for the remaining label blocker: provider registration cannot change
+// this host-owned saved-profile display, even with human identity metadata.
+describe.skipIf(!process.env.OPENCLAW_PINNED_DIST)("OpenClaw 2026.12.1 saved auth-profile label", () => {
+  it.each(["Personal seat", "Organization seat"])("always exposes the profile id for %s", (displayName) => {
+    const source = readFileSync(join(process.env.OPENCLAW_PINNED_DIST!, "display-_lnk7MT7.mjs"), "utf8");
+    const start = source.indexOf("function resolveAuthProfileDisplayLabel(");
+    const end = source.indexOf("function formatAuthProfileOAuthLabel(", start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    const display = runInNewContext(`${source.slice(start, end)};resolveAuthProfileDisplayLabel`, {
+      resolveAuthProfileMetadata: () => ({ displayName }),
+    });
+    expect(display({ profileId: "imajin:manual", cfg: {}, store: { profiles: {} } }))
+      .toBe(`imajin:manual (${displayName})`);
   });
 });
 
@@ -380,10 +483,11 @@ describe("registerImajinProvider", () => {
     expect(result.provider.models).toHaveLength(2);
   });
 
-  it("retains prices through config, dynamic preparation, normalization, default alias and refresh", async () => {
+  it("retains prices and limits through config, dynamic preparation, normalization, default alias and refresh", async () => {
     const registerProvider = vi.fn();
     const fetcher = vi.fn().mockResolvedValue({ data: [{
       id: "priced-runtime", imajin: { connector: "anthropic", picked: true,
+        contextWindow: 200_000, maxOutputTokens: 64_000,
         pricing: { inputPer1M: 1.234, outputPer1M: 9.876 } },
     }] });
     const registered = registerImajinProvider({ registerProvider }, undefined, {
@@ -399,11 +503,15 @@ describe("registerImajinProvider", () => {
     ]) {
       expect(model.cost).toEqual({ input: 1.234, output: 9.876, cacheRead: 0, cacheWrite: 0 });
       expect(model.connector).toBe("anthropic");
+      expect(model).toMatchObject({ contextWindow: 200_000, maxTokens: 64_000 });
     }
     fetcher.mockResolvedValue({ data: [{ id: "priced-runtime", imajin: { connector: "anthropic" } }] });
     await registered.cache.refresh();
     expect((await provider.prepareDynamicModel({ modelId: "priced-runtime" })).cost)
       .toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+    expect(await provider.prepareDynamicModel({ modelId: "priced-runtime" }))
+      .toMatchObject({ contextWindow: 16_384, maxTokens: 2_048 });
+    expect(await provider.prepareDynamicModel({ modelId: "not-offered" })).toBeUndefined();
   });
 });
 
