@@ -47,6 +47,11 @@ declare module "openclaw/plugin-sdk/agent-runtime" {
   }): { ref: WakeModelRef; key: string } | { error: string };
 }
 
+/** Pinned OpenClaw 2026.12.1 embedding creation is agentDir-scoped. */
+declare module "openclaw/plugin-sdk/agent-scope-runtime" {
+  export function resolveAgentDir(config: unknown, agentId: string): string;
+}
+
 declare module "openclaw/plugin-sdk/plugin-entry" {
   export interface OpenClawPluginEntryDefinition {
     id: string;

@@ -5,6 +5,8 @@
   },
   "providers": ["imajin"],
   "contracts": {
+    "agentToolResultMiddleware": ["openclaw"],
+    "embeddingProviders": ["imajin-memory"],
     "tools": [
       "imajin_identity",
       "imajin_whoami",
@@ -292,6 +294,20 @@
       "inferProxyBaseUrl": {
         "type": "string",
         "description": "Base URL of the local kernel inference proxy the imajin OpenClaw model provider discovers its catalog from (#36). Defaults to http://127.0.0.1:8787/openai/v1. The effective model-list endpoint is `<this>/models` (OpenAI list shape, ima-jin/imajin-ai#2201); `GET /healthz` is probed at the proxy root."
+      },
+      "memoryEmbeddings": {
+        "type": "object",
+        "description": "Opt-in per-agent memory embeddings. Keys name agents entries. Render memory.search provider imajin-memory, the same explicit model, fallback none, and remote baseUrl matching inferProxyBaseUrl's OpenAI family plus non-secret apiKey imajin-local-proxy. See docs/memory-embeddings.md.",
+        "propertyNames": { "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["connector", "model"],
+          "properties": {
+            "connector": { "type": "string", "enum": ["openai", "xai", "zai", "deepseek", "groq", "together", "mistral", "fireworks", "openrouter"] },
+            "model": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}$" }
+          }
+        }
       },
       "mcpUrl": {
         "type": "string",
