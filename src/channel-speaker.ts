@@ -15,6 +15,10 @@ export interface ChannelAccount {
   readonly channelUid: string;
 }
 
+function sessionAgentId(sessionKey: unknown): string | undefined {
+  return typeof sessionKey === "string" ? /^agent:([a-z0-9][a-z0-9_-]{0,63}):/.exec(sessionKey)?.[1] : undefined;
+}
+
 export type SpeakerResolution = Readonly<{ account: Readonly<ChannelAccount> } & (
   | { status: "resolved"; did: string; admitted: boolean; reason: string | null }
   | { status: "unresolved"; did: null; admitted: false; reason:
@@ -221,7 +225,7 @@ export function createChannelAdmissionHandler(deps: AdmissionDeps) {
   };
   return async (event: ChannelIngressEvent, ctx?: ChannelIngressContext): Promise<ChannelIngressRefusal | undefined> => {
     const sessionKey = ctx?.sessionKey ?? event?.sessionKey;
-    const sessionAgent = typeof sessionKey === "string" ? /^agent:([a-z0-9][a-z0-9_-]{0,63}):/.exec(sessionKey)?.[1] : undefined;
+    const sessionAgent = sessionAgentId(sessionKey);
     const agentId = ctx?.agentId ?? sessionAgent;
     if (!agentId) return deps.requiresAdmission?.(undefined) ? refuseChannelTurn() : undefined;
     if (!requiresAdmission(agentId) && !(sessionAgent && requiresAdmission(sessionAgent))) return;
