@@ -101,6 +101,7 @@ export const MIN_DISCOVERY_REFRESH_INTERVAL_MS = 10_000;
  */
 export const IMAJIN_SYNTHETIC_API_KEY = "imajin-local-proxy";
 
+// Kernel limit contract: imajin.contextWindow / imajin.maxOutputTokens (imajin-ai PR #3557).
 const DEFAULT_CONTEXT_WINDOW = 128_000;
 const DEFAULT_MAX_TOKENS = 8192;
 const DEFAULT_CACHE_TTL_MS = 60_000;
