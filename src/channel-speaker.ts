@@ -74,6 +74,7 @@ export function createChannelSpeakerResolver(
 
 interface IngressTurn {
   identity: AgentIdentity;
+  principal: string;
   agentId: string;
   channel: string;
   sessionKey?: string;
@@ -84,7 +85,7 @@ interface IngressTurn {
 
 async function publishIngressSpeaker(deps: ChannelIngressDeps, turn: IngressTurn): Promise<void> {
   const warn = deps.warn ?? console.warn;
-  const { identity, agentId, channel, sessionKey, runId, messageId, sender } = turn;
+  const { identity, principal, agentId, channel, sessionKey, runId, messageId, sender } = turn;
   const account = { channel, channelUid: bounded(sender) ? sender : "" };
   try {
     const operator = channel === "webchat" ? deps.getGatewayOperator?.() : undefined;
@@ -92,7 +93,7 @@ async function publishIngressSpeaker(deps: ChannelIngressDeps, turn: IngressTurn
     operator?.assertCurrent();
     const speaker = operator ? {
       account: { channel: "webchat" }, status: "admitted",
-      did: identity.config.actAs, admitted: true, reason: null,
+      did: principal, admitted: true, reason: null,
       basis: "gateway_operator", ...operator.deviceId ? { deviceId: operator.deviceId } : {},
     } : await deps.resolveSpeaker(agentId, account, deps.signal);
     if (deps.signal.aborted || deps.getIdentity(agentId) !== identity) return;
@@ -103,7 +104,7 @@ async function publishIngressSpeaker(deps: ChannelIngressDeps, turn: IngressTurn
     // A progress observation, not model completion. A dispatch messageId is not a runId.
     const request = await transport.sign("loop.progress", {
       loopId: deriveLoopId(identity.config.did, "openclaw.session", sessionKey ?? runId ?? messageId!),
-      kind: "openclaw.session", principal: identity.config.actAs,
+      kind: "openclaw.session", principal,
       parentLoopId: null, refs: bounded(runId) ? { runId } : {}, state: "running",
       ...bounded(messageId) ? { messageId } : {},
       summary: "channel turn received", at: new Date((deps.now ?? Date.now)()).toISOString(),
@@ -266,7 +267,7 @@ export function createChannelIngressHandler(deps: ChannelIngressDeps) {
       return;
     }
     await publishIngressSpeaker(deps, {
-      identity, agentId, channel, sessionKey, runId, messageId,
+      identity, principal: identity.config.actAs, agentId, channel, sessionKey, runId, messageId,
       sender: ctx?.senderId ?? event?.senderId,
     });
   };

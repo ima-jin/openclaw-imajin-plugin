@@ -29,7 +29,7 @@ export function readGatewayOperator(readScope: ScopeReader): GatewayOperator | u
     if (client?.connect.role !== "operator"
       || internal?.authenticatedControlUi !== true || internal.authenticatedOperator !== true
       || internal.syntheticClient || internal.agentRuntimeIdentity || internal.agentToolCaller
-      || !scope.hasCurrentClientAuthority) return;
+      || !scope?.hasCurrentClientAuthority) return;
     const method = client.authPolicy?.authMethod;
     const deviceId = internal.operatorDeviceTokenIdentity?.deviceId;
     if (deviceId !== undefined && (!validDeviceId(deviceId) || deviceId !== client.connect.device?.id)) return;
