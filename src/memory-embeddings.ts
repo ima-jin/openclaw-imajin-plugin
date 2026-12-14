@@ -111,7 +111,8 @@ export function createMemoryEmbeddingAdapter(config: MemoryEmbeddingConfig, deps
             if (!deps.isActive() || deps.auth.identity(agentId) !== identity) throw new Error("Retired");
           };
           const texts = inputs.map((input) => typeof input === "string" ? input : input.text);
-          if (!texts.every((text) => typeof text === "string" && text.trim().length > 0)) {
+          if (texts.length > 2048 || Buffer.byteLength(JSON.stringify(texts), "utf8") > 1_000_000
+            || !texts.every((text) => typeof text === "string" && text.trim().length > 0)) {
             throw new Error("Invalid embedding input");
           }
           if (!texts.length) return [];
@@ -185,6 +186,8 @@ export function createMemorySearchFallback(config: MemoryEmbeddingConfig, deps: 
       const localSearch = cfg?.agents?.entries?.[agentId]?.memory?.search;
       if ((localSearch?.enabled ?? globalSearch?.enabled) === false
         || (localSearch?.provider ?? globalSearch?.provider) !== MEMORY_PROVIDER_ID) return;
+      const sources = localSearch?.sources ?? globalSearch?.sources;
+      if (Array.isArray(sources) && sources.length && !sources.includes("memory")) return;
       const results = await searchWorkspaceKeywords(deps.resolveWorkspace(cfg, agentId), event.args);
       if (!deps.isActive() || deps.auth.identity(agentId) !== identity) return;
       const result = {

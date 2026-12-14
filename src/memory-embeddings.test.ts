@@ -268,6 +268,44 @@ describe("memory fail-closed boundaries", () => {
     await expect(h.adapter.create(options)).rejects.toThrow();
     expect(h.fetcher).not.toHaveBeenCalled();
   });
+  it.each(["", " ", "x".repeat(1_000_001)])("rejects invalid text input %# before mint/egress", async (input) => {
+    const h = await memoryHarness();
+    await expect(h.created.provider.embed(input)).rejects.toThrow("embeddings unavailable");
+    expect(h.fetcher).not.toHaveBeenCalled();
+  });
+  it("rejects oversized batches and accepts empty batches without minting", async () => {
+    const h = await memoryHarness();
+    expect(await h.created.provider.embedBatch([])).toEqual([]);
+    await expect(h.created.provider.embedBatch(Array.from({ length: 2049 }, () => "pear"))).rejects.toThrow();
+    expect(h.fetcher).not.toHaveBeenCalled();
+  });
+  it.each(["ftp://example.invalid", "https://user@example.invalid", "https://example.invalid?query=x",
+    "https://example.invalid#fragment"])("rejects credential-bearing or malformed proxy configuration %#", async (inferProxyBaseUrl) => {
+    const h = await memoryHarness();
+    const config = { ...h.config, inferProxyBaseUrl };
+    const search = buildImajinMemorySearchConfig(config, choice);
+    await expect(createMemoryEmbeddingAdapter(config, h.deps).create({ ...h.options, ...search })).rejects.toThrow();
+    expect(h.fetcher).not.toHaveBeenCalled();
+  });
+  it("requires unambiguous agent directory ownership", async () => {
+    const h = await memoryHarness();
+    const adapter = createMemoryEmbeddingAdapter({ memoryEmbeddings: { agent: choice, other: choice } },
+      { ...h.deps, resolveAgentDir: () => "/agents/agent" });
+    await expect(adapter.create(h.options)).rejects.toThrow("unambiguous");
+  });
+  it("preserves unavailable status when identity is missing or the runtime retires", async () => {
+    const h = await memoryHarness();
+    h.removeIdentity();
+    expect(await h.fallback(h.event, h.ctx)).toBeUndefined();
+    const retired = await memoryHarness();
+    retired.retire();
+    expect(await retired.fallback(retired.event, retired.ctx)).toBeUndefined();
+  });
+  it("does not use workspace fallback for a session-only configured corpus", async () => {
+    const h = await memoryHarness();
+    Object.assign(h.hostConfig.memory.search, { sources: ["sessions"] });
+    expect(await h.fallback(h.event, h.ctx)).toBeUndefined();
+  });
   it.each([{}, { data: [] }, { data: [{ index: 1, embedding: [1] }] }, { data: [{ index: 0, embedding: [] }] },
     { data: [{ index: 0, embedding: ["bad"] }] }])("rejects malformed upstream vectors %#", async (body) => {
     const h = await memoryHarness();
