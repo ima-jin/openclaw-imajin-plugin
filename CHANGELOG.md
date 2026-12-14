@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Plugin service/catalog refresh lifecycle investigation tracked in #202.
 - **Breaking: singleton authority retired (#155).** Plugin boot requires an
   `agents` map and reports the exact manual migration path otherwise. Tools,
   wakes and gateway publishers use resolved sealed map identities only;
