@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- **Stable identity refresh (#202).** Revalidating unchanged sealed keys keeps
+  the existing identity generation, bound tools, catalog, session and socket
+  instead of replacing them every minute. Changed configuration/keys, failed
+  resolution and actual service disposal still retire the old generation.
 - **Breaking: singleton authority retired (#155).** Plugin boot requires an
   `agents` map and reports the exact manual migration path otherwise. Tools,
   wakes and gateway publishers use resolved sealed map identities only;

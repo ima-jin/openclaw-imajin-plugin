@@ -41,6 +41,105 @@ describe("sealed per-agent config", () => {
     expect(identities.status("main", false)).toBeUndefined();
   });
 
+  it("serializes sealed-provider reads and stops admitting reads after retirement", async () => {
+    const identities = new AgentIdentities();
+    let complete!: () => void;
+    let active = true;
+    const resolver = vi.fn(async (_config: unknown, _ref: unknown, did: string) => {
+      await new Promise<void>((resolve) => { complete = resolve; });
+      return { did, publicKey: "ab".repeat(32), signChallenge: vi.fn() };
+    });
+    const pending = identities.prepare("https://kernel.invalid",
+      { main: agent("main"), tenant: agent("tenant") }, {}, resolver, () => active);
+    await Promise.resolve();
+    expect(resolver).toHaveBeenCalledOnce();
+    active = false;
+    complete();
+    await pending;
+    expect(resolver).toHaveBeenCalledOnce();
+    expect([...identities.entries()]).toEqual([]);
+  });
+
+  it.each(["actAs", "keypair", "tools", "wsNotifications", "warp", "nodeUrl", "publicKey", "missingPublicKey"])(
+    "replaces the generation when %s changes, even for the same DID", async (change) => {
+      const identities = new AgentIdentities();
+      const entry = agent("tenant");
+      let publicKey: string | undefined = "ab".repeat(32);
+      const resolver = async () => ({ did: entry.did, publicKey, signChallenge: vi.fn() });
+      await identities.prepare("https://kernel.invalid", { tenant: entry }, {}, resolver);
+      const first = identities.get("tenant");
+      const diagnostic = identities.diagnostic("tenant");
+      // Mutate in place to prove comparison uses a detached config snapshot.
+      if (change === "actAs") entry.actAs = undefined;
+      if (change === "keypair") entry.keypair.id = "replacement";
+      if (change === "tools") entry.tools = [];
+      if (change === "wsNotifications") entry.wsNotifications = { targetSession: "replacement" };
+      if (change === "warp") entry.warp = { usdPerCredit: 0.02 };
+      if (change === "publicKey") publicKey = "cd".repeat(32);
+      if (change === "missingPublicKey") publicKey = undefined;
+      await identities.prepare(change === "nodeUrl" ? "https://other.invalid" : "https://kernel.invalid",
+        { tenant: entry }, {}, resolver);
+      expect(identities.get("tenant")).toBeDefined();
+      expect(identities.get("tenant")).not.toBe(first);
+      expect(identities.diagnostic("tenant")).not.toBe(diagnostic);
+    },
+  );
+
+  it.each(["removed", "invalid", "sharedDid", "sharedRef"])("retires a previously healthy identity when %s", async (change) => {
+    const identities = new AgentIdentities();
+    const entry = agent("tenant");
+    const resolver = async () => ({ did: entry.did, publicKey: "ab".repeat(32), signChallenge: vi.fn() });
+    await identities.prepare("https://kernel.invalid", { tenant: entry }, {}, resolver);
+    const agents: Record<string, AgentIdentityConfig> = { tenant: entry };
+    if (change === "removed") delete agents.tenant;
+    if (change === "invalid") entry.did = "invalid";
+    if (change === "sharedDid") agents.other = { ...agent("other"), did: entry.did };
+    if (change === "sharedRef") agents.other = { ...agent("other"), keypair: entry.keypair };
+    await identities.prepare("https://kernel.invalid", agents, {}, resolver);
+    expect(identities.get("tenant")).toBeUndefined();
+    expect([...identities.entries()]).toEqual([]);
+  });
+
+  it("never reuses a matching public key returned for another DID", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const identities = new AgentIdentities();
+    const entry = agent("tenant");
+    const signer = { did: entry.did, publicKey: "ab".repeat(32), signChallenge: vi.fn() };
+    await identities.prepare("https://kernel.invalid", { tenant: entry }, {}, async () => signer);
+    await identities.prepare("https://kernel.invalid", { tenant: entry }, {},
+      async () => ({ ...signer, did: "did:imajin:foreign" }));
+    expect(identities.get("tenant")).toBeUndefined();
+    expect(identities.unresolved()).toEqual(new Set(["tenant"]));
+  });
+
+  it("retains a validated identity during an unchanged re-read, then retires it on a bounded timeout", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const identities = new AgentIdentities();
+      const entry = agent("tenant");
+      const signer = { did: entry.did, publicKey: "ab".repeat(32), signChallenge: vi.fn() };
+      await identities.prepare("https://kernel.invalid", { tenant: entry }, {}, async () => signer);
+      const first = identities.get("tenant");
+      const diagnostic = identities.diagnostic("tenant");
+      let complete!: (value: typeof signer) => void;
+      const pending = identities.prepare("https://kernel.invalid", { tenant: entry }, {},
+        () => new Promise((resolve) => { complete = resolve; }));
+      expect(identities.get("tenant")).toBe(first);
+      expect(identities.diagnostic("tenant")).toBe(diagnostic);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await pending;
+      expect(identities.get("tenant")).toBeUndefined();
+      expect(identities.diagnostic("tenant")).not.toBe(diagnostic);
+      expect(identities.unresolved()).toEqual(new Set(["tenant"]));
+      complete(signer);
+      await Promise.resolve();
+      expect(identities.get("tenant")).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     "inline-is-not-a-reference", null, {}, [], { source: "env", provider: "sealed", id: "key" },
     { source: "file", provider: "sealed", id: "key" },
@@ -155,7 +254,8 @@ describe("sealed per-agent config", () => {
     const first = identities.get("tenant")!;
     expect(first.config.actAs).toBe(actAs);
     await identities.prepare("https://kernel.invalid", { tenant: entry }, {});
-    expect(identities.get("tenant")!.signer).not.toBe(first.signer);
+    expect(identities.get("tenant")).toBe(first);
+    expect(sdk.resolve).toHaveBeenCalledTimes(2);
     for (const replacement of [{ ...raw, did: "did:imajin:foreign" }, { ...raw, privateKey: "" }]) {
       sdk.resolve.mockResolvedValue(new Map([["ref", replacement]]));
       await identities.prepare("https://kernel.invalid", { tenant: entry }, {});

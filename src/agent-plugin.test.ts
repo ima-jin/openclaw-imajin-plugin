@@ -3,6 +3,7 @@ import type { WsServiceConfig } from "./ws-service.js";
 import type { WsNotificationsConfig } from "./notification-injector.js";
 import { AGENT_TOOL_NAMES, type AgentIdentityConfig } from "./agent-identities.js";
 import { beginRegistration } from "./registration-lifecycle.js";
+import { PluginServiceRuntime } from "./plugin-service-runtime.js";
 import { ImajinClient } from "./client.js";
 import { randomUUID } from "node:crypto";
 import { AgentInferenceAuth } from "./inference-auth.js";
@@ -283,7 +284,7 @@ describe("registered Control UI webchat admission", () => {
 });
 
 describe("identity reload and retry (#178)", () => {
-  function setup(actAs?: string) {
+  function setup(actAs?: string, refreshIntervalMs = 0) {
     vi.useFakeTimers();
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "info").mockImplementation(() => {});
@@ -296,7 +297,7 @@ describe("identity reload and retry (#178)", () => {
     const registry = register({
       nodeUrl: "https://kernel.invalid", gatewayAgent: "main",
       agents: { main: agent("main"), artifact: { ...agent("artifact"), actAs } },
-      modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
+      modelDiscovery: { refreshIntervalMs }, loops: { enabled: false }, attestation: { enabled: false },
     }, "full", { config: { current: () => snapshot } });
     return { registry, reload: () => { snapshot = { secrets: { providers: {} } }; },
       tools: () => registry.agentTools({ agentId: "artifact" }),
@@ -378,6 +379,9 @@ describe("identity reload and retry (#178)", () => {
 
   it.each([true, false])("a failing reload stays closed without borrowing main (initially available: %s)", async (initiallyAvailable) => {
     const f = setup();
+    mocks.signer.mockImplementation(async (_config, _ref, did) => ({
+      did, publicKey: "ab".repeat(32), signChallenge: vi.fn(),
+    }));
     if (!initiallyAvailable) {
       mocks.signer.mockImplementation(async (_config, _ref, did) => {
         if (did.endsWith("artifact")) throw new Error("unavailable");
@@ -421,18 +425,60 @@ describe("identity reload and retry (#178)", () => {
     await f.registry.stop();
   });
 
-  it("refreshes healthy generations when the host retains the same snapshot on reload", async () => {
-    const f = setup();
+  it.each([undefined, "did:imajin:business"])("keeps bound tools, sockets and sessions across 30 minutes of catalog/identity refreshes, acting as %s", async (actAs) => {
+    const f = setup(actAs, 60_000);
+    mocks.signer.mockImplementation(async (_config, _ref, did) => ({
+      did, publicKey: did.endsWith("main") ? "ab".repeat(32) : "cd".repeat(32),
+      signChallenge: async () => "fixture-signature",
+    }));
+    const challenges: string[] = [];
+    const lookups: Headers[] = [];
+    const discoveries = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith("/challenge")) {
+        const { did } = JSON.parse(String(init?.body));
+        challenges.push(did);
+        return Response.json({ challengeId: did, challenge: did, expiresAt: new Date(Date.now() + 300_000).toISOString() });
+      }
+      if (path.endsWith("/verify")) {
+        return Response.json({}, { headers: { "set-cookie": "session=fixture" } });
+      }
+      if (path.includes("/lookup/")) {
+        lookups.push(new Headers(init?.headers));
+        return Response.json({ did: "did:imajin:lookup" });
+      }
+      discoveries();
+      return Response.json({ data: [{ id: "fixture-model", imajin: { connector: "openai" } }] });
+    }));
     await f.registry.start();
+    const owner = PluginServiceRuntime.owner();
     const before = f.tool();
-    await vi.advanceTimersByTimeAsync(59_999);
-    expect(mocks.signer).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(mocks.signer).toHaveBeenCalledTimes(4);
-    expect(() => before.execute()).toThrow("no longer active");
-    expect(f.tools()).toHaveLength(AGENT_TOOL_NAMES.length);
-    expect(mocks.sockets).toHaveLength(4);
+    const invoke = () => before.execute("lookup", { action: "lookup", query: "did:imajin:lookup" });
+    await invoke();
+    for (let minute = 0; minute < 30; minute++) {
+      // Both identical and replaced host snapshots revalidate the sealed key.
+      if (minute % 2) f.reload();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(PluginServiceRuntime.owner()).toBe(owner);
+      expect(mocks.sockets).toHaveLength(2);
+      expect(mocks.sockets.every((socket) => socket.stop.mock.calls.length === 0)).toBe(true);
+      expect((await invoke()).details.did).toBe("did:imajin:lookup");
+      expect(await mocks.sockets[1].config.authenticate?.()).toBe("session=fixture");
+    }
+    expect(discoveries.mock.calls.length).toBeGreaterThanOrEqual(60);
+    expect(mocks.signer.mock.calls.length).toBeGreaterThanOrEqual(60);
+    expect(challenges).toEqual(["did:imajin:artifact"]);
+    expect(lookups).toHaveLength(31);
+    expect(lookups.every((headers) => headers.get("x-acting-as") === (actAs ?? null))).toBe(true);
+    await vi.advanceTimersByTimeAsync(31 * 60_000);
+    await invoke();
+    expect(challenges).toEqual(["did:imajin:artifact", "did:imajin:artifact"]);
+    expect(mocks.sockets).toHaveLength(2);
+    // A real service stop must still invalidate the retained tool and close IO once.
     await f.registry.stop();
+    expect(() => before.execute()).toThrow("no longer active");
+    expect(mocks.sockets.every((socket) => socket.stop.mock.calls.length === 1)).toBe(true);
   });
 
   it("does not resurrect a late resolver result after stop", async () => {
