@@ -152,6 +152,28 @@ declare module "openclaw/plugin-sdk/secret-ref-runtime" {
  * `dist/client-D1Hy9mgm.d.ts` (`GatewayClientOptions`) and
  * `dist/auth-resolve-*.mjs` (`src/gateway/auth-resolve.ts`) — not guessed.
  */
+declare module "openclaw/plugin-sdk/plugin-runtime" {
+  /** Minimal server-owned request scope, verified against 2026.10.9/2026.12.10. */
+  export function getPluginRuntimeGatewayRequestScope(): {
+    signal?: AbortSignal;
+    hasCurrentClientAuthority?: () => boolean;
+    client?: {
+      connect: { role?: string; device?: { id: string } };
+      authPolicy?: { authMethod?: string };
+      internal?: {
+        authenticatedControlUi?: boolean;
+        authenticatedOperator?: boolean;
+        syntheticClient?: boolean;
+        agentRuntimeIdentity?: unknown;
+        agentToolCaller?: unknown;
+        operatorDeviceTokenIdentity?: { deviceId: string } | null;
+      };
+      connectionSignal?: AbortSignal;
+      invalidated?: boolean;
+    } | null;
+  } | undefined;
+}
+
 declare module "openclaw/plugin-sdk/gateway-runtime" {
   export interface GatewayClientEvent {
     event: string;

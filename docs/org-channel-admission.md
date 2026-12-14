@@ -7,7 +7,7 @@ for now. There is no per-channel grant or plugin-side member list.
 
 ## Admission contract
 
-For an org-assigned agent, the global `before_dispatch` hook calls
+For an org-assigned agent on Telegram, WhatsApp or Signal, the global `before_dispatch` hook calls
 `POST /auth/api/channel-link/speaker` with `{channel, channelUid}`. `channelUid`
 is the current message's sender ID, never its group ID, username or display name.
 Auth is the selected bot's own per-agent inference app+JWT, with
@@ -28,6 +28,49 @@ removing a member changes the next message's answer without any OpenClaw
 sender-list edit. Presence and agent identities are never admitted as speakers.
 Personal agents without an org `actAs` (or acting as their own DID) are unchanged.
 Cron, heartbeat and wake runs do not enter this channel hook.
+
+### Control UI webchat: the authenticated operator is the box owner
+
+For a box agent whose `actAs` differs from its own `did`, a webchat turn is
+admitted as that configured **acting owner** (personal or org DID), not the
+signed-in profile or a client-claimed DID. It never calls the kernel
+channel-link resolver. Other channels still require its per-message answer.
+
+Authentication comes only from the host's in-process
+`getPluginRuntimeGatewayRequestScope` export in
+`openclaw/plugin-sdk/plugin-runtime`, not the inbound event or hook context.
+The reader requires the server-stamped `internal.authenticatedControlUi` and
+`internal.authenticatedOperator` markers, operator role, and a live
+`hasCurrentClientAuthority()` guard. A gateway-token-authenticated connection
+qualifies directly. Other recognized authentication methods (device token,
+password, Tailscale, trusted proxy) require the handshake-verified
+`internal.operatorDeviceTokenIdentity`, matching the connection's device ID.
+Synthetic/plugin/tool callers, missing evidence, unknown auth methods, revoked
+authority, invalidated connections and aborted transports do not qualify.
+An older host lacking this SDK seam fails closed; gateway config, sender names,
+`commandAuthorized`, and wire device/auth claims are never substitutes.
+
+The authentication projection and SDK export were inspected in the published
+`openclaw@2026.10.9` and `openclaw@2026.12.10` packages:
+`src/gateway/server/ws-connection/connect-admission.ts` (handshake admission),
+`connect-user-profile.ts` (paired-device source),
+`src/gateway/server-methods.ts` (request scope),
+and `src/plugins/runtime/gateway-request-scope.types.ts` (SDK contract).
+In the 2026.10.9 distribution, the handshake markers and paired source are in
+`message-handler-a7VR9SDC.mjs` around lines 3141–3180; the request scope is in
+`server-methods-BgKN9CSB.mjs` around lines 189–199.
+
+At `before_dispatch`, authenticated webchat also starts a best-effort signed
+`loop.progress` receipt. Its `speaker` has `account.channel: "webchat"`,
+`status: "admitted"`, `did: <actAs>`, `admitted: true`,
+`basis: "gateway_operator"` and the verified `deviceId` when present.
+There is **no** channel-link `channelUid` or kernel `status: "resolved"`.
+The receipt uses the host's `messageId` as a payload extension and leaves
+`refs` empty when the host does not supply a `runId`; it never invents a run ID.
+The targeted ingress hook uses `refs.runId` when the host supplies one.
+Authority and runtime identity are rechecked before publication. Receipt I/O
+does not delay admission or risk a host hook timeout; failures remain safely
+logged, as for other loop publishing.
 
 The Telegram `dmPolicy`, group ID allowlist and mention requirement still apply
 first. They may silently drop spam/unknown chats before any kernel call, but
@@ -134,7 +177,7 @@ published 2026.10.9 host, `inbound_claim` runs only for plugin-owned conversatio
 returning no claim there is terminal, not a middleware continuation. Do not
 configure the Artifact group as a plugin-owned conversation.
 
-The existing #156 signed `loop.progress` receipt handler remains unchanged,
+For Telegram, WhatsApp and Signal, the existing #156 signed `loop.progress` receipt path remains unchanged,
 but the host does not call that targeted hook for ordinary agent bindings.
 The global `before_dispatch` context also omits `runId`. Therefore this change
 does **not** claim that ordinary group turns have #156's run-correlated speaker

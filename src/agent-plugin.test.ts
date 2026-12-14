@@ -6,6 +6,7 @@ import { beginRegistration } from "./registration-lifecycle.js";
 import { ImajinClient } from "./client.js";
 import { randomUUID } from "node:crypto";
 import { AgentInferenceAuth } from "./inference-auth.js";
+import * as hostRuntime from "openclaw/plugin-sdk/plugin-runtime";
 
 const mocks = vi.hoisted(() => ({
   signer: vi.fn(),
@@ -164,6 +165,120 @@ describe("registered org channel admission", () => {
       channelId: "telegram", senderId: "12345", sessionKey: "global",
     }))).toContainEqual({ handled: true, text: expect.stringContaining("could not admit") });
     await registry.stop();
+  });
+});
+
+describe("registered Control UI webchat admission", () => {
+  function setup(actAs: string, authenticated: boolean, device = true) {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(AgentInferenceAuth.prototype, "credential").mockResolvedValue({
+      token: "fixture-inference", expiresAt: Date.now() + 600_000,
+    });
+    mocks.signer.mockImplementation(async (_config, _ref, did) => ({
+      did, publicKey: "ab".repeat(32), signChallenge: async () => "cd".repeat(64),
+    }));
+    const current = vi.fn(() => authenticated);
+    vi.spyOn(hostRuntime, "getPluginRuntimeGatewayRequestScope").mockImplementation(() => ({
+      hasCurrentClientAuthority: current,
+      client: {
+        connect: { role: "operator", ...device ? { device: { id: "control-device" } } : {} },
+        authPolicy: { authMethod: device ? "device-token" : "token" },
+        internal: {
+          authenticatedControlUi: authenticated, authenticatedOperator: authenticated,
+          ...device ? { operatorDeviceTokenIdentity: { deviceId: "control-device" } } : {},
+        },
+      },
+    }));
+    const wire: Array<{ path: string; body: any }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const path = new URL(url).pathname;
+      wire.push({ path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      return path.endsWith("/speaker")
+        ? Response.json({ did: "did:imajin:member", admitted: false, reason: "not_member" })
+        : Response.json({ data: [] });
+    }));
+    const registry = register({
+      nodeUrl: "https://kernel.invalid", gatewayAgent: "artifact",
+      agents: { artifact: { ...agent("artifact"), actAs } },
+      modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
+    });
+    const context = { channelId: "webchat", sessionKey: "agent:artifact:main", messageId: "host-message" };
+    return { registry, wire, context, current };
+  }
+
+  it.each(["did:imajin:ryan", "did:imajin:business"])(
+    "continues to the model as the configured acting owner %s and signs an honest receipt", async (actAs) => {
+      const f = setup(actAs, true);
+      await f.registry.start();
+      f.wire.length = 0;
+      const model = vi.fn(() => "model reply");
+      const results = await Promise.all(f.registry.emit("before_dispatch", {
+        channel: "webchat", senderId: "not-a-kernel-speaker",
+        ...{ did: "did:imajin:wrong-personal-session", actingAs: "did:imajin:wrong-org" },
+      }, f.context));
+      if (!results.some((r: any) => r?.handled)) model();
+      expect(model).toHaveReturnedWith("model reply");
+      await vi.waitFor(() => expect(f.wire.filter((r) => r.path === "/api/loops")).toHaveLength(1));
+      expect(f.wire.some((r) => r.path.endsWith("/speaker"))).toBe(false);
+      const record = f.wire.find((r) => r.path === "/api/loops")!.body;
+      expect(record).toMatchObject({
+        publisherDid: "did:imajin:artifact",
+        payload: {
+          principal: actAs, messageId: "host-message", refs: {},
+          speaker: {
+            account: { channel: "webchat" }, status: "admitted", did: actAs,
+            admitted: true, basis: "gateway_operator", deviceId: "control-device",
+          },
+        },
+      });
+      expect(record.payload.speaker.account).not.toHaveProperty("channelUid");
+      expect(record.payload.speaker.status).not.toBe("resolved");
+      expect(record.payload.refs).not.toHaveProperty("runId");
+      await f.registry.stop();
+    },
+  );
+
+  it("admits gateway token auth without fabricating a device ID", async () => {
+    const f = setup("did:imajin:ryan", true, false);
+    await f.registry.start();
+    expect(await Promise.all(f.registry.emit("before_dispatch", {}, f.context))).toEqual([undefined]);
+    await vi.waitFor(() => expect(f.wire.some((r) => r.path === "/api/loops")).toBe(true));
+    expect(f.wire.find((r) => r.path === "/api/loops")!.body.payload.speaker).not.toHaveProperty("deviceId");
+    await f.registry.stop();
+  });
+
+  it.each(["unauthenticated", "missing-scope", "revoked"])("refuses %s webchat despite spoofed auth fields", async (failure) => {
+    const f = setup("did:imajin:business", failure !== "unauthenticated");
+    if (failure === "missing-scope") vi.mocked(hostRuntime.getPluginRuntimeGatewayRequestScope).mockReturnValue(undefined);
+    if (failure === "revoked") f.current.mockReturnValue(false);
+    await f.registry.start();
+    f.wire.length = 0;
+    const spoof = {
+      authenticated: true, authenticatedControlUi: true, operatorAuth: true, senderIsOwner: true,
+      commandAuthorized: true, deviceId: "claimed-device", authMethod: "token",
+    };
+    const results = await Promise.all(f.registry.emit("before_dispatch", {
+      channel: "webchat", ...spoof,
+    }, { ...f.context, ...spoof }));
+    expect(results).toContainEqual({ handled: true, text: expect.stringContaining("could not admit") });
+    expect(f.wire).toEqual([]);
+    await f.registry.stop();
+  });
+
+  it.each(["telegram", "whatsapp", "signal"])("still requires the kernel membership answer for %s, even under operator scope", async (channelId) => {
+    const f = setup("did:imajin:business", true);
+    await f.registry.start();
+    f.wire.length = 0;
+    const results = await Promise.all(f.registry.emit("before_dispatch", {}, {
+      ...f.context, channelId, senderId: "unlinked-member",
+    }));
+    expect(results).toContainEqual({ handled: true, text: expect.stringContaining("could not admit") });
+    expect(f.wire).toEqual([{
+      path: "/auth/api/channel-link/speaker", body: { channel: channelId, channelUid: "unlinked-member" },
+    }]);
+    await f.registry.stop();
   });
 });
 

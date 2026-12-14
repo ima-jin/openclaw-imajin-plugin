@@ -28,6 +28,7 @@ import { AgentMcpAuth, registerMcpCallerGuard } from "./mcp-auth.js";
 import { createChannelAdmissionHandler, createChannelIngressHandler } from "./channel-speaker.js";
 import { IdentityRefresh } from "./identity-refresh.js";
 import { RegistrationLifecycle } from "./registration-lifecycle.js";
+import { createGatewayOperatorReader } from "./webchat-operator.js";
 
 interface AgentToolContext extends CardContext {
   runId?: string;
@@ -131,6 +132,15 @@ export function registerAgentPlugin(api: any, config: {
     if (!lifecycle.active) return;
     const ingressAbort = new AbortController();
     lifecycle.add(() => ingressAbort.abort());
+    const getGatewayOperator = await createGatewayOperatorReader();
+    if (!lifecycle.active) return;
+    const ingress = createChannelIngressHandler({
+      nodeUrl: config.nodeUrl,
+      getIdentity: (agentId) => identities.get(agentId),
+      resolveSpeaker: provider.resolveSpeaker,
+      signal: ingressAbort.signal,
+      getGatewayOperator,
+    });
     on("before_dispatch", createChannelAdmissionHandler({
       getIdentity: (agentId) => identities.get(agentId),
       requiresAdmission: (agentId) => {
@@ -140,13 +150,10 @@ export function registerAgentPlugin(api: any, config: {
       },
       resolveSpeaker: provider.resolveSpeaker,
       signal: ingressAbort.signal,
+      getGatewayOperator,
+      recordOperatorTurn: ingress,
     }), { name: "imajin-speaker:admission" });
-    on("inbound_claim", createChannelIngressHandler({
-      nodeUrl: config.nodeUrl,
-      getIdentity: (agentId) => identities.get(agentId),
-      resolveSpeaker: provider.resolveSpeaker,
-      signal: ingressAbort.signal,
-    }), { name: "imajin-speaker:ingress" });
+    on("inbound_claim", ingress, { name: "imajin-speaker:ingress" });
     const selected = typeof config.gatewayAgent === "string" ? identities.get(config.gatewayAgent) : undefined;
     if (!selected) warnGateway("missing or unresolvable gatewayAgent");
     const resources = new Map<string, { identity: AgentIdentity; lifecycle: RegistrationLifecycle }>();
