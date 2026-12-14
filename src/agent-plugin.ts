@@ -29,6 +29,7 @@ import { createChannelAdmissionHandler, createChannelIngressHandler } from "./ch
 import { IdentityRefresh } from "./identity-refresh.js";
 import { RegistrationLifecycle } from "./registration-lifecycle.js";
 import { createGatewayOperatorReader } from "./webchat-operator.js";
+import { registerImajinMemory, type MemoryEmbeddingChoice } from "./memory-embeddings.js";
 
 interface AgentToolContext extends CardContext {
   runId?: string;
@@ -65,6 +66,7 @@ export function registerAgentPlugin(api: any, config: {
   approvalBridge?: ApprovalBridgeSettings;
   sessionCommands?: SessionCommandsSettings;
   inferProxyBaseUrl?: string;
+  memoryEmbeddings?: Record<string, MemoryEmbeddingChoice>;
   modelDiscovery?: ImajinModelDiscoveryConfig;
   mcpUrl?: string;
   loops?: LoopsConfig;
@@ -108,7 +110,7 @@ export function registerAgentPlugin(api: any, config: {
     getConfig: () => api.runtime?.config?.current?.() ?? api.config ?? {},
   });
   const runtime = new PluginServiceRuntime(api.registrationMode, async (lifecycle, on) => {
-    lifecycle.add(() => { retired = true; identityGeneration++; provider.clearAuth(); mcpAuth.clear(); identities.clear(); preparing = undefined; senders.clear(); sockets.clear(); gatewayIdentity = undefined; });
+    lifecycle.add(() => { retired = true; identityGeneration++; provider.clearAuth(); memory.clear(); mcpAuth.clear(); identities.clear(); preparing = undefined; senders.clear(); sockets.clear(); gatewayIdentity = undefined; });
     on("before_model_resolve", defaultRouter.beforeModelResolve, { name: "imajin-default:model" });
     on("before_agent_run", defaultRouter.beforeAgentRun, { name: "imajin-default:gate" });
     on("agent_end", defaultRouter.onAgentEnd, { name: "imajin-default:end" });
@@ -262,6 +264,10 @@ export function registerAgentPlugin(api: any, config: {
     await syncResources();
     startDiscovery();
     refresh.start();
+  });
+  const memory = registerImajinMemory(api, config, {
+    getIdentity: (agentId) => identities.get(agentId), prepareIdentities,
+    isActive: () => !retired && PluginServiceRuntime.owner() === runtime,
   });
   runtime.agentTools = (ctx: AgentToolContext) => {
     const diagnostic = identities.diagnostic(ctx.agentId);
