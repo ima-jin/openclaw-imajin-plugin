@@ -3,6 +3,7 @@ import { generateKeyPairSync, sign, verify } from "node:crypto";
 import type { AgentIdentity } from "./agent-identities.js";
 import { ImajinClient } from "./client.js";
 import { canonicalize } from "./approval-bridge.js";
+import type { GatewayOperator } from "./webchat-operator.js";
 import {
   CHANNEL_SPEAKER_PATH, createChannelAdmissionHandler, createChannelIngressHandler, createChannelSpeakerResolver,
   type ChannelIngressContext,
@@ -11,7 +12,7 @@ import {
 const account = { channel: "telegram", channelUid: "12345" };
 const linked = { did: "did:imajin:human", admitted: true, reason: null };
 
-function fixture(actAs: string | undefined = "did:imajin:org") {
+function fixture(actAs: string | undefined = "did:imajin:org", getGatewayOperator?: () => GatewayOperator | undefined) {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const signer = {
     did: "did:imajin:bot",
@@ -38,15 +39,16 @@ function fixture(actAs: string | undefined = "did:imajin:org") {
     return Response.json({ ok: true });
   });
   const abort = new AbortController();
-  const admission = createChannelAdmissionHandler({
-    getIdentity: (id) => id === "bot" ? current : undefined,
-    requiresAdmission: (id) => (id === undefined || id === "bot") && Boolean(identity.config.actAs && identity.config.actAs !== identity.config.did),
-    resolveSpeaker: resolve, signal: abort.signal,
-  });
   const warn = vi.fn();
   const handler = createChannelIngressHandler({
     nodeUrl: "https://kernel.invalid", getIdentity: (id) => id === "bot" ? current : undefined,
     resolveSpeaker: resolve, signal: abort.signal, fetchImpl: post, warn,
+    getGatewayOperator,
+  });
+  const admission = createChannelAdmissionHandler({
+    getIdentity: (id) => id === "bot" ? current : undefined,
+    requiresAdmission: (id) => (id === undefined || id === "bot") && Boolean(identity.config.actAs && identity.config.actAs !== identity.config.did),
+    resolveSpeaker: resolve, signal: abort.signal, getGatewayOperator, recordOperatorTurn: handler,
   });
   const context: ChannelIngressContext = {
     agentId: "bot", sessionKey: "agent:bot:telegram:group:team",
@@ -206,6 +208,102 @@ describe("org channel admission before dispatch", () => {
     const pending = f.admission({}, f.context);
     await vi.advanceTimersByTimeAsync(4_000);
     expect(await pending).toEqual(refusal);
+  });
+});
+
+describe("webchat owner admission and signed receipts", () => {
+  const operator = { deviceId: "paired-device", assertCurrent: () => {} };
+  const context = { channelId: "webchat", sessionKey: "agent:bot:main", messageId: "webchat-message" };
+  const refusal = { handled: true, text: expect.stringContaining("could not admit") };
+
+  it.each(["did:imajin:owner", "did:imajin:business"])("signs owner %s with operator basis, never a kernel speaker", async (actAs) => {
+    const f = fixture(actAs, () => operator);
+    expect(await f.admission({}, context)).toBeUndefined();
+    await vi.waitFor(() => expect(f.records).toHaveLength(1));
+    const [record] = f.records;
+    expect(record.payload).toMatchObject({
+      principal: actAs, refs: {}, messageId: "webchat-message",
+      speaker: {
+        account: { channel: "webchat" }, did: actAs, status: "admitted",
+        admitted: true, reason: null, basis: "gateway_operator", deviceId: "paired-device",
+      },
+    });
+    expect(record.payload.speaker.account).not.toHaveProperty("channelUid");
+    expect(verify(null, Buffer.from(canonicalize({ type: record.type, payload: record.payload })),
+      f.publicKey, Buffer.from(record.signature.sig, "hex"))).toBe(true);
+    expect(f.lookup).not.toHaveBeenCalled();
+    expect(f.auth.credential).not.toHaveBeenCalled();
+  });
+
+  it("refuses missing operator evidence even if a custom resolver would admit webchat", async () => {
+    const f = fixture();
+    const resolveSpeaker = vi.fn(async () => ({ account, status: "resolved" as const, ...linked }));
+    const admission = createChannelAdmissionHandler({
+      getIdentity: () => f.identity, resolveSpeaker, signal: f.abort.signal,
+    });
+    expect(await admission({}, context)).toEqual(refusal);
+    expect(resolveSpeaker).not.toHaveBeenCalled();
+    await f.handler({}, context);
+    expect(f.records).toEqual([]);
+  });
+
+  it.each(["missing-agent", "conflicting-agent", "missing-identity", "aborted"])("does not let operator auth override %s", async (failure) => {
+    const f = fixture("did:imajin:owner", () => operator);
+    if (failure === "missing-identity") f.retire();
+    if (failure === "aborted") f.abort.abort();
+    const ctx = { ...context, sessionKey: failure === "missing-agent" ? "global" : context.sessionKey,
+      ...failure === "conflicting-agent" ? { agentId: "other" } : {} };
+    expect(await f.admission({}, ctx)).toEqual(refusal);
+    expect(f.records).toEqual([]);
+  });
+
+  it("refuses an operator reader exception or revoked authority", async () => {
+    const f = fixture("did:imajin:owner", () => { throw new Error("private"); });
+    expect(await f.admission({}, context)).toEqual(refusal);
+    const revoked = fixture("did:imajin:owner", () => ({ assertCurrent: () => { throw new Error("private"); } }));
+    expect(await revoked.admission({}, context)).toEqual(refusal);
+    expect(revoked.records).toEqual([]);
+  });
+
+  it.each(["retire", "replace", "abort", "revoke"])("does not post a receipt after %s during signing", async (action) => {
+    const assertCurrent = vi.fn();
+    const f = fixture("did:imajin:owner", () => ({ assertCurrent }));
+    f.identity.signer.signChallenge = vi.fn(async () => {
+      if (action === "revoke") assertCurrent.mockImplementation(() => { throw new Error("private"); });
+      else if (action === "abort") f.abort.abort();
+      else f[action as "retire" | "replace"]();
+      return "ab".repeat(64);
+    });
+    await f.handler({}, context);
+    expect(f.post).not.toHaveBeenCalled();
+  });
+
+  it("uses a host runId where exposed and does not invent missing correlation", async () => {
+    const f = fixture("did:imajin:owner", () => operator);
+    await f.handler({}, { ...context, runId: "host-run" });
+    expect(f.records[0].payload.refs).toEqual({ runId: "host-run" });
+    await f.handler({}, { ...context, messageId: undefined });
+    expect(f.records).toHaveLength(1);
+  });
+
+  it("does not wait for a slow receipt before returning the authenticated admission decision", async () => {
+    const f = fixture("did:imajin:owner", () => operator);
+    f.identity.signer.signChallenge = vi.fn(() => new Promise<string>(() => {}));
+    expect(await f.admission({}, context)).toBeUndefined();
+    expect(f.post).not.toHaveBeenCalled();
+  });
+
+  it.each(["telegram", "whatsapp", "signal"])("preserves both kernel admission answers and receipts on %s", async (channel) => {
+    const f = fixture("did:imajin:business", () => operator);
+    const ctx = { ...f.context, channelId: channel };
+    expect(await f.admission({}, ctx)).toBeUndefined();
+    f.lookup.mockResolvedValueOnce(Response.json({ ...linked, admitted: false, reason: "not_member" }));
+    expect(await f.admission({}, ctx)).toEqual(refusal);
+    await f.handler({}, ctx);
+    expect(f.records[0].payload.speaker).toEqual({
+      account: { channel, channelUid: account.channelUid }, status: "resolved", ...linked,
+    });
+    expect(f.lookup).toHaveBeenCalledTimes(3);
   });
 });
 
