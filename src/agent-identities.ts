@@ -173,11 +173,12 @@ export class AgentIdentities {
       refCounts.set(refKey(entry), (refCounts.get(refKey(entry)) ?? 0) + 1);
     }
     const selectedEntries = entries.filter(([id]) => !selected || selected.has(id));
-    await Promise.all(selectedEntries.map(async ([id, entry]) => {
+    // Preserve startup's ordered sealed-provider reads during refresh as well.
+    await selectedEntries.reduce((pending, [id, entry]) => pending.then(() => {
       if (!active()) return;
-      await this.prepareAgent(nodeUrl, id, entry, hostConfig, resolveSigner, active,
+      return this.prepareAgent(nodeUrl, id, entry, hostConfig, resolveSigner, active,
         didCounts.get(entry.did) === 1 && refCounts.get(refKey(entry)) === 1);
-    }));
+    }), Promise.resolve());
   }
 
   private retire(id: string, config: AgentIdentityConfig) {

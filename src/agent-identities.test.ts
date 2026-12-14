@@ -41,6 +41,25 @@ describe("sealed per-agent config", () => {
     expect(identities.status("main", false)).toBeUndefined();
   });
 
+  it("serializes sealed-provider reads and stops admitting reads after retirement", async () => {
+    const identities = new AgentIdentities();
+    let complete!: () => void;
+    let active = true;
+    const resolver = vi.fn(async (_config: unknown, _ref: unknown, did: string) => {
+      await new Promise<void>((resolve) => { complete = resolve; });
+      return { did, publicKey: "ab".repeat(32), signChallenge: vi.fn() };
+    });
+    const pending = identities.prepare("https://kernel.invalid",
+      { main: agent("main"), tenant: agent("tenant") }, {}, resolver, () => active);
+    await Promise.resolve();
+    expect(resolver).toHaveBeenCalledOnce();
+    active = false;
+    complete();
+    await pending;
+    expect(resolver).toHaveBeenCalledOnce();
+    expect([...identities.entries()]).toEqual([]);
+  });
+
   it.each(["actAs", "keypair", "tools", "wsNotifications", "warp", "nodeUrl", "publicKey", "missingPublicKey"])(
     "replaces the generation when %s changes, even for the same DID", async (change) => {
       const identities = new AgentIdentities();
