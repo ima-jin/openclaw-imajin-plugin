@@ -216,6 +216,17 @@ function admitOperatorTurn(
   return refuseChannelTurn();
 }
 
+function admitPluginTurn(
+  deps: AdmissionDeps, agentId: string, identity: AgentIdentity,
+  channel: string, event: ChannelIngressEvent, ctx?: ChannelIngressContext,
+): ChannelIngressRefusal | undefined {
+  if (channel === "webchat") return admitOperatorTurn(deps, agentId, identity, event, ctx);
+  return deps.admitImajinMessage?.(agentId, {
+    channelId: channel, sessionKey: ctx?.sessionKey ?? event?.sessionKey,
+    senderId: ctx?.senderId ?? event?.senderId, messageId: ctx?.messageId ?? event?.messageId,
+  }) === true ? undefined : refuseChannelTurn();
+}
+
 /**
  * before_dispatch is the global hook for ordinary agent bindings. inbound_claim
  * is targeted to plugin-owned conversations and is not an admission middleware.
@@ -236,13 +247,9 @@ export function createChannelAdmissionHandler(deps: AdmissionDeps) {
     if (!identity?.config.actAs || identity.config.actAs === identity.config.did) return refuseChannelTurn();
     const channel = ctx?.channelId ?? event?.channel;
     if (!bounded(channel, 64)) return refuseChannelTurn();
-    if (channel === "imajin") {
-      return deps.admitImajinMessage?.(agentId, {
-        channelId: channel, sessionKey, senderId: ctx?.senderId ?? event?.senderId,
-        messageId: ctx?.messageId ?? event?.messageId,
-      }) === true ? undefined : refuseChannelTurn();
+    if (channel === "webchat" || channel === "imajin") {
+      return admitPluginTurn(deps, agentId, identity, channel, event, ctx);
     }
-    if (channel === "webchat") return admitOperatorTurn(deps, agentId, identity, event, ctx);
     const sender = ctx?.senderId ?? event?.senderId;
     try {
       const speaker = await resolveAdmission(deps, agentId, {

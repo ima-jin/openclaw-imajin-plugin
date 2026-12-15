@@ -32,6 +32,7 @@ interface ChatWakeApi {
 interface InboundAddress {
   messageId?: string; senderId?: string; sessionKey?: string; channelId?: string;
 }
+interface DmAddress { sender: string; conversation: string; name: string }
 
 function textOf(message: ChatMessage): string | undefined {
   if (message.contentType !== "text") return undefined;
@@ -39,7 +40,7 @@ function textOf(message: ChatMessage): string | undefined {
   return typeof text === "string" && text.trim() && text.length <= 64_000 ? text : undefined;
 }
 
-function notificationAddress(frame: NotificationFrame, agentDid: string) {
+function notificationAddress(frame: NotificationFrame, agentDid: string): DmAddress | undefined {
   const data = frame.data;
   const sender = data?.senderDid;
   const conversation = data?.conversationDid;
@@ -85,26 +86,21 @@ export function createChatWakeHandler(
     }
   }
 
-  async function process(frame: NotificationFrame) {
-    if (disposed || !config.injectScopes?.includes("chat:message")) return;
-    const address = notificationAddress(frame, deps.agentDid);
-    if (!address) return;
-    const ack = () => deps.sendFrame({ type: "notification_ack", id: frame.id });
-    // actAs is deliberately NOT part of echo detection.
-    if (address.sender === deps.agentDid) { ack(); return; }
-    await ready;
-    if (disposed) return;
-    if (dedup.has(`notification:${frame.id}`)) { ack(); return; }
+  async function deliver(message: ChatMessage, address: DmAddress, payload: ReplyPayload, info: { kind: string }) {
+    if (disposed) throw new Error("DM adapter retired");
+    if (info.kind === "tool") return; // No private tool output in chat.
+    if (payload.mediaUrl || payload.mediaUrls?.length) throw new Error("DM text lane does not support media");
+    if (!payload.text?.trim()) return;
+    await deps.chat.sendMessage(address.conversation, payload.text, {
+      recipientDid: address.sender, replyToMessageId: message.id, onBehalfOf: "self",
+    });
+  }
+
+  async function dispatch(message: ChatMessage, address: DmAddress) {
     const reply = api.runtime?.channel?.reply;
     if (!reply?.finalizeInboundContext || !reply.dispatchReplyWithBufferedBlockDispatcher) {
       throw new Error("OpenClaw inbound reply runtime unavailable");
     }
-    const message = await resolveMessage(frame, address.sender, address.conversation);
-    if (!message || disposed) return;
-    // Verify the actual persisted fromDid too; the owner's DID is not self.
-    if (message.fromDid === deps.agentDid) { ack(); return; }
-    const messageKey = `message:${address.conversation}:${message.id}`;
-    if (dedup.has(messageKey)) { await dedup.add(`notification:${frame.id}`); ack(); return; }
     const text = textOf(message)!;
     const ctx = reply.finalizeInboundContext({
       Body: text, BodyForAgent: text, RawBody: text, CommandBody: text, BodyForCommands: text,
@@ -122,15 +118,7 @@ export function createChatWakeHandler(
       await reply.dispatchReplyWithBufferedBlockDispatcher({
         ctx, cfg: api.runtime?.config?.current?.() ?? api.config ?? {},
         dispatcherOptions: {
-          async deliver(payload, info) {
-            if (disposed) throw new Error("DM adapter retired");
-            if (info.kind === "tool") return; // No private tool output in chat.
-            if (payload.mediaUrl || payload.mediaUrls?.length) throw new Error("DM text lane does not support media");
-            if (!payload.text?.trim()) return;
-            await deps.chat.sendMessage(address.conversation, payload.text, {
-              recipientDid: address.sender, replyToMessageId: message.id, onBehalfOf: "self",
-            });
-          },
+          deliver: (payload, info) => deliver(message, address, payload, info),
           onError() { deliveryFailed = true; },
         },
       });
@@ -138,7 +126,25 @@ export function createChatWakeHandler(
       admitted = undefined;
     }
     if (disposed || deliveryFailed) throw new Error("DM dispatch did not complete");
-    await dedup.add(messageKey);
+  }
+
+  async function process(frame: NotificationFrame) {
+    if (disposed || !config.injectScopes?.includes("chat:message")) return;
+    const address = notificationAddress(frame, deps.agentDid);
+    if (!address) return;
+    const ack = () => deps.sendFrame({ type: "notification_ack", id: frame.id });
+    // senderDid is the kernel's projection of message.fromDid, never actAs.
+    if (address.sender === deps.agentDid) { ack(); return; }
+    await ready;
+    if (disposed) return;
+    if (dedup.has(`notification:${frame.id}`)) { ack(); return; }
+    const message = await resolveMessage(frame, address.sender, address.conversation);
+    if (!message || disposed) return;
+    const messageKey = `message:${address.conversation}:${message.id}`;
+    if (!dedup.has(messageKey)) {
+      await dispatch(message, address);
+      await dedup.add(messageKey);
+    }
     await dedup.add(`notification:${frame.id}`);
     ack();
   }

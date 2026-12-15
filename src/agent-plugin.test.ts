@@ -7,6 +7,9 @@ import { PluginServiceRuntime } from "./plugin-service-runtime.js";
 import { ImajinClient } from "./client.js";
 import { dmDid, ImajinChat } from "./chat.js";
 import { randomUUID } from "node:crypto";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { AgentInferenceAuth } from "./inference-auth.js";
 import * as hostRuntime from "openclaw/plugin-sdk/plugin-runtime";
 
@@ -73,6 +76,7 @@ describe("registered Imajin DM wake", () => {
     const owner = "did:imajin:org-artifact";
     const conversationDid = dmDid(did, owner);
     const createdAt = "2026-12-15T12:00:00Z";
+    const stateDir = await mkdtemp(join(tmpdir(), "registered-chat-wake-"));
     vi.spyOn(ImajinChat.prototype, "getMessages").mockResolvedValue({
       messages: [{ id: "dm-message", conversationDid, fromDid: owner, contentType: "text",
         content: { type: "text", text: "/btw hello" }, createdAt }], hasMore: false,
@@ -95,7 +99,7 @@ describe("registered Imajin DM wake", () => {
       nodeUrl: "https://kernel.invalid", gatewayAgent: "main",
       agents: {
         main: agent("main"),
-        artifact: { ...agent("artifact"), wsNotifications: { injectScopes: ["chat:message"] } },
+        artifact: { ...agent("artifact"), wsNotifications: { injectScopes: ["chat:message"], stateDir } },
       },
       modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
     }, "full", { channel: { reply: {
