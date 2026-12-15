@@ -1,5 +1,4 @@
 # The Warp wake chain: kernel event → human ping → agent turn
-<!-- #212: Imajin DM main-session wake lane implementation in progress. -->
 
 > **Hops 7–8 below are historical.** #18 replaced the bundled-only
 > `scheduleSessionTurn` seam (and its #13/#17 tag-based coalesce/retry logic)
@@ -42,6 +41,59 @@ Kernel citations are `ima-jin/imajin-ai` at `main` (apps/kernel + packages/bus
 `v2026.8.2`. Plugin citations are this repo.
 
 ## The chain at a glance
+
+### Imajin DM lane (`chat:message`, #212)
+
+This lane is independent of the Warp completion worker below. Enable
+`chat:message` in **each agent's** `agents.<id>.wsNotifications.injectScopes`.
+The identity-scoped socket routes it to `src/chat-wake.ts`, never the generic
+notification injector, coalescer, packet builder, Telegram ping, or wake hook.
+It does not require `hookToken`; other notification scopes still do.
+
+The kernel's `notify-message.ts` contract is a notification with
+`data: { conversationDid, senderDid, senderName, type: "dm" }` and a
+200-character `body` preview. This is not a complete message or a command.
+The adapter validates the canonical `dmDid(agentDid, senderDid)` (not an
+owner/actAs conversation), then reads the full persisted text through
+`GET /chat/api/d/<conversationDid>/messages` **as the agent**, without
+`x-acting-as`. A refused read cannot open a turn. Groups/media are not input.
+It matches sender, conversation, preview and message timestamp at or before
+the notification, searching at most five 20-message pages. An unmatched or
+out-of-window notification remains unacknowledged; no truncated command runs.
+
+The public OpenClaw `runtime.channel.reply.finalizeInboundContext` and
+`dispatchReplyWithBufferedBlockDispatcher` seams (verified against published
+OpenClaw 2026.12.1 and 2026.12.12) open `agent:<id>:main`, regardless of the
+Warp `targetSession`/`sessionPerWake` settings. Sender DID/name, conversation
+DID and message ID are retained as inbound metadata. Full text goes unchanged
+into `BodyForCommands`/`CommandBody`, so `/btw` and other slash text use
+OpenClaw's command pipeline, not a plugin parser or `/hooks/agent` prompt.
+Command authorization is granted only when the persisted sender matches the
+configured acting principal; the host's command policy still applies.
+`src/session-commands.ts` handles a different surface (signed kernel
+`session.send` envelopes), and is intentionally not used to forge one.
+
+The existing org `before_dispatch` gate admits only the adapter's actively
+verified message/session/sender tuple. A caller-provided `channel: "imajin"`
+alone does not bypass that gate. Reply delivery captures the conversation and
+inbound message ID in a per-turn closure, sends via `ImajinChat.sendMessage`
+with `recipientDid`, `replyToMessageId` and `onBehalfOf: "self"`, and never
+uses a gateway identity. Tool output is not forwarded. DM `imajin_chat`
+tool sends/reads also default to self; explicit delegation remains available.
+
+Echo suppression uses the sender's own `fromDid` identity, never `actAs`.
+The owner's DM is therefore real input. Processing is serialized per agent,
+and successful notification/message IDs are deduplicated in
+`<agent stateDir>/chat-wake-dedup.json`; ack follows completed dispatch.
+Failed membership reads, missing host runtime and failed dispatch/delivery
+stay unacknowledged for kernel replay. Disposal prevents further dispatch or
+reply sends. Logs disclose only a generic failure, not message text or auth.
+
+The current notification contract has no message ID: matching a preview is
+necessarily weaker than an ID-addressed notification (notably identical
+previews in a rapid burst). Live round-trip verification on ryan-artifact-jin
+follows deployment of kernel membership (imajin-ai#3575) and staff provisioning
+(imajin-ai#3576); fake-frame Vitest coverage does not claim that live proof.
 
 ```
 Warp platform run                                         (no webhooks exist)

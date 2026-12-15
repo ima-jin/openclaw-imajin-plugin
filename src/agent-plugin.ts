@@ -1,4 +1,5 @@
 import { ImajinChat } from "./chat.js";
+import { createChatWakeHandler } from "./chat-wake.js";
 import { AgentIdentities, AGENT_TOOL_NAMES, agentNotifications, resolveAgentSigner, type AgentIdentityConfig, type AgentIdentity } from "./agent-identities.js";
 import { registerGatewayFeatures, type ApprovalBridgeSettings, type SessionCommandsSettings } from "./gateway-features.js";
 import type { ApprovalsBridgePluginConfig } from "./gateway-approvals-bridge.js";
@@ -81,6 +82,7 @@ export function registerAgentPlugin(api: any, config: {
   const getGatewayIdentity = () => gatewayIdentity;
   const senders = new Map<string, WakeDisclosureSender>();
   const sockets = new Map<string, ImajinWsService>();
+  const chatHandlers = new Map<string, ReturnType<typeof createChatWakeHandler>>();
   let preparing: Promise<void> | undefined;
   let identityGeneration = 0;
   let retired = false;
@@ -154,6 +156,7 @@ export function registerAgentPlugin(api: any, config: {
       signal: ingressAbort.signal,
       getGatewayOperator,
       recordOperatorTurn: ingress,
+      admitImajinMessage: (agentId, ctx) => chatHandlers.get(agentId)?.admits(ctx) === true,
     }), { name: "imajin-speaker:admission" });
     on("inbound_claim", ingress, { name: "imajin-speaker:ingress" });
     const selected = typeof config.gatewayAgent === "string" ? identities.get(config.gatewayAgent) : undefined;
@@ -200,6 +203,13 @@ export function registerAgentPlugin(api: any, config: {
       });
       agentLifecycle.add(injector.dispose);
       senders.set(agentId, injector.reportWake);
+      const chat = createChatWakeHandler(api, notifications, {
+        agentId, agentDid: identity.config.did, actAs: identity.config.actAs,
+        chat: new ImajinChat(identity.client, identity.config.did),
+        sendFrame: (frame) => ws.send(frame),
+      });
+      chatHandlers.set(agentId, chat);
+      agentLifecycle.add(() => { chat.dispose(); chatHandlers.delete(agentId); });
       const reach = createReachEventHandler(api, notifications.reach, {
         principalDid: identity.config.actAs ?? identity.config.did,
         targetSession: notifications.targetSession, identityClient: identity.client,
@@ -219,6 +229,10 @@ export function registerAgentPlugin(api: any, config: {
         if (isReachFrame(frame)) {
           void reach.handle(frame).catch(() => console.warn("[imajin-plugin] agent reach delivery failed"));
         } else if (isNotificationFrame(frame)) {
+          if (frame.scope === "chat:message") {
+            void chat.handle(frame);
+            return;
+          }
           if (isImajinCatalogInvalidationScope(frame.scope)) {
             provider.invalidateAgent(agentId);
           }

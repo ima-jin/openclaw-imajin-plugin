@@ -77,7 +77,7 @@ export class ImajinChat {
     const res = await this.client.postRaw(
       `/chat/api/d/${encodeURIComponent(conversationDid)}/messages`,
       body,
-      { onBehalfOf: opts?.onBehalfOf },
+      { onBehalfOf: opts?.onBehalfOf ?? (conversationDid.startsWith("did:imajin:dm:") ? "self" : undefined) },
     );
     return res.message as ChatMessage;
   }
@@ -110,6 +110,7 @@ export class ImajinChat {
 
     const res = await this.client.getRaw(
       `/chat/api/d/${encodeURIComponent(conversationDid)}/messages?${params}`,
+      { onBehalfOf: conversationDid.startsWith("did:imajin:dm:") ? "self" : undefined },
     );
     return {
       messages: (res.messages as ChatMessage[]) ?? [],

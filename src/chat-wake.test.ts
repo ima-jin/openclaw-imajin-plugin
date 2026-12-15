@@ -1,0 +1,234 @@
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createChatWakeHandler } from "./chat-wake.js";
+import { dmDid, ImajinChat, type ChatMessage } from "./chat.js";
+import { ImajinClient } from "./client.js";
+import { createChatTool } from "./tools.js";
+import type { NotificationFrame } from "./ws-service.js";
+
+const AGENT = "did:imajin:agent";
+const OWNER = "did:imajin:owner";
+const CREATED = "2026-12-15T10:00:00.000Z";
+function notification(sender = OWNER, text = "hello"): NotificationFrame {
+  return {
+    type: "notification", scope: "chat:message", id: "ntf-dm", title: "Message from Owner",
+    body: text.slice(0, 200), createdAt: CREATED,
+    data: { type: "dm", senderDid: sender, senderName: "@owner", conversationDid: dmDid(AGENT, sender) },
+  };
+}
+function message(sender = OWNER, text = "hello"): ChatMessage {
+  return {
+    id: "msg-dm", fromDid: sender, conversationDid: dmDid(AGENT, sender),
+    contentType: "text", content: { type: "text", text }, createdAt: CREATED,
+  };
+}
+function fixture(actAs: string | undefined = OWNER, stateDir?: string) {
+  const getMessages = vi.fn().mockResolvedValue({ messages: [message()], hasMore: false });
+  const sendMessage = vi.fn().mockResolvedValue(message(AGENT, "reply"));
+  const finalizeInboundContext = vi.fn((ctx) => ctx);
+  const dispatch = vi.fn(async (params) => {
+    await params.dispatcherOptions.deliver({ text: "reply" }, { kind: "final" });
+  });
+  const api = { runtime: {
+    config: { current: () => ({ agents: { defaults: {} } }) },
+    channel: { reply: { finalizeInboundContext, dispatchReplyWithBufferedBlockDispatcher: dispatch } },
+  } };
+  const config = { injectScopes: ["chat:message"], targetSession: "agent:wrong:warp-events", stateDir };
+  const deps = { agentId: "staff", agentDid: AGENT, actAs, chat: { getMessages, sendMessage }, sendFrame: vi.fn() };
+  return { api, config, deps, getMessages, sendMessage, dispatch, finalizeInboundContext,
+    handler: createChatWakeHandler(api, config, deps) };
+}
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+describe("Imajin DM notification lane", () => {
+  it.each([OWNER, "did:imajin:org"])("wakes the agent main session with acting identity %s and sends in-thread as self", async (actAs) => {
+    const f = fixture(actAs);
+    await f.handler.handle(notification());
+    expect(f.dispatch).toHaveBeenCalledOnce();
+    expect(f.dispatch.mock.calls[0][0].ctx).toMatchObject({
+      SessionKey: "agent:staff:main", AgentId: "staff", SenderId: OWNER, SenderName: "@owner",
+      To: dmDid(AGENT, OWNER), Body: "hello", BodyForCommands: "hello", ChatType: "direct",
+    });
+    expect(f.sendMessage).toHaveBeenCalledWith(dmDid(AGENT, OWNER), "reply", {
+      recipientDid: OWNER, replyToMessageId: "msg-dm", onBehalfOf: "self",
+    });
+    expect(f.deps.sendFrame).toHaveBeenCalledWith({ type: "notification_ack", id: "ntf-dm" });
+  });
+
+  it("does not mistake the actAs owner for the agent's own echo", async () => {
+    const f = fixture();
+    await f.handler.handle(notification(AGENT));
+    expect(f.getMessages).not.toHaveBeenCalled();
+    expect(f.dispatch).not.toHaveBeenCalled();
+    await f.handler.handle(notification(OWNER));
+    expect(f.dispatch).toHaveBeenCalledOnce();
+  });
+
+  it("passes full slash text unchanged to OpenClaw, not the 200-character preview", async () => {
+    const f = fixture();
+    const text = `/btw ${"long message ".repeat(40)}`;
+    f.getMessages.mockResolvedValue({ messages: [message(OWNER, text)], hasMore: false });
+    await f.handler.handle(notification(OWNER, text));
+    expect(f.finalizeInboundContext).toHaveBeenCalledWith(expect.objectContaining({
+      Body: text, BodyForAgent: text, RawBody: text, CommandBody: text, BodyForCommands: text,
+      CommandSource: "text", CommandAuthorized: true,
+    }));
+    expect(f.dispatch.mock.calls[0][0].ctx.BodyForCommands).toBe(text);
+  });
+
+  it("does not grant command permission to another DM participant", async () => {
+    const f = fixture();
+    f.getMessages.mockResolvedValue({ messages: [message("did:imajin:visitor", "/btw hello")], hasMore: false });
+    await f.handler.handle(notification("did:imajin:visitor", "/btw hello"));
+    expect(f.dispatch.mock.calls[0][0].ctx.CommandAuthorized).toBe(false);
+  });
+
+  it("admits only the exact verified active turn, not another sender/message/session", async () => {
+    const f = fixture();
+    const ctx = { channelId: "imajin", sessionKey: "agent:staff:main", senderId: OWNER, messageId: "msg-dm" };
+    expect(f.handler.admits(ctx)).toBe(false);
+    f.dispatch.mockImplementation(async () => {
+      expect(f.handler.admits(ctx)).toBe(true);
+      for (const field of Object.keys(ctx)) expect(f.handler.admits({ ...ctx, [field]: "wrong" })).toBe(false);
+    });
+    await f.handler.handle(notification());
+    expect(f.handler.admits(ctx)).toBe(false);
+  });
+
+  it.each([
+    { scope: "warp.run.completed" }, { id: "" }, { body: null }, { createdAt: "bad" },
+    { data: undefined }, { data: { type: "group" } },
+    { data: { type: "dm", senderDid: "invalid", conversationDid: "invalid" } },
+    { data: { type: "dm", senderDid: OWNER, conversationDid: dmDid(OWNER, "did:imajin:other") } },
+  ])("rejects malformed, non-DM, or delegated-owner notifications %#", async (change) => {
+    const f = fixture();
+    await f.handler.handle({ ...notification(), ...change });
+    expect(f.getMessages).not.toHaveBeenCalled();
+    expect(f.dispatch).not.toHaveBeenCalled();
+    expect(f.deps.sendFrame).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { fromDid: AGENT }, { fromDid: "did:imajin:other" }, { conversationDid: "wrong" },
+    { contentType: "media" }, { content: { type: "text", text: "" } },
+    { content: { type: "text", text: "x".repeat(64_001) } },
+    { content: { type: "text", text: "mismatching preview" } }, { id: "" }, { createdAt: "bad" },
+    { createdAt: "2026-12-15T10:00:01Z" },
+  ])("rejects a mismatched or unsupported persisted message %#", async (change) => {
+    const f = fixture();
+    f.getMessages.mockResolvedValue({ messages: [{ ...message(), ...change }], hasMore: false });
+    await f.handler.handle(notification());
+    expect(f.dispatch).not.toHaveBeenCalled();
+    expect(f.deps.sendFrame).not.toHaveBeenCalled();
+  });
+
+  it("paginates using the oldest message even though the kernel returns chronological pages", async () => {
+    const f = fixture();
+    f.getMessages.mockResolvedValueOnce({ messages: [
+      { ...message(OWNER, "other"), id: "old", createdAt: "2026-12-15T10:00:01Z" },
+      { ...message(OWNER, "new"), id: "new", createdAt: "2026-12-15T10:00:02Z" },
+    ], hasMore: true }).mockResolvedValueOnce({ messages: [message()], hasMore: false });
+    await f.handler.handle(notification());
+    expect(f.getMessages).toHaveBeenLastCalledWith(dmDid(AGENT, OWNER), { limit: 20, before: "old" });
+    expect(f.dispatch).toHaveBeenCalledOnce();
+  });
+
+  it("bounds history search and never dispatches an unmatched preview", async () => {
+    const f = fixture();
+    let count = 0;
+    f.getMessages.mockImplementation(async () => ({ messages: [{ ...message(OWNER, "other"), id: String(count++) }], hasMore: true }));
+    await f.handler.handle(notification());
+    expect(f.getMessages).toHaveBeenCalledTimes(5);
+    expect(f.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("serializes duplicate pushes and persists dedup across restart", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "chat-wake-"));
+    const f = fixture(OWNER, dir);
+    await Promise.all([f.handler.handle(notification()), f.handler.handle(notification())]);
+    await f.handler.handle({ ...notification(), id: "new-notification-same-message" });
+    expect(f.dispatch).toHaveBeenCalledOnce();
+    f.handler.dispose();
+    const restarted = createChatWakeHandler(f.api, f.config, f.deps);
+    await restarted.handle(notification());
+    expect(f.dispatch).toHaveBeenCalledOnce();
+  });
+
+  it.each(["forbidden", "missing-runtime", "dispatch", "delivery"])("leaves failures unacked and logs no private diagnostics: %s", async (failure) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const f = fixture();
+    if (failure === "forbidden") f.getMessages.mockRejectedValue(new Error("private 403 content"));
+    if (failure === "missing-runtime") f.api.runtime.channel.reply = undefined as never;
+    if (failure === "dispatch") f.dispatch.mockRejectedValue(new Error("private prompt"));
+    if (failure === "delivery") f.dispatch.mockImplementation(async (p) => { p.dispatcherOptions.onError(); });
+    await f.handler.handle(notification());
+    expect(f.deps.sendFrame).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith("[imajin-chat] DM delivery unavailable");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("private");
+  });
+
+  it("does nothing when scope is disabled or after disposal", async () => {
+    const f = fixture();
+    f.config.injectScopes = [];
+    await f.handler.handle(notification());
+    f.config.injectScopes = ["chat:message"];
+    f.handler.dispose();
+    await f.handler.handle(notification());
+    expect(f.getMessages).not.toHaveBeenCalled();
+  });
+
+  it("does not dispatch after disposal during a membership read", async () => {
+    const f = fixture();
+    f.getMessages.mockImplementation(async () => {
+      f.handler.dispose();
+      return { messages: [message()], hasMore: false };
+    });
+    await f.handler.handle(notification());
+    expect(f.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("keeps overlapping conversation replies bound to their own inbound message", async () => {
+    const f = fixture();
+    const other = "did:imajin:other";
+    f.getMessages.mockResolvedValueOnce({ messages: [message()], hasMore: false })
+      .mockResolvedValueOnce({ messages: [{ ...message(other), id: "msg-other" }], hasMore: false });
+    await Promise.all([f.handler.handle(notification()), f.handler.handle({ ...notification(other), id: "ntf-other" })]);
+    expect(f.sendMessage.mock.calls.map(([to, , options]) => [to, options.replyToMessageId]))
+      .toEqual([[dmDid(AGENT, OWNER), "msg-dm"], [dmDid(AGENT, other), "msg-other"]]);
+  });
+
+  it("never forwards tool output and rejects media delivery", async () => {
+    const f = fixture();
+    f.dispatch.mockImplementation(async (p) => {
+      await p.dispatcherOptions.deliver({ text: "private" }, { kind: "tool" });
+      await expect(p.dispatcherOptions.deliver({ text: "caption", mediaUrl: "https://media.invalid" }, { kind: "final" }))
+        .rejects.toThrow("does not support media");
+    });
+    await f.handler.handle(notification());
+    expect(f.sendMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe("chat tool DM identity boundary", () => {
+  it.each([OWNER, "did:imajin:org"])("uses agent headers for DM sends/reads when actAs is %s", async (actAs) => {
+    const client = new ImajinClient({ nodeUrl: "https://kernel.invalid", did: AGENT, actAs });
+    vi.spyOn(client, "authenticate").mockResolvedValue();
+    const fetcher = vi.fn().mockImplementation(async () => Response.json({ message: message(AGENT), messages: [] }));
+    vi.stubGlobal("fetch", fetcher);
+    const chat = new ImajinChat(client, AGENT);
+    const tool = createChatTool(chat);
+    for (const action of ["send_dm", "send"]) {
+      await tool.execute("call", { action, to: action === "send_dm" ? OWNER : dmDid(AGENT, OWNER), text: "reply" });
+    }
+    await chat.getDMs(OWNER);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    for (const [, init] of fetcher.mock.calls) {
+      expect(new Headers(init.headers).get("x-agent-did")).toBe(AGENT);
+      expect(new Headers(init.headers).has("x-acting-as")).toBe(false);
+    }
+    await tool.execute("delegate", { action: "send", to: "did:imajin:conversation", text: "org text", onBehalfOf: actAs });
+    expect(new Headers(fetcher.mock.calls[3][1].headers).get("x-acting-as")).toBe(actAs);
+  });
+});

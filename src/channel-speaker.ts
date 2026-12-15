@@ -177,6 +177,8 @@ function refuseChannelTurn(): ChannelIngressRefusal {
 
 type AdmissionDeps = Pick<ChannelIngressDeps, "getIdentity" | "requiresAdmission" | "resolveSpeaker" | "signal" | "getGatewayOperator"> & {
   recordOperatorTurn?: ReturnType<typeof createChannelIngressHandler>;
+  /** Plugin-owned, membership-verified DM dispatch only; no payload flag grants admission. */
+  admitImajinMessage?: (agentId: string, ctx: ChannelIngressContext) => boolean;
 };
 
 async function resolveAdmission(deps: AdmissionDeps, agentId: string, account: ChannelAccount) {
@@ -234,6 +236,12 @@ export function createChannelAdmissionHandler(deps: AdmissionDeps) {
     if (!identity?.config.actAs || identity.config.actAs === identity.config.did) return refuseChannelTurn();
     const channel = ctx?.channelId ?? event?.channel;
     if (!bounded(channel, 64)) return refuseChannelTurn();
+    if (channel === "imajin") {
+      return deps.admitImajinMessage?.(agentId, {
+        channelId: channel, sessionKey, senderId: ctx?.senderId ?? event?.senderId,
+        messageId: ctx?.messageId ?? event?.messageId,
+      }) === true ? undefined : refuseChannelTurn();
+    }
     if (channel === "webchat") return admitOperatorTurn(deps, agentId, identity, event, ctx);
     const sender = ctx?.senderId ?? event?.senderId;
     try {

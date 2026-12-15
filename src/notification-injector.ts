@@ -1537,7 +1537,7 @@ export function createNotificationInjector(
   }
 
   async function inject(nf: NotificationFrame): Promise<void> {
-    if (isReachFrame(nf)) return;
+    if (isReachFrame(nf) || nf.scope === "chat:message") return;
     if (!injectScopes.has(nf.scope) || !targetSession) {
       return;
     }
