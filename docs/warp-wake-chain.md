@@ -1,4 +1,5 @@
 # The Warp wake chain: kernel event → human ping → agent turn
+<!-- #212: Imajin DM main-session wake lane implementation in progress. -->
 
 > **Hops 7–8 below are historical.** #18 replaced the bundled-only
 > `scheduleSessionTurn` seam (and its #13/#17 tag-based coalesce/retry logic)
