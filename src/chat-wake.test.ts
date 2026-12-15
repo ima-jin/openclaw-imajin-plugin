@@ -1,6 +1,7 @@
 import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChatWakeHandler } from "./chat-wake.js";
 import { createControllerLookup, CONTROLLER_LOOKUP_TIMEOUT_MS } from "./agent-controllers.js";
@@ -102,6 +103,28 @@ describe("Imajin DM notification lane", () => {
     f.getMessages.mockResolvedValue({ messages: [message("did:imajin:visitor", "/btw hello")], hasMore: false });
     await f.handler.handle(notification("did:imajin:visitor", "/btw hello"));
     expect(f.dispatch.mock.calls[0][0].ctx.CommandAuthorized).toBe(false);
+  });
+
+  it("authorizes the bound employee's /btw from the kernel's employee controller response", async () => {
+    const f = fixture();
+    const employee = "did:imajin:bound-employee";
+    const text = "/btw say employee command OK";
+    f.requestRaw.mockResolvedValue({
+      status: 200, contentType: "application/json", text: '{"controller":true,"via":"employee"}',
+    });
+    f.getMessages.mockResolvedValue({ messages: [message(employee, text)], hasMore: false });
+    await f.handler.handle(notification(employee, text));
+    expect(f.requestRaw).toHaveBeenCalledWith(
+      `/auth/api/agents/${encodeURIComponent(AGENT)}/controllers/${encodeURIComponent(employee)}`,
+      expect.objectContaining({ onBehalfOf: "self" }),
+    );
+    expect(f.dispatch.mock.calls[0][0].ctx).toMatchObject({
+      SessionKey: "agent:staff:main", SenderId: employee,
+      CommandBody: text, BodyForCommands: text, CommandAuthorized: true,
+    });
+    expect(f.sendMessage).toHaveBeenCalledWith(dmDid(AGENT, employee), "reply", expect.objectContaining({
+      recipientDid: employee, onBehalfOf: "self",
+    }));
   });
 
   it.each([undefined, null, OWNER, "did:imajin:members-bot", ""])(
@@ -289,6 +312,15 @@ describe("Imajin DM notification lane", () => {
 });
 
 describe("chat tool DM identity boundary", () => {
+  it("hashes mixed-case participants with the kernel's localeCompare ordering in either direction", () => {
+    const pair = ["did:imajin:Zebra", "did:imajin:apple"];
+    const kernelSorted = [...pair].sort((a, b) => a.localeCompare(b));
+    expect(kernelSorted).not.toEqual([...pair].sort());
+    const expected = `did:imajin:dm:${createHash("sha256").update(kernelSorted.join(":")).digest("hex").slice(0, 16)}`;
+    expect(dmDid(pair[0], pair[1])).toBe(expected);
+    expect(dmDid(pair[1], pair[0])).toBe(expected);
+  });
+
   it.each([OWNER, "did:imajin:org"])("uses agent headers for DM sends/reads when actAs is %s", async (actAs) => {
     const client = new ImajinClient({ nodeUrl: "https://kernel.invalid", did: AGENT, actAs });
     vi.spyOn(client, "authenticate").mockResolvedValue();

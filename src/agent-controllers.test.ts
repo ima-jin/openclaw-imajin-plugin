@@ -16,7 +16,7 @@ function response(body: unknown, status = 200) {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("live agent controllers", () => {
-  it.each(["owner", "org_owner", "org_admin", "runtime_operate"])("accepts the kernel's %s controller", async (via) => {
+  it.each(["owner", "employee", "org_owner", "org_admin", "runtime_operate"])("accepts the kernel's %s controller", async (via) => {
     const f = fixture();
     f.client.requestRaw.mockResolvedValue(response({ controller: true, via }));
     expect(await f.lookup(AGENT, HUMAN)).toBe(true);
@@ -47,14 +47,35 @@ describe("live agent controllers", () => {
   });
 
   it.each([
-    null, [], {}, { controller: "true", via: "owner" }, { controller: true, via: null },
-    { controller: true, via: "member" }, { controller: false, via: "owner" },
-  ])("denies malformed or unknown controller responses %#", async (body) => {
+    null, [], {}, true, false, { controller: "true", via: "owner" },
+    { controller: "false" }, { controller: 1 }, { controller: null },
+  ])("denies malformed controller responses %#", async (body) => {
     const f = fixture();
     f.client.requestRaw.mockResolvedValue(response(body));
     expect(await f.lookup(AGENT, HUMAN)).toBe(false);
     expect(f.warn).toHaveBeenCalledWith("[imajin-chat] controller lookup denied: invalid_response");
   });
+
+  it.each(["future_controller", null, undefined, 42, { private: "metadata" }])(
+    "honors controller true with unknown via %# and logs once without raw metadata", async (via) => {
+      const f = fixture();
+      f.client.requestRaw.mockResolvedValue(response({ controller: true, via }));
+      expect(await f.lookup(AGENT, HUMAN)).toBe(true);
+      expect(await f.lookup(AGENT, HUMAN)).toBe(true);
+      expect(f.warn).toHaveBeenCalledOnce();
+      expect(f.warn).toHaveBeenCalledWith("[imajin-chat] controller lookup: unknown via; honoring kernel controller boolean");
+      expect(JSON.stringify(f.warn.mock.calls)).not.toContain("metadata");
+    },
+  );
+
+  it.each(["owner", "employee", "future_controller", undefined])(
+    "never authorizes controller false even when via is %s", async (via) => {
+      const f = fixture();
+      f.client.requestRaw.mockResolvedValue(response({ controller: false, via }));
+      expect(await f.lookup(AGENT, HUMAN)).toBe(false);
+      expect(f.warn).toHaveBeenCalledWith("[imajin-chat] controller lookup denied: not_controller");
+    },
+  );
 
   it("denies malformed JSON without exposing it", async () => {
     const f = fixture();

@@ -71,8 +71,12 @@ OpenClaw's command pipeline, not a plugin parser or `/hooks/agent` prompt.
 Command authorization calls
 `GET /auth/api/agents/{agentDid}/controllers/{message.fromDid}` live as the
 agent (`onBehalfOf: "self"`, no acting header), with no cache and a 3-second
-deadline covering authentication and HTTP. Only `controller: true` with a
-known `via` (`owner`, `org_owner`, `org_admin`, `runtime_operate`) authorizes.
+deadline covering authentication and HTTP. A well-formed `controller: true`
+authorizes. Known `via` values are `owner`, `employee`, `org_owner`, `org_admin`
+and `runtime_operate`, matching the kernel enum. `employee` is the org agent's
+bound primary user (imajin-ai PR #3583). `via` is diagnostic only: an unknown
+or omitted value logs one generic warning, not an authorization refusal.
+Missing or non-boolean `controller` still denies authorization.
 403/404, network/timeout and malformed responses deny commands; safe denial
 reasons are logged once per agent identity lifetime, not per message.
 The persisted `composedBy` must also be absent/null or equal to `fromDid`.

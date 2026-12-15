@@ -44,10 +44,14 @@ Example agent entry (illustrative DIDs and sealed reference):
 For each directly composed message, the agent calls
 `GET /auth/api/agents/{agentDid}/controllers/{fromDid}` using its own
 challenge-response session (`onBehalfOf: "self"`, **no `x-acting-as`**).
-The kernel answers `{ controller: boolean, via: "owner" | "org_owner" |
+The kernel answers `{ controller: boolean, via: "owner" | "employee" | "org_owner" |
 "org_admin" | "runtime_operate" | null }`. It owns the controller policy:
-provisioner/owner, serving org's owners/admins, and active `runtime:operate`
-grantees. The plugin does not reconstruct membership or grants locally.
+provisioner/owner, the bound employee (the org agent's primary user), serving
+org's owners/admins, and active `runtime:operate` grantees. The plugin does not
+reconstruct membership or grants locally. The boolean `controller` is the
+authority; `via` is diagnostic metadata. Unknown or omitted `via` values on
+`controller: true` log one generic warning without denying authorization.
+Missing or non-boolean `controller` still fails closed.
 
 No authority is cached: a revocation or role change takes effect on the next
 lookup. The entire lookup, including authentication, has a **3-second deadline**.
@@ -68,6 +72,8 @@ command check. OpenClaw's own command restrictions still apply.
 
 **Dependency:** this lane uses the controller route from
 [imajin-ai#3582](https://github.com/ima-jin/imajin-ai/issues/3582).
+The bound-employee path is included in
+[imajin-ai PR #3583](https://github.com/ima-jin/imajin-ai/pull/3583).
 The plugin is safe to merge/deploy first: until that route exists, lookups
 return false and command authorization fails closed while ordinary chat
 continues. Remove any `commandOwnerDid` setting from the superseded preview;

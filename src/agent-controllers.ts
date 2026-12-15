@@ -1,16 +1,16 @@
 import { validateDid, type ImajinClient } from "./client.js";
 
 export const CONTROLLER_LOOKUP_TIMEOUT_MS = 3_000;
-const CONTROLLER_VIA = new Set(["owner", "org_owner", "org_admin", "runtime_operate"]);
+const CONTROLLER_VIA = new Set(["owner", "employee", "org_owner", "org_admin", "runtime_operate"]);
 type FailureReason = "invalid_did" | "forbidden" | "not_found" | "http_error"
   | "invalid_response" | "not_controller" | "timeout" | "unavailable";
 
-function parseController(text: string): boolean | undefined {
+function parseController(text: string): { controller: boolean; via: unknown } | undefined {
   try {
     const body = JSON.parse(text);
     if (!body || typeof body !== "object" || Array.isArray(body)) return undefined;
-    if (body.controller === true && CONTROLLER_VIA.has(body.via)) return true;
-    if (body.controller === false && body.via === null) return false;
+    if (typeof body.controller !== "boolean") return undefined;
+    return { controller: body.controller, via: body.via };
   } catch {
     // Response bodies and parsing errors must not escape into logs.
   }
@@ -27,12 +27,17 @@ export function createControllerLookup(
   client: Pick<ImajinClient, "requestRaw">,
   warn: (message: string) => void = console.warn,
 ) {
-  const warned = new Set<FailureReason>();
-  function deny(reason: FailureReason): false {
+  const warned = new Set<FailureReason | "unknown_via">();
+  function warnOnce(reason: FailureReason | "unknown_via"): void {
     if (!warned.has(reason)) {
       warned.add(reason);
-      warn(`[imajin-chat] controller lookup denied: ${reason}`);
+      warn(reason === "unknown_via"
+        ? "[imajin-chat] controller lookup: unknown via; honoring kernel controller boolean"
+        : `[imajin-chat] controller lookup denied: ${reason}`);
     }
+  }
+  function deny(reason: FailureReason): false {
+    warnOnce(reason);
     return false;
   }
 
@@ -58,7 +63,11 @@ export function createControllerLookup(
       if (response.status !== 200) return deny(statusReason(response.status));
       const result = parseController(response.text);
       if (result === undefined) return deny("invalid_response");
-      return result || deny("not_controller");
+      if (!result.controller) return deny("not_controller");
+      // via is diagnostic metadata, not a second authorization policy. A new
+      // kernel controller category must not silently lock out its controllers.
+      if (typeof result.via !== "string" || !CONTROLLER_VIA.has(result.via)) warnOnce("unknown_via");
+      return true;
     } catch {
       return deny(controller.signal.aborted ? "timeout" : "unavailable");
     } finally {
