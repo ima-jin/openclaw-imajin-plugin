@@ -24,11 +24,9 @@ backoff. Genuine session authentication failures still refresh and reconnect.
 ## Imajin DM text commands
 
 Enable `chat:message` in each agent's `wsNotifications.injectScopes` to open
-DM turns in that agent's main session. To permit `/btw` and other OpenClaw
-text commands, **also set**
-`plugins.entries.imajin.config.agents.<id>.wsNotifications.commandOwnerDid`
-to the DID of that agent's **human owner/controller**, obtained from trusted
-kernel ownership/provisioning records.
+DM turns in that agent's main session. `/btw` and other OpenClaw text commands
+are authorized only for the agent's **controllers**, looked up live from the
+kernel, never from `actAs` or a locally configured owner DID.
 
 Example agent entry (illustrative DIDs and sealed reference):
 
@@ -38,34 +36,43 @@ Example agent entry (illustrative DIDs and sealed reference):
   "keypair": { "source": "store", "provider": "sealed", "id": "staff-agent" },
   "actAs": "did:imajin:artifact-org",
   "wsNotifications": {
-    "injectScopes": ["chat:message"],
-    "commandOwnerDid": "did:imajin:human-owner"
+    "injectScopes": ["chat:message"]
   }
 }
 ```
 
-`actAs` selects the principal the agent works for (for example, an org's
-connector/billing context); it is **not** its human command controller.
-Only a persisted DM whose `fromDid` equals `commandOwnerDid` is marked
-command-authorized. Another DM participant, an owner-looking handle or name,
-the notification's claimed owner, and the acting org do not confer command
-authority. OpenClaw's own command restrictions still apply.
+For each directly composed message, the agent calls
+`GET /auth/api/agents/{agentDid}/controllers/{fromDid}` using its own
+challenge-response session (`onBehalfOf: "self"`, **no `x-acting-as`**).
+The kernel answers `{ controller: boolean, via: "owner" | "org_owner" |
+"org_admin" | "runtime_operate" | null }`. It owns the controller policy:
+provisioner/owner, serving org's owners/admins, and active `runtime:operate`
+grantees. The plugin does not reconstruct membership or grants locally.
 
-The plugin currently has no human-controller resolution source:
-`/auth/api/identity/:did` exposes `serviceOf`, not a human controller;
-the registry resolver intentionally omits controller grants, and
-`/auth/api/agents/control-access` can return the org principal rather than the
-human. `commandOwnerDid` is therefore an **explicit local trust setting**, not
-a claim of kernel-verified ownership. Do not fill it from chat content, from
-the DM counterparty, or by copying `actAs`. Update it when control changes and
-reload/restart the plugin.
+No authority is cached: a revocation or role change takes effect on the next
+lookup. The entire lookup, including authentication, has a **3-second deadline**.
+403, 404, other non-200 responses, network errors, timeout, and malformed answers
+all deny command authorization. Each failure/denial reason is logged once per
+agent identity lifetime, never once per message; no response bodies or
+credentials enter logs. There is no `actAs` or config-DID fallback.
 
-**Provisioning/migration:** set this field on both org-acting and personal
-agents, including when personal `actAs` currently equals the human owner.
-For ryan-artifact-jin, keep `actAs` pointed at the Artifact org and set
-`commandOwnerDid` to Ryan's human DID. Omitted or malformed configuration
-fails closed for DM command authorization; normal text DMs still open turns
-and replies still send as the agent (`onBehalfOf: "self"`, no acting header).
+The persisted message's `composedBy` must be absent/null or equal to `fromDid`.
+A member's bot sending under `X-Acting-For` has the human's `fromDid` but the
+bot's `composedBy`: it gets **chat only**, even if that human is a controller.
+Notification claims and display names cannot change this decision.
+
+**Chat admission is unchanged:** plain org members and delegated senders can
+still open normal main-session turns and receive in-thread replies as the
+agent. The org-member gate belongs to the kernel (imajin-ai#3117), not this
+command check. OpenClaw's own command restrictions still apply.
+
+**Dependency:** this lane uses the controller route from
+[imajin-ai#3582](https://github.com/ima-jin/imajin-ai/issues/3582).
+The plugin is safe to merge/deploy first: until that route exists, lookups
+return false and command authorization fails closed while ordinary chat
+continues. Remove any `commandOwnerDid` setting from the superseded preview;
+it is not read or used as authority. Keep ryan-artifact-jin's `actAs` pointed
+at the Artifact org; command permission is decided live by the kernel.
 
 ## Live grant introspection
 

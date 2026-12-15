@@ -56,14 +56,12 @@ export function createChatWakeHandler(
   config: WsNotificationsConfig,
   deps: {
     agentId: string; agentDid: string;
+    isController: (agentDid: string, did: string) => Promise<boolean>;
     chat: Pick<ImajinChat, "getMessages" | "sendMessage">;
     sendFrame: (frame: unknown) => void;
   },
 ) {
   const sessionKey = `agent:${deps.agentId}:main`;
-  const commandOwnerDid = typeof config.commandOwnerDid === "string" &&
-    config.commandOwnerDid.trim() === config.commandOwnerDid && validateDid(config.commandOwnerDid)
-    ? config.commandOwnerDid : undefined;
   const dedup = new NotificationDedupStore(config.stateDir ? join(config.stateDir, "chat-wake-dedup.json") : undefined);
   const ready = dedup.load();
   let disposed = false;
@@ -105,6 +103,11 @@ export function createChatWakeHandler(
       throw new Error("OpenClaw inbound reply runtime unavailable");
     }
     const text = textOf(message)!;
+    // Delegated composition carries only chat authority, even when fromDid is
+    // a controller. Use persisted attribution, never notification owner claims.
+    const directComposition = message.composedBy == null || message.composedBy === message.fromDid;
+    const commandAuthorized = directComposition && await deps.isController(deps.agentDid, message.fromDid);
+    if (disposed) throw new Error("DM adapter retired");
     const ctx = reply.finalizeInboundContext({
       Body: text, BodyForAgent: text, RawBody: text, CommandBody: text, BodyForCommands: text,
       SessionKey: sessionKey, AgentId: deps.agentId,
@@ -113,7 +116,7 @@ export function createChatWakeHandler(
       Provider: "imajin", Surface: "imajin", OriginatingChannel: "imajin",
       OriginatingTo: address.conversation, AccountId: deps.agentId,
       ChatType: "direct", MessageSid: message.id, Timestamp: Date.parse(message.createdAt),
-      CommandSource: "text", CommandAuthorized: message.fromDid === commandOwnerDid,
+      CommandSource: "text", CommandAuthorized: commandAuthorized,
     });
     admitted = { channelId: "imajin", sessionKey, senderId: message.fromDid, messageId: message.id };
     let deliveryFailed = false;

@@ -183,10 +183,6 @@
       "label": "Notification State Directory",
       "help": "Directory for the ack-dedup LRU and pending-wake persistence files (#26). Defaults to a directory colocated with keypairPath."
     },
-    "wsNotifications.commandOwnerDid": {
-      "label": "DM Commands: Human Owner DID",
-      "help": "Set agents.<id>.wsNotifications.commandOwnerDid to the agent's human owner/controller DID from trusted provisioning records. Only that persisted DM sender is command-authorized. Independent of actAs (which may be an org); omitted disables DM text commands, not ordinary DM turns. No actAs or counterparty fallback."
-    },
     "wsNotifications.reach.kernelPublicKeyHex": {
       "label": "Reach Events: Trusted Kernel Public Key",
       "help": "Public node Ed25519 signing key (64 hex characters), pinned for agent.reach.delivered verification (#68). Obtain through a trusted channel from the node's /auth/.well-known/kernel-signing-key current key. Not a secret. Replies instead verify the configured principal's registered DID key."
@@ -385,11 +381,6 @@
         "type": "object",
         "description": "Configure which WS notification scopes trigger agent session injection (#1672)",
         "properties": {
-          "commandOwnerDid": {
-            "type": "string",
-            "pattern": "^did:imajin:[A-Za-z0-9:_-]+(?![\\s\\S])",
-            "description": "Explicit human owner/controller DID allowed to issue DM text commands. Configure under agents.<id>.wsNotifications from trusted ownership records, never from actAs or an inbound message. No automatic human-controller lookup is exposed to this adapter. Omitted denies DM commands but keeps normal text turns."
-          },
           "reach": {
             "type": "object",
             "additionalProperties": false,

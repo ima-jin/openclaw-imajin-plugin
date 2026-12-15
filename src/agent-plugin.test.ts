@@ -69,26 +69,32 @@ import plugin from "../index.js";
 
 describe("registered Imajin DM wake", () => {
   it.each([
-    { label: "org acting / human owner", actAs: "did:imajin:org-artifact", sender: "did:imajin:human-owner", authorized: true, configured: true },
-    { label: "org acting / non-owner", actAs: "did:imajin:org-artifact", sender: "did:imajin:visitor", authorized: false, configured: true },
-    { label: "org acting / org sender", actAs: "did:imajin:org-artifact", sender: "did:imajin:org-artifact", authorized: false, configured: true },
-    { label: "personal acting / human owner", actAs: "did:imajin:human-owner", sender: "did:imajin:human-owner", authorized: true, configured: true },
-    { label: "personal acting / non-owner", actAs: "did:imajin:human-owner", sender: "did:imajin:visitor", authorized: false, configured: true },
-    { label: "personal acting / no controller configured", actAs: "did:imajin:human-owner", sender: "did:imajin:human-owner", authorized: false, configured: false },
-  ])("routes and authorizes $label independently of actAs, then retires on stop", async ({ actAs, sender, authorized, configured }) => {
+    { label: "org acting / controller", actAs: "did:imajin:org-artifact", sender: "did:imajin:human-owner", controller: true, authorized: true },
+    { label: "org acting / member", actAs: "did:imajin:org-artifact", sender: "did:imajin:member", controller: false, authorized: false },
+    { label: "org acting / bot composing for controller", actAs: "did:imajin:org-artifact", sender: "did:imajin:human-owner", composedBy: "did:imajin:members-bot", controller: true, authorized: false },
+    { label: "org acting / bot composing for member", actAs: "did:imajin:org-artifact", sender: "did:imajin:member", composedBy: "did:imajin:members-bot", controller: false, authorized: false },
+    { label: "personal acting / controller", actAs: "did:imajin:human-owner", sender: "did:imajin:human-owner", controller: true, authorized: true },
+    { label: "personal acting / not a controller", actAs: "did:imajin:human-owner", sender: "did:imajin:human-owner", controller: false, authorized: false },
+  ])("routes and authorizes $label independently of actAs, then retires on stop", async ({ actAs, sender, composedBy, controller, authorized }) => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "info").mockImplementation(() => {});
     const did = "did:imajin:artifact";
-    const owner = "did:imajin:human-owner";
     const conversationDid = dmDid(did, sender);
     const createdAt = "2026-12-15T12:00:00Z";
     const stateDir = await mkdtemp(join(tmpdir(), "registered-chat-wake-"));
     vi.spyOn(ImajinChat.prototype, "getMessages").mockResolvedValue({
-      messages: [{ id: "dm-message", conversationDid, fromDid: sender, contentType: "text",
+      messages: [{ id: "dm-message", conversationDid, fromDid: sender, composedBy, contentType: "text",
         content: { type: "text", text: "/btw hello" }, createdAt }], hasMore: false,
     });
     const send = vi.spyOn(ImajinChat.prototype, "sendMessage").mockResolvedValue({} as never);
+    const lookup = vi.spyOn(ImajinClient.prototype, "requestRaw").mockImplementation(async (path, options) => {
+      if (!path.includes("/controllers/")) return { status: 200, contentType: "application/json", text: "{}" };
+      expect(path).toBe(`/auth/api/agents/${encodeURIComponent(did)}/controllers/${encodeURIComponent(sender)}`);
+      expect(options).toMatchObject({ method: "GET", onBehalfOf: "self", signal: expect.any(AbortSignal) });
+      return { status: 200, contentType: "application/json",
+        text: JSON.stringify({ controller, via: controller ? "org_admin" : null }) };
+    });
     const dispatch = vi.fn(async ({ ctx, dispatcherOptions }) => {
       const hookContext = {
         channelId: "imajin", sessionKey: ctx.SessionKey,
@@ -107,7 +113,7 @@ describe("registered Imajin DM wake", () => {
       agents: {
         main: agent("main"),
         artifact: { ...agent("artifact"), actAs, wsNotifications: {
-          injectScopes: ["chat:message"], stateDir, commandOwnerDid: configured ? owner : undefined,
+          injectScopes: ["chat:message"], stateDir,
         } },
       },
       modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
@@ -127,6 +133,7 @@ describe("registered Imajin DM wake", () => {
       recipientDid: sender, replyToMessageId: "dm-message", onBehalfOf: "self",
     });
     expect(mocks.injectors.every((i) => i.inject.mock.calls.length === 0)).toBe(true);
+    expect(lookup.mock.calls.filter(([path]) => path.includes("/controllers/"))).toHaveLength(composedBy ? 0 : 1);
     await registry.stop();
     socket.frame!({ ...frame, id: "retired" });
     expect(dispatch).toHaveBeenCalledOnce();

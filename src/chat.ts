@@ -12,6 +12,8 @@ export interface ChatMessage {
   id: string;
   conversationDid: string;
   fromDid: string;
+  /** Bot that composed under delegation; absent/null means authored directly. */
+  composedBy?: string | null;
   content: { type: string; text: string } | string;
   contentType: string;
   replyToMessageId?: string | null;

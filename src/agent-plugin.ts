@@ -1,5 +1,6 @@
 import { ImajinChat } from "./chat.js";
 import { createChatWakeHandler } from "./chat-wake.js";
+import { createControllerLookup } from "./agent-controllers.js";
 import { AgentIdentities, AGENT_TOOL_NAMES, agentNotifications, resolveAgentSigner, type AgentIdentityConfig, type AgentIdentity } from "./agent-identities.js";
 import { registerGatewayFeatures, type ApprovalBridgeSettings, type SessionCommandsSettings } from "./gateway-features.js";
 import type { ApprovalsBridgePluginConfig } from "./gateway-approvals-bridge.js";
@@ -205,6 +206,7 @@ export function registerAgentPlugin(api: any, config: {
       senders.set(agentId, injector.reportWake);
       const chat = createChatWakeHandler(api, notifications, {
         agentId, agentDid: identity.config.did,
+        isController: createControllerLookup(identity.client),
         chat: new ImajinChat(identity.client, identity.config.did),
         sendFrame: (frame) => ws.send(frame),
       });

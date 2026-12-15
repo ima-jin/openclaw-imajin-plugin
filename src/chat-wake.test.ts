@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChatWakeHandler } from "./chat-wake.js";
+import { createControllerLookup, CONTROLLER_LOOKUP_TIMEOUT_MS } from "./agent-controllers.js";
 import { dmDid, ImajinChat, type ChatMessage } from "./chat.js";
 import { ImajinClient } from "./client.js";
 import { createChatTool } from "./tools.js";
@@ -24,7 +25,7 @@ function message(sender = OWNER, text = "hello"): ChatMessage {
     contentType: "text", content: { type: "text", text }, createdAt: CREATED,
   };
 }
-function fixture(options: { commandOwnerDid?: unknown; stateDir?: string } = {}) {
+function fixture(options: { stateDir?: string } = {}) {
   const getMessages = vi.fn().mockResolvedValue({ messages: [message()], hasMore: false });
   const sendMessage = vi.fn().mockResolvedValue(message(AGENT, "reply"));
   const finalizeInboundContext = vi.fn((ctx) => ctx);
@@ -35,14 +36,19 @@ function fixture(options: { commandOwnerDid?: unknown; stateDir?: string } = {})
     config: { current: () => ({ agents: { defaults: {} } }) },
     channel: { reply: { finalizeInboundContext, dispatchReplyWithBufferedBlockDispatcher: dispatch } },
   } };
-  const commandOwnerDid = "commandOwnerDid" in options ? options.commandOwnerDid : OWNER;
+  const requestRaw = vi.fn(async (path: string) => ({
+    status: 200, contentType: "application/json",
+    text: JSON.stringify(path.endsWith(encodeURIComponent(OWNER))
+      ? { controller: true, via: "owner" } : { controller: false, via: null }),
+  }));
   const config = { injectScopes: ["chat:message"], targetSession: "agent:wrong:warp-events",
-    commandOwnerDid: commandOwnerDid as string | undefined, stateDir: options.stateDir };
-  const deps = { agentId: "staff", agentDid: AGENT, chat: { getMessages, sendMessage }, sendFrame: vi.fn() };
-  return { api, config, deps, getMessages, sendMessage, dispatch, finalizeInboundContext,
+    stateDir: options.stateDir };
+  const deps = { agentId: "staff", agentDid: AGENT, isController: createControllerLookup({ requestRaw }),
+    chat: { getMessages, sendMessage }, sendFrame: vi.fn() };
+  return { api, config, deps, requestRaw, getMessages, sendMessage, dispatch, finalizeInboundContext,
     handler: createChatWakeHandler(api, config, deps) };
 }
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("Imajin DM notification lane", () => {
   it("wakes the agent main session and sends in-thread as self", async () => {
@@ -57,6 +63,17 @@ describe("Imajin DM notification lane", () => {
       recipientDid: OWNER, replyToMessageId: "msg-dm", onBehalfOf: "self",
     });
     expect(f.deps.sendFrame).toHaveBeenCalledWith({ type: "notification_ack", id: "ntf-dm" });
+  });
+
+  it("does not dispatch after disposal during a controller lookup", async () => {
+    const f = fixture();
+    f.requestRaw.mockImplementation(async () => {
+      f.handler.dispose();
+      return { status: 200, contentType: "application/json", text: '{"controller":true,"via":"owner"}' };
+    });
+    await f.handler.handle(notification());
+    expect(f.dispatch).not.toHaveBeenCalled();
+    expect(f.sendMessage).not.toHaveBeenCalled();
   });
 
   it("does not mistake the human owner for the agent's own echo", async () => {
@@ -87,15 +104,45 @@ describe("Imajin DM notification lane", () => {
     expect(f.dispatch.mock.calls[0][0].ctx.CommandAuthorized).toBe(false);
   });
 
-  it.each([undefined, null, "", "invalid", "did:imajin:bad\n", 42, { did: OWNER }])(
-    "denies commands with missing or malformed commandOwnerDid %#, without disabling normal DM turns", async (commandOwnerDid) => {
-      const f = fixture({ commandOwnerDid });
+  it.each([undefined, null, OWNER, "did:imajin:members-bot", ""])(
+    "grants commands only to a controller composing directly, composedBy=%s", async (composedBy) => {
+      const f = fixture();
+      f.getMessages.mockResolvedValue({ messages: [{ ...message(), composedBy }], hasMore: false });
       await f.handler.handle(notification());
       expect(f.dispatch).toHaveBeenCalledOnce();
-      expect(f.dispatch.mock.calls[0][0].ctx.CommandAuthorized).toBe(false);
+      const direct = composedBy == null || composedBy === OWNER;
+      expect(f.dispatch.mock.calls[0][0].ctx.CommandAuthorized).toBe(direct);
+      expect(f.requestRaw).toHaveBeenCalledTimes(direct ? 1 : 0);
       expect(f.sendMessage).toHaveBeenCalledOnce();
     },
   );
+
+  it.each([403, 404, 500])("HTTP %s denies commands but preserves an ordinary main-session turn", async (status) => {
+    const f = fixture();
+    f.requestRaw.mockResolvedValue({ status, contentType: "application/json", text: "{}" });
+    await f.handler.handle(notification());
+    expect(f.dispatch.mock.calls[0][0].ctx).toMatchObject({ SessionKey: "agent:staff:main", CommandAuthorized: false });
+    expect(f.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it("a controller-lookup timeout still admits the member's normal chat turn", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.requestRaw.mockImplementation(() => new Promise(() => {}));
+    const pending = f.handler.handle(notification());
+    await vi.advanceTimersByTimeAsync(CONTROLLER_LOOKUP_TIMEOUT_MS);
+    await pending;
+    expect(f.dispatch.mock.calls[0][0].ctx.CommandAuthorized).toBe(false);
+    expect(f.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it("a controller-lookup network error still admits normal chat", async () => {
+    const f = fixture();
+    f.requestRaw.mockRejectedValue(new Error("private transport detail"));
+    await f.handler.handle(notification());
+    expect(f.dispatch.mock.calls[0][0].ctx.CommandAuthorized).toBe(false);
+    expect(f.sendMessage).toHaveBeenCalledOnce();
+  });
 
   it("does not trust an owner claim or owner-looking handle in a notification", async () => {
     const f = fixture();
@@ -107,18 +154,12 @@ describe("Imajin DM notification lane", () => {
     expect(f.dispatch.mock.calls[0][0].ctx.CommandAuthorized).toBe(false);
   });
 
-  it("advertises a DID-validated per-agent command owner in the manifest", async () => {
+  it("has no local owner-DID command-authority configuration", async () => {
     const manifest = JSON.parse(await readFile(new URL("../openclaw.plugin.json", import.meta.url), "utf8"));
     const schema = manifest.configSchema.properties;
     expect(schema.agents.additionalProperties.properties.wsNotifications.$ref).toBe("#/properties/wsNotifications");
-    const owner = schema.wsNotifications.properties.commandOwnerDid;
-    expect(owner.type).toBe("string");
-    const pattern = new RegExp(owner.pattern);
-    expect(pattern.test(OWNER)).toBe(true);
-    for (const invalid of ["", "not-a-did", "did:imajin:bad value", "did:imajin:bad\n"]) {
-      expect(pattern.test(invalid)).toBe(false);
-    }
-    expect(schema.wsNotifications.required ?? []).not.toContain("commandOwnerDid");
+    expect(schema.wsNotifications.properties).not.toHaveProperty("commandOwnerDid");
+    expect(manifest.uiHints).not.toHaveProperty("wsNotifications.commandOwnerDid");
   });
 
   it("admits only the exact verified active turn, not another sender/message/session", async () => {

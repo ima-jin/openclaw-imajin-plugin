@@ -68,13 +68,22 @@ Warp `targetSession`/`sessionPerWake` settings. Sender DID/name, conversation
 DID and message ID are retained as inbound metadata. Full text goes unchanged
 into `BodyForCommands`/`CommandBody`, so `/btw` and other slash text use
 OpenClaw's command pipeline, not a plugin parser or `/hooks/agent` prompt.
-Command authorization is granted only when the persisted sender matches the
-explicit human controller in `agents.<id>.wsNotifications.commandOwnerDid`;
-the host's command policy still applies. This setting is independent of
-`actAs`, which may name an org. The plugin's identity resolvers do not expose a
-human-controller DID, so trusted provisioning must supply it. Missing/invalid
-configuration denies commands rather than trusting the acting principal or
-an arbitrary DM participant. See the README's "Imajin DM text commands".
+Command authorization calls
+`GET /auth/api/agents/{agentDid}/controllers/{message.fromDid}` live as the
+agent (`onBehalfOf: "self"`, no acting header), with no cache and a 3-second
+deadline covering authentication and HTTP. Only `controller: true` with a
+known `via` (`owner`, `org_owner`, `org_admin`, `runtime_operate`) authorizes.
+403/404, network/timeout and malformed responses deny commands; safe denial
+reasons are logged once per agent identity lifetime, not per message.
+The persisted `composedBy` must also be absent/null or equal to `fromDid`.
+Another bot composing for a controller gets chat only. Neither actAs nor a
+config DID is a command authority source. The host's command policy still
+applies. See the README's "Imajin DM text commands".
+
+The route is supplied by imajin-ai#3582. This plugin is safe to merge first:
+an absent route fails command authority closed, not normal DM admission.
+Members and delegated senders still get ordinary main-session turns; the
+kernel owns org-member admission (imajin-ai#3117).
 `src/session-commands.ts` handles a different surface (signed kernel
 `session.send` envelopes), and is intentionally not used to forge one.
 
