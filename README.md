@@ -21,6 +21,52 @@ Registration retries on the same socket after 1, 2, 4, 8, then 15 minutes
 A matching `registered_also` acknowledgement clears the refusal and resets
 backoff. Genuine session authentication failures still refresh and reconnect.
 
+## Imajin DM text commands
+
+Enable `chat:message` in each agent's `wsNotifications.injectScopes` to open
+DM turns in that agent's main session. To permit `/btw` and other OpenClaw
+text commands, **also set**
+`plugins.entries.imajin.config.agents.<id>.wsNotifications.commandOwnerDid`
+to the DID of that agent's **human owner/controller**, obtained from trusted
+kernel ownership/provisioning records.
+
+Example agent entry (illustrative DIDs and sealed reference):
+
+```json
+{
+  "did": "did:imajin:staff-agent",
+  "keypair": { "source": "store", "provider": "sealed", "id": "staff-agent" },
+  "actAs": "did:imajin:artifact-org",
+  "wsNotifications": {
+    "injectScopes": ["chat:message"],
+    "commandOwnerDid": "did:imajin:human-owner"
+  }
+}
+```
+
+`actAs` selects the principal the agent works for (for example, an org's
+connector/billing context); it is **not** its human command controller.
+Only a persisted DM whose `fromDid` equals `commandOwnerDid` is marked
+command-authorized. Another DM participant, an owner-looking handle or name,
+the notification's claimed owner, and the acting org do not confer command
+authority. OpenClaw's own command restrictions still apply.
+
+The plugin currently has no human-controller resolution source:
+`/auth/api/identity/:did` exposes `serviceOf`, not a human controller;
+the registry resolver intentionally omits controller grants, and
+`/auth/api/agents/control-access` can return the org principal rather than the
+human. `commandOwnerDid` is therefore an **explicit local trust setting**, not
+a claim of kernel-verified ownership. Do not fill it from chat content, from
+the DM counterparty, or by copying `actAs`. Update it when control changes and
+reload/restart the plugin.
+
+**Provisioning/migration:** set this field on both org-acting and personal
+agents, including when personal `actAs` currently equals the human owner.
+For ryan-artifact-jin, keep `actAs` pointed at the Artifact org and set
+`commandOwnerDid` to Ryan's human DID. Omitted or malformed configuration
+fails closed for DM command authorization; normal text DMs still open turns
+and replies still send as the agent (`onBehalfOf: "self"`, no acting header).
+
 ## Live grant introspection
 
 Call `imajin_whoami` with `{}` to read the authenticated agent DID and its live

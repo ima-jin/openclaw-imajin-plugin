@@ -204,7 +204,7 @@ export function registerAgentPlugin(api: any, config: {
       agentLifecycle.add(injector.dispose);
       senders.set(agentId, injector.reportWake);
       const chat = createChatWakeHandler(api, notifications, {
-        agentId, agentDid: identity.config.did, actAs: identity.config.actAs,
+        agentId, agentDid: identity.config.did,
         chat: new ImajinChat(identity.client, identity.config.did),
         sendFrame: (frame) => ws.send(frame),
       });

@@ -1,4 +1,4 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -24,7 +24,7 @@ function message(sender = OWNER, text = "hello"): ChatMessage {
     contentType: "text", content: { type: "text", text }, createdAt: CREATED,
   };
 }
-function fixture(actAs: string | undefined = OWNER, stateDir?: string) {
+function fixture(options: { commandOwnerDid?: unknown; stateDir?: string } = {}) {
   const getMessages = vi.fn().mockResolvedValue({ messages: [message()], hasMore: false });
   const sendMessage = vi.fn().mockResolvedValue(message(AGENT, "reply"));
   const finalizeInboundContext = vi.fn((ctx) => ctx);
@@ -35,16 +35,18 @@ function fixture(actAs: string | undefined = OWNER, stateDir?: string) {
     config: { current: () => ({ agents: { defaults: {} } }) },
     channel: { reply: { finalizeInboundContext, dispatchReplyWithBufferedBlockDispatcher: dispatch } },
   } };
-  const config = { injectScopes: ["chat:message"], targetSession: "agent:wrong:warp-events", stateDir };
-  const deps = { agentId: "staff", agentDid: AGENT, actAs, chat: { getMessages, sendMessage }, sendFrame: vi.fn() };
+  const commandOwnerDid = "commandOwnerDid" in options ? options.commandOwnerDid : OWNER;
+  const config = { injectScopes: ["chat:message"], targetSession: "agent:wrong:warp-events",
+    commandOwnerDid: commandOwnerDid as string | undefined, stateDir: options.stateDir };
+  const deps = { agentId: "staff", agentDid: AGENT, chat: { getMessages, sendMessage }, sendFrame: vi.fn() };
   return { api, config, deps, getMessages, sendMessage, dispatch, finalizeInboundContext,
     handler: createChatWakeHandler(api, config, deps) };
 }
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("Imajin DM notification lane", () => {
-  it.each([OWNER, "did:imajin:org"])("wakes the agent main session with acting identity %s and sends in-thread as self", async (actAs) => {
-    const f = fixture(actAs);
+  it("wakes the agent main session and sends in-thread as self", async () => {
+    const f = fixture();
     await f.handler.handle(notification());
     expect(f.dispatch).toHaveBeenCalledOnce();
     expect(f.dispatch.mock.calls[0][0].ctx).toMatchObject({
@@ -57,7 +59,7 @@ describe("Imajin DM notification lane", () => {
     expect(f.deps.sendFrame).toHaveBeenCalledWith({ type: "notification_ack", id: "ntf-dm" });
   });
 
-  it("does not mistake the actAs owner for the agent's own echo", async () => {
+  it("does not mistake the human owner for the agent's own echo", async () => {
     const f = fixture();
     await f.handler.handle(notification(AGENT));
     expect(f.getMessages).not.toHaveBeenCalled();
@@ -83,6 +85,40 @@ describe("Imajin DM notification lane", () => {
     f.getMessages.mockResolvedValue({ messages: [message("did:imajin:visitor", "/btw hello")], hasMore: false });
     await f.handler.handle(notification("did:imajin:visitor", "/btw hello"));
     expect(f.dispatch.mock.calls[0][0].ctx.CommandAuthorized).toBe(false);
+  });
+
+  it.each([undefined, null, "", "invalid", "did:imajin:bad\n", 42, { did: OWNER }])(
+    "denies commands with missing or malformed commandOwnerDid %#, without disabling normal DM turns", async (commandOwnerDid) => {
+      const f = fixture({ commandOwnerDid });
+      await f.handler.handle(notification());
+      expect(f.dispatch).toHaveBeenCalledOnce();
+      expect(f.dispatch.mock.calls[0][0].ctx.CommandAuthorized).toBe(false);
+      expect(f.sendMessage).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("does not trust an owner claim or owner-looking handle in a notification", async () => {
+    const f = fixture();
+    const visitor = "did:imajin:visitor";
+    f.getMessages.mockResolvedValue({ messages: [message(visitor, "/btw hello")], hasMore: false });
+    const frame = notification(visitor, "/btw hello");
+    frame.data = { ...frame.data, senderName: "@owner", commandOwnerDid: visitor, ownerDid: visitor };
+    await f.handler.handle(frame);
+    expect(f.dispatch.mock.calls[0][0].ctx.CommandAuthorized).toBe(false);
+  });
+
+  it("advertises a DID-validated per-agent command owner in the manifest", async () => {
+    const manifest = JSON.parse(await readFile(new URL("../openclaw.plugin.json", import.meta.url), "utf8"));
+    const schema = manifest.configSchema.properties;
+    expect(schema.agents.additionalProperties.properties.wsNotifications.$ref).toBe("#/properties/wsNotifications");
+    const owner = schema.wsNotifications.properties.commandOwnerDid;
+    expect(owner.type).toBe("string");
+    const pattern = new RegExp(owner.pattern);
+    expect(pattern.test(OWNER)).toBe(true);
+    for (const invalid of ["", "not-a-did", "did:imajin:bad value", "did:imajin:bad\n"]) {
+      expect(pattern.test(invalid)).toBe(false);
+    }
+    expect(schema.wsNotifications.required ?? []).not.toContain("commandOwnerDid");
   });
 
   it("admits only the exact verified active turn, not another sender/message/session", async () => {
@@ -146,7 +182,7 @@ describe("Imajin DM notification lane", () => {
 
   it("serializes duplicate pushes and persists dedup across restart", async () => {
     const dir = await mkdtemp(join(tmpdir(), "chat-wake-"));
-    const f = fixture(OWNER, dir);
+    const f = fixture({ stateDir: dir });
     await Promise.all([f.handler.handle(notification()), f.handler.handle(notification())]);
     await f.handler.handle({ ...notification(), id: "new-notification-same-message" });
     expect(f.dispatch).toHaveBeenCalledOnce();

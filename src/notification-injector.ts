@@ -64,6 +64,8 @@ export interface WsNotificationsConfig {
   reach?: ReachEventsConfig;
   /** Notification scopes that should wake the agent, e.g. `warp.run.completed`. */
   injectScopes?: string[];
+  /** Human owner/controller allowed to issue DM text commands. No actAs fallback; omitted denies commands. */
+  commandOwnerDid?: string;
   /** Wake base key or {batchId}/{runId} template. Default agent:main:warp-events. */
   targetSession?: string;
   /** Fresh per-batch sessions by default. Explicit false preserves fixed-key routing. */

@@ -69,7 +69,12 @@ DID and message ID are retained as inbound metadata. Full text goes unchanged
 into `BodyForCommands`/`CommandBody`, so `/btw` and other slash text use
 OpenClaw's command pipeline, not a plugin parser or `/hooks/agent` prompt.
 Command authorization is granted only when the persisted sender matches the
-configured acting principal; the host's command policy still applies.
+explicit human controller in `agents.<id>.wsNotifications.commandOwnerDid`;
+the host's command policy still applies. This setting is independent of
+`actAs`, which may name an org. The plugin's identity resolvers do not expose a
+human-controller DID, so trusted provisioning must supply it. Missing/invalid
+configuration denies commands rather than trusting the acting principal or
+an arbitrary DM participant. See the README's "Imajin DM text commands".
 `src/session-commands.ts` handles a different surface (signed kernel
 `session.send` envelopes), and is intentionally not used to forge one.
 

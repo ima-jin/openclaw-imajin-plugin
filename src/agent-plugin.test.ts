@@ -68,17 +68,24 @@ vi.mock("./ws-service.js", async (original) => ({
 import plugin from "../index.js";
 
 describe("registered Imajin DM wake", () => {
-  it("routes only the socket's agent to main, admits verified org input and retires on stop", async () => {
+  it.each([
+    { label: "org acting / human owner", actAs: "did:imajin:org-artifact", sender: "did:imajin:human-owner", authorized: true, configured: true },
+    { label: "org acting / non-owner", actAs: "did:imajin:org-artifact", sender: "did:imajin:visitor", authorized: false, configured: true },
+    { label: "org acting / org sender", actAs: "did:imajin:org-artifact", sender: "did:imajin:org-artifact", authorized: false, configured: true },
+    { label: "personal acting / human owner", actAs: "did:imajin:human-owner", sender: "did:imajin:human-owner", authorized: true, configured: true },
+    { label: "personal acting / non-owner", actAs: "did:imajin:human-owner", sender: "did:imajin:visitor", authorized: false, configured: true },
+    { label: "personal acting / no controller configured", actAs: "did:imajin:human-owner", sender: "did:imajin:human-owner", authorized: false, configured: false },
+  ])("routes and authorizes $label independently of actAs, then retires on stop", async ({ actAs, sender, authorized, configured }) => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "info").mockImplementation(() => {});
     const did = "did:imajin:artifact";
-    const owner = "did:imajin:org-artifact";
-    const conversationDid = dmDid(did, owner);
+    const owner = "did:imajin:human-owner";
+    const conversationDid = dmDid(did, sender);
     const createdAt = "2026-12-15T12:00:00Z";
     const stateDir = await mkdtemp(join(tmpdir(), "registered-chat-wake-"));
     vi.spyOn(ImajinChat.prototype, "getMessages").mockResolvedValue({
-      messages: [{ id: "dm-message", conversationDid, fromDid: owner, contentType: "text",
+      messages: [{ id: "dm-message", conversationDid, fromDid: sender, contentType: "text",
         content: { type: "text", text: "/btw hello" }, createdAt }], hasMore: false,
     });
     const send = vi.spyOn(ImajinChat.prototype, "sendMessage").mockResolvedValue({} as never);
@@ -92,14 +99,16 @@ describe("registered Imajin DM wake", () => {
       );
       expect(await Promise.all(registry.emit("before_dispatch", {}, { ...hookContext, senderId: "forged" })))
         .toContainEqual(expect.objectContaining({ handled: true }));
-      expect(ctx).toMatchObject({ SessionKey: "agent:artifact:main", CommandBody: "/btw hello", CommandAuthorized: true });
+      expect(ctx).toMatchObject({ SessionKey: "agent:artifact:main", CommandBody: "/btw hello", CommandAuthorized: authorized });
       await dispatcherOptions.deliver({ text: "DM command OK" }, { kind: "final" });
     });
     const registry = register({
       nodeUrl: "https://kernel.invalid", gatewayAgent: "main",
       agents: {
         main: agent("main"),
-        artifact: { ...agent("artifact"), wsNotifications: { injectScopes: ["chat:message"], stateDir } },
+        artifact: { ...agent("artifact"), actAs, wsNotifications: {
+          injectScopes: ["chat:message"], stateDir, commandOwnerDid: configured ? owner : undefined,
+        } },
       },
       modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
     }, "full", { channel: { reply: {
@@ -109,13 +118,13 @@ describe("registered Imajin DM wake", () => {
     const frame = {
       type: "notification", id: "dm-notification", scope: "chat:message", title: "Message",
       body: "/btw hello", createdAt,
-      data: { conversationDid, senderDid: owner, senderName: "@org", type: "dm" },
+      data: { conversationDid, senderDid: sender, senderName: "@owner", type: "dm" },
     };
     const socket = mocks.sockets.find((s) => s.config.did === did)!;
     socket.frame!(frame);
     await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
     expect(send).toHaveBeenCalledWith(conversationDid, "DM command OK", {
-      recipientDid: owner, replyToMessageId: "dm-message", onBehalfOf: "self",
+      recipientDid: sender, replyToMessageId: "dm-message", onBehalfOf: "self",
     });
     expect(mocks.injectors.every((i) => i.inject.mock.calls.length === 0)).toBe(true);
     await registry.stop();

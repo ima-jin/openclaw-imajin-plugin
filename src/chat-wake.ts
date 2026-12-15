@@ -55,12 +55,15 @@ export function createChatWakeHandler(
   api: ChatWakeApi,
   config: WsNotificationsConfig,
   deps: {
-    agentId: string; agentDid: string; actAs?: string;
+    agentId: string; agentDid: string;
     chat: Pick<ImajinChat, "getMessages" | "sendMessage">;
     sendFrame: (frame: unknown) => void;
   },
 ) {
   const sessionKey = `agent:${deps.agentId}:main`;
+  const commandOwnerDid = typeof config.commandOwnerDid === "string" &&
+    config.commandOwnerDid.trim() === config.commandOwnerDid && validateDid(config.commandOwnerDid)
+    ? config.commandOwnerDid : undefined;
   const dedup = new NotificationDedupStore(config.stateDir ? join(config.stateDir, "chat-wake-dedup.json") : undefined);
   const ready = dedup.load();
   let disposed = false;
@@ -110,7 +113,7 @@ export function createChatWakeHandler(
       Provider: "imajin", Surface: "imajin", OriginatingChannel: "imajin",
       OriginatingTo: address.conversation, AccountId: deps.agentId,
       ChatType: "direct", MessageSid: message.id, Timestamp: Date.parse(message.createdAt),
-      CommandSource: "text", CommandAuthorized: message.fromDid === deps.actAs,
+      CommandSource: "text", CommandAuthorized: message.fromDid === commandOwnerDid,
     });
     admitted = { channelId: "imajin", sessionKey, senderId: message.fromDid, messageId: message.id };
     let deliveryFailed = false;
