@@ -16,7 +16,7 @@ await writeFile(join(fixture, "package.json"), JSON.stringify({
   openclaw: { extensions: ["./index.ts"] },
 }));
 await writeFile(join(fixture, "openclaw.plugin.json"), JSON.stringify({
-  id: "imajin", providers: ["imajin", "imajin-openai", "imajin-xai"],
+  id: "imajin", providers: ["imajin"],
   configSchema: { type: "object", properties: {}, additionalProperties: false },
 }));
 const providerSource = fileURLToPath(new URL("../src/imajin-provider.ts", import.meta.url));
@@ -48,7 +48,8 @@ const registry = loadOpenClawPlugins({
   config: cfg, workspaceDir: root, onlyPluginIds: ["imajin"], cache: false,
   logger: { info() {}, warn() {}, error() {}, debug() {} },
 });
-assert.equal(registry.providers.length, 3, JSON.stringify(registry.diagnostics));
+assert.deepEqual(registry.providers.map(({ provider }) => provider.id), ["imajin"],
+  JSON.stringify(registry.diagnostics));
 const provider = registry.providers.find(({ provider }) => provider.id === "imajin").provider;
 assert.equal((await provider.catalog.run()).provider.models[0].id, "claude-sonnet-5-5");
 const marker = provider.resolveSyntheticAuth().apiKey;
