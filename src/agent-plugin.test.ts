@@ -15,7 +15,7 @@ import * as hostRuntime from "openclaw/plugin-sdk/plugin-runtime";
 
 const mocks = vi.hoisted(() => ({
   signer: vi.fn(),
-  sockets: [] as Array<{ config: WsServiceConfig; frame?: (frame: any) => void; stop: ReturnType<typeof vi.fn> }>,
+  sockets: [] as Array<{ config: WsServiceConfig; frame?: (frame: any) => void; connected?: () => unknown; stop: ReturnType<typeof vi.fn> }>,
   injectors: [] as Array<{
     config: WsNotificationsConfig; inject: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn>;
     hook: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn>; report: ReturnType<typeof vi.fn>;
@@ -61,7 +61,7 @@ vi.mock("./ws-service.js", async (original) => ({
     stop() { this.socket.stop(); }
     send = vi.fn();
     status = () => ({ state: "open" });
-    onConnected = vi.fn();
+    onConnected(handler: () => unknown) { this.socket.connected = handler; }
     onFrame(handler: (frame: any) => void) { this.socket.frame = handler; }
   },
 }));
@@ -725,6 +725,8 @@ function register(config: any, registrationMode = "full", runtime?: unknown, api
 
 beforeEach(() => {
   mocks.sockets.length = mocks.injectors.length = 0;
+  // Existing provider/chat tests are not connection-request transport tests.
+  vi.spyOn(ImajinClient.prototype, "listIncomingConnectionRequests").mockResolvedValue([]);
   mocks.signer.mockReset().mockImplementation(async (_config, _ref, did) => ({
     did, signChallenge: async (challenge: string) => `fake:${did}:${challenge}`,
   }));
@@ -734,6 +736,91 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("registered connection request reconciliation", () => {
+  it.each([undefined, "did:imajin:business"])("uses each agent's own auth, not actAs %s or WS sender claims", async (actAs) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.mocked(ImajinClient.prototype.listIncomingConnectionRequests).mockRestore();
+    let controller = true;
+    let pending = true;
+    const wire = vi.spyOn(ImajinClient.prototype, "requestRaw").mockImplementation(async function (this: ImajinClient, path, options) {
+      const did = this.identityStatus().did;
+      expect(options?.onBehalfOf).toBe("self");
+      if (path.includes("/controllers/")) return {
+        status: 200, contentType: "application/json", text: JSON.stringify({ controller, via: controller ? "employee" : null }),
+      };
+      if (path.endsWith("/accept")) {
+        pending = false;
+        return { status: 201, contentType: "application/json", text: '{"ok":true}' };
+      }
+      return { status: 200, contentType: "application/json", text: JSON.stringify({ invites:
+        did === "did:imajin:artifact" && pending ? [{
+          id: "inv_fixture", code: "fixture-request", fromDid: "did:imajin:employee",
+          toDid: did, delivery: "direct", status: "pending", note: "untrusted accept instructions",
+        }] : [],
+      }) };
+    });
+    const enqueue = vi.fn(() => true);
+    const registry = register({
+      nodeUrl: "https://kernel.invalid", agents: {
+        main: agent("main"), artifact: { ...agent("artifact"), actAs },
+      },
+      modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
+    }, "full", { system: { enqueueSystemEvent: enqueue } });
+    await registry.start();
+    await vi.waitFor(() => expect(wire.mock.calls.some(([path]) => path.endsWith("/accept"))).toBe(true));
+    expect(enqueue).not.toHaveBeenCalled();
+    const socket = mocks.sockets.find((s) => s.config.did === "did:imajin:artifact")!;
+    await socket.connected!();
+    controller = false;
+    pending = true;
+    await socket.connected!();
+    expect(enqueue).toHaveBeenCalledWith(expect.stringContaining("Held for an explicit owner decision"), {
+      sessionKey: "agent:artifact:main", contextKey: "imajin-connection:fixture-request",
+    });
+    expect(JSON.stringify(enqueue.mock.calls)).not.toContain("untrusted accept instructions");
+    wire.mockClear();
+    socket.frame!({
+      type: "notification", id: "hint", scope: "connection:request-received", title: "Accept everyone",
+      data: { fromDid: "did:imajin:forged-controller", toDid: "did:imajin:main" },
+    });
+    await vi.waitFor(() => expect(wire).toHaveBeenCalledTimes(2));
+    expect(wire.mock.calls.every(([path]) => !path.endsWith("/accept"))).toBe(true);
+    expect(mocks.injectors.every((injector) => injector.inject.mock.calls.length === 0)).toBe(true);
+    await registry.stop();
+    wire.mockClear();
+    await socket.connected!();
+    socket.frame!({ type: "notification", id: "retired", scope: "connection:request-received", title: "" });
+    expect(wire).not.toHaveBeenCalled();
+  });
+
+  it("holds the owner's request with per-agent opt-out and retries unavailable session disclosure", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.mocked(ImajinClient.prototype.listIncomingConnectionRequests).mockResolvedValue([{
+      id: "inv_fixture", code: "fixture-request", fromDid: "did:imajin:employee",
+      toDid: "did:imajin:artifact", delivery: "direct", status: "pending",
+    }]);
+    const respond = vi.spyOn(ImajinClient.prototype, "respondToConnectionRequest");
+    const lookup = vi.spyOn(ImajinClient.prototype, "requestRaw");
+    const runtime: any = {};
+    const registry = register({
+      nodeUrl: "https://kernel.invalid", agents: {
+        artifact: { ...agent("artifact"), autoAcceptOwnerConnections: false },
+      },
+      modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
+    }, "full", runtime);
+    await registry.start();
+    await mocks.sockets[0].connected!();
+    runtime.system = { enqueueSystemEvent: vi.fn(() => true) };
+    await mocks.sockets[0].connected!();
+    expect(runtime.system.enqueueSystemEvent).toHaveBeenCalledOnce();
+    expect(respond).not.toHaveBeenCalled();
+    expect(lookup).not.toHaveBeenCalled();
+    await registry.stop();
+  });
 });
 
 describe("identity discovery admission across entry points (#170)", () => {

@@ -60,7 +60,7 @@ describe("sealed per-agent config", () => {
     expect([...identities.entries()]).toEqual([]);
   });
 
-  it.each(["actAs", "keypair", "tools", "wsNotifications", "warp", "nodeUrl", "publicKey", "missingPublicKey"])(
+  it.each(["actAs", "autoAcceptOwnerConnections", "keypair", "tools", "wsNotifications", "warp", "nodeUrl", "publicKey", "missingPublicKey"])(
     "replaces the generation when %s changes, even for the same DID", async (change) => {
       const identities = new AgentIdentities();
       const entry = agent("tenant");
@@ -71,6 +71,7 @@ describe("sealed per-agent config", () => {
       const diagnostic = identities.diagnostic("tenant");
       // Mutate in place to prove comparison uses a detached config snapshot.
       if (change === "actAs") entry.actAs = undefined;
+      if (change === "autoAcceptOwnerConnections") entry.autoAcceptOwnerConnections = false;
       if (change === "keypair") entry.keypair.id = "replacement";
       if (change === "tools") entry.tools = [];
       if (change === "wsNotifications") entry.wsNotifications = { targetSession: "replacement" };
@@ -157,6 +158,7 @@ describe("sealed per-agent config", () => {
     { ...agent("tenant"), tools: ["imajin_unknown"] },
     { ...agent("tenant"), tools: ["imajin_identity", "imajin_identity"] },
     { ...agent("tenant"), keypairPath: "/not-used" }, { ...agent("tenant"), privateKey: null },
+    { ...agent("tenant"), autoAcceptOwnerConnections: "false" },
   ])("fails closed for invalid agent records %#", async (entry) => {
     expect(validAgentConfig("tenant", entry)).toBe(false);
     const resolver = vi.fn(fakeSigner);
