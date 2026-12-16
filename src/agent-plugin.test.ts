@@ -79,6 +79,9 @@ describe("registered Imajin DM wake", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(AgentInferenceAuth.prototype, "credential").mockResolvedValue({
+      token: "fixture-artifact", expiresAt: Date.now() + 600_000,
+    });
     const did = "did:imajin:artifact";
     const conversationDid = dmDid(did, sender);
     const createdAt = "2026-12-15T12:00:00Z";
@@ -106,6 +109,26 @@ describe("registered Imajin DM wake", () => {
       expect(await Promise.all(registry.emit("before_dispatch", {}, { ...hookContext, senderId: "forged" })))
         .toContainEqual(expect.objectContaining({ handled: true }));
       expect(ctx).toMatchObject({ SessionKey: "agent:artifact:main", CommandBody: "/btw hello", CommandAuthorized: authorized });
+      const inferenceContext = {
+        agentId: "artifact", sessionKey: ctx.SessionKey, sessionId: "host-session", runId: "host-turn",
+      };
+      await Promise.all(registry.emit("llm_input", {
+        sessionId: "host-session", runId: "host-turn",
+      }, inferenceContext));
+      const provider = registry.providers.find((entry) => entry.id === "imajin");
+      const stream = provider.wrapStreamFn({ agentId: "artifact",
+        streamFn: async function* (_model: unknown, _context: unknown, options: any) {
+          expect(options.headers).toMatchObject({
+            "X-Imajin-Session": ctx.SessionKey, "X-Imajin-Turn": "host-turn",
+            "X-Imajin-Speaker-Ref": "message:dm-message", "x-acting-as": actAs,
+          });
+        },
+      });
+      for await (const _ of await stream({
+        id: "test-model", provider: "imajin", api: "openai-completions",
+      }, {}, { sessionId: "host-session" })) { /* Drain the signed request. */ }
+      await Promise.all(registry.emit("agent_end", {}, inferenceContext));
+      expect(PluginServiceRuntime.owner()?.inferenceTurns.headers("artifact", "host-session")).toEqual({});
       await dispatcherOptions.deliver({ text: "DM command OK" }, { kind: "final" });
     });
     const registry = register({

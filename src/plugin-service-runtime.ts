@@ -2,6 +2,7 @@ import { beginRegistration, type RegistrationLifecycle } from "./registration-li
 import type { WakeDisclosureSender } from "./wake-report-tool.js";
 import type { ImajinDefaultRoutingStatus } from "./imajin-default-routing.js";
 import type { StatusIdentity } from "./status-identity.js";
+import { InferenceTurns } from "./inference-turn.js";
 
 type HookHandler = (...args: any[]) => unknown;
 export type RuntimeHookRegister = (
@@ -41,6 +42,7 @@ function alreadyDispatched(event: unknown, name: string): boolean {
 
 /** Registry construction is metadata only; only a full service start owns IO. */
 export class PluginServiceRuntime {
+  readonly inferenceTurns = new InferenceTurns();
   agentTools?: (ctx: { agentId?: string; sessionKey?: string; runId?: string }) => unknown;
   defaultRoutingStatus?: () => ImajinDefaultRoutingStatus;
   statusIdentity?: (agentId?: string) => StatusIdentity;
@@ -81,6 +83,7 @@ export class PluginServiceRuntime {
     state[ownerKey] = this;
     lifecycle.add(() => {
       this.handlers.clear();
+      this.inferenceTurns.clear();
       this.wakeSender = undefined;
       if (state[ownerKey] === this) delete state[ownerKey];
     });

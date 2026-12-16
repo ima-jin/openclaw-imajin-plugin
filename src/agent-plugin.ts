@@ -104,6 +104,7 @@ export function registerAgentPlugin(api: any, config: {
     gatewayAgent: config.gatewayAgent,
     agentIds: Object.keys(config.agents ?? {}),
     prepareIdentities,
+    turnHeaders: (agentId, sessionId) => PluginServiceRuntime.owner()?.inferenceTurns.headers(agentId, sessionId) ?? {},
     logger: console,
   });
   const defaultRouter = createImajinDefaultRouter({
@@ -113,6 +114,10 @@ export function registerAgentPlugin(api: any, config: {
     getConfig: () => api.runtime?.config?.current?.() ?? api.config ?? {},
   });
   const runtime = new PluginServiceRuntime(api.registrationMode, async (lifecycle, on) => {
+    on("llm_input", (event, ctx) => runtime.inferenceTurns.input(event, ctx),
+      { name: "imajin-inference:input" });
+    on("agent_end", (event, ctx) => runtime.inferenceTurns.end(event, ctx),
+      { name: "imajin-inference:end" });
     lifecycle.add(() => { retired = true; identityGeneration++; provider.clearAuth(); memory.clear(); mcpAuth.clear(); identities.clear(); preparing = undefined; senders.clear(); sockets.clear(); gatewayIdentity = undefined; });
     on("before_model_resolve", defaultRouter.beforeModelResolve, { name: "imajin-default:model" });
     on("before_agent_run", defaultRouter.beforeAgentRun, { name: "imajin-default:gate" });
@@ -206,6 +211,7 @@ export function registerAgentPlugin(api: any, config: {
       senders.set(agentId, injector.reportWake);
       const chat = createChatWakeHandler(api, notifications, {
         agentId, agentDid: identity.config.did,
+        withPromptingMessage: (messageId, dispatch) => runtime.inferenceTurns.withMessage(agentId, messageId, dispatch),
         isController: createControllerLookup(identity.client),
         chat: new ImajinChat(identity.client, identity.config.did),
         sendFrame: (frame) => ws.send(frame),
@@ -369,6 +375,8 @@ export function registerAgentPlugin(api: any, config: {
   runtime.registerHook(api, "session_start", "imajin-gateway:horizon");
   runtime.registerHook(api, "agent_end", "turn-usage-attestation");
   runtime.registerHook(api, "llm_input", "imajin-gateway:usage-input");
+  runtime.registerHook(api, "llm_input", "imajin-inference:input", 100);
+  runtime.registerHook(api, "agent_end", "imajin-inference:end");
   runtime.registerHook(api, "before_message_write", "imajin-gateway:usage-message");
   runtime.registerHook(api, "llm_output", "imajin-gateway:usage-output");
   api.registerService({ id: "imajin-ws", start: runtime.start, stop: runtime.stop });

@@ -59,6 +59,7 @@ export function createChatWakeHandler(
     isController: (agentDid: string, did: string) => Promise<boolean>;
     chat: Pick<ImajinChat, "getMessages" | "sendMessage">;
     sendFrame: (frame: unknown) => void;
+    withPromptingMessage?: (messageId: string, dispatch: () => Promise<unknown>) => Promise<unknown>;
   },
 ) {
   const sessionKey = `agent:${deps.agentId}:main`;
@@ -121,13 +122,14 @@ export function createChatWakeHandler(
     admitted = { channelId: "imajin", sessionKey, senderId: message.fromDid, messageId: message.id };
     let deliveryFailed = false;
     try {
-      await reply.dispatchReplyWithBufferedBlockDispatcher({
+      const invoke = () => reply.dispatchReplyWithBufferedBlockDispatcher({
         ctx, cfg: api.runtime?.config?.current?.() ?? api.config ?? {},
         dispatcherOptions: {
           deliver: (payload, info) => deliver(message, address, payload, info),
           onError() { deliveryFailed = true; },
         },
       });
+      await (deps.withPromptingMessage ? deps.withPromptingMessage(message.id, invoke) : invoke());
     } finally {
       admitted = undefined;
     }
