@@ -110,6 +110,17 @@ describe("connection request client and identity actions", () => {
     await expect(client.listIncomingConnectionRequests()).rejects.toThrow("Connection request unavailable or refused");
   });
 
+  it("bounds wedged authentication/transport and aborts the late request", async () => {
+    vi.useFakeTimers();
+    const client = new ImajinClient({ nodeUrl: "https://kernel.invalid" });
+    const io = vi.spyOn(client, "requestRaw").mockImplementation(() => new Promise(() => {}));
+    const result = expect(client.listIncomingConnectionRequests()).rejects.toThrow("unavailable or refused");
+    await vi.advanceTimersByTimeAsync(10_000);
+    await result;
+    expect(io.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each([undefined, "self"])("exposes list/accept/decline with code-mode details, onBehalfOf=%s", async (onBehalfOf) => {
     const client = new ImajinClient({ nodeUrl: "https://kernel.invalid" });
     const list = vi.spyOn(client, "listIncomingConnectionRequests").mockResolvedValue([request]);
@@ -245,6 +256,16 @@ describe("live controller owner auto-accept", () => {
     await f.service.refresh();
     await f.service.refresh();
     expect(f.surface).toHaveBeenCalledTimes(3);
+  });
+
+  it("continues reconciling other requests if one disclosure adapter throws", async () => {
+    const f = serviceFixture(false);
+    f.list.mockResolvedValue([request, { ...request, code: "second-request" }]);
+    f.surface.mockImplementationOnce(() => { throw new Error("private adapter detail"); });
+    await f.service.refresh();
+    expect(f.surface).toHaveBeenCalledTimes(2);
+    expect(f.respond).not.toHaveBeenCalled();
+    expect(JSON.stringify(f.warn.mock.calls)).not.toContain("private adapter detail");
   });
 
   it("keeps polling after list failures and coalesces overlapping passes", async () => {

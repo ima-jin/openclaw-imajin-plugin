@@ -569,10 +569,20 @@ export class ImajinClient {
   private async connectionRequest(
     path: string, method: "GET" | "POST" | "PATCH", body?: unknown,
   ): Promise<Record<string, unknown>> {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const response = await this.requestRaw(path, {
-        method, body, onBehalfOf: "self", redirect: "error", signal: AbortSignal.timeout(10_000),
-      });
+      const response = await Promise.race([
+        this.requestRaw(path, {
+          method, body, onBehalfOf: "self", redirect: "error", signal: controller.signal,
+        }),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(new Error("Connection request timeout"));
+          }, 10_000);
+        }),
+      ]);
       if (response.status < 200 || response.status >= 300) throw new Error("Request refused");
       const result = JSON.parse(response.text);
       if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("Invalid response");
@@ -580,6 +590,8 @@ export class ImajinClient {
     } catch {
       // Never expose auth/transport exceptions or kernel response bodies.
       throw new Error("Connection request unavailable or refused");
+    } finally {
+      clearTimeout(timer);
     }
   }
 

@@ -69,7 +69,10 @@ vi.mock("./ws-service.js", async (original) => ({
     stop() { this.socket.stop(); }
     send(frame: unknown) { this.socket.send(frame); }
     onFrame(handler: (frame: any) => void) { this.socket.frame = handler; }
-    onConnected(handler: () => Promise<void>) { this.socket.connected = handler; }
+    onConnected(handler: () => Promise<void>) {
+      const previous = this.socket.connected;
+      this.socket.connected = async () => { await previous?.(); await handler(); };
+    }
   },
 }));
 
@@ -107,6 +110,7 @@ describe("map-mode gateway principal (#139)", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    vi.spyOn(ImajinClient.prototype, "listIncomingConnectionRequests").mockResolvedValue([]);
     mocks.sockets.length = 0;
     mocks.horizons.length = 0;
     for (const method of ["log", "warn", "error"] as const) vi.spyOn(console, method).mockImplementation(() => {});
@@ -535,7 +539,10 @@ describe("map-mode gateway principal (#139)", () => {
         ...decision, id: "event-1", cursor: "1", correlationId: null,
         occurredAt: new Date().toISOString(), grantId: "grant",
       }];
-      expect(mocks.sockets[1].connected).toBeUndefined();
+      // Tenant reconnects reconcile only their own requests, never gateway approvals.
+      const beforeTenantReconnect = wire.filter((row) => row.path.includes("catchup")).length;
+      await mocks.sockets[1].connected?.();
+      expect(wire.filter((row) => row.path.includes("catchup"))).toHaveLength(beforeTenantReconnect);
       await mocks.sockets[0].connected?.();
     }
     await vi.waitFor(() => expect(system.client.resolve).toHaveBeenCalledOnce());
