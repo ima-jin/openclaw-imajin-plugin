@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { InferenceTurns } from "./inference-turn.js";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 
 const event = { sessionId: "session-1", runId: "turn-1" };
 const ctx = { agentId: "artifact", sessionKey: "agent:artifact:main", runId: event.runId, sessionId: event.sessionId };
@@ -32,6 +35,13 @@ describe("inference turn attribution", () => {
     },
   );
 
+  it("preserves opaque channel session keys rather than hashing or truncating them", () => {
+    const turns = new InferenceTurns();
+    const sessionKey = "agent:artifact:whatsapp:group:12345@g.us";
+    turns.input(event, { ...ctx, sessionKey });
+    expect(turns.headers("artifact", event.sessionId)).toEqual({ ...expected, "X-Imajin-Session": sessionKey });
+  });
+
   it("refuses conflicting session ownership and ignores stale or foreign completion", () => {
     const turns = new InferenceTurns();
     turns.input(event, { ...ctx, sessionKey: "agent:other:main" });
@@ -58,11 +68,12 @@ describe("inference turn attribution", () => {
     expect(turns.headers("artifact", event.sessionId)).toEqual({ ...expected, "X-Imajin-Turn": "turn-2" });
   });
 
-  it.each(["cron", "heartbeat", "other-agent", "invalid-ref", "cron-session"])(
+  it.each(["cron", "heartbeat", "other-agent", "invalid-ref", "cron-session", "other-session"])(
     "emits correlation but no speaker reference for %s", async (kind) => {
       const turns = new InferenceTurns();
       const inputCtx = {
-        ...ctx, trigger: kind, sessionKey: kind === "cron-session" ? "agent:artifact:cron:wake" : ctx.sessionKey,
+        ...ctx, trigger: kind, sessionKey: kind === "cron-session" ? "agent:artifact:cron:wake"
+          : kind === "other-session" ? "agent:artifact:subagent:child" : ctx.sessionKey,
       };
       await turns.withMessage(kind === "other-agent" ? "other" : "artifact",
         kind === "invalid-ref" ? "did:imajin:human" : "msg_123", async () => turns.input(event, inputCtx));
@@ -82,5 +93,47 @@ describe("inference turn attribution", () => {
     for (let i = 0; i < 2048; i++) turns.input({ sessionId: `s${i}`, runId: `r${i}` }, ctx);
     expect(turns.headers("artifact", "a")).toEqual({});
     expect(turns.headers("artifact", "s2047")["X-Imajin-Turn"]).toBe("r2047");
+  });
+
+  it("does not inherit an old or invalid message scope into delayed work", async () => {
+    const turns = new InferenceTurns();
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => { release = resolve; });
+    let delayed!: Promise<void>;
+    await turns.withMessage("artifact", "msg_123", async () => {
+      delayed = wait.then(() => turns.input(event, ctx));
+      await turns.withMessage("artifact", "did:imajin:human", async () => turns.input(event, ctx));
+      expect(turns.headers("artifact", event.sessionId)).toEqual(expected);
+    });
+    release();
+    await delayed;
+    expect(turns.headers("artifact", event.sessionId)).toEqual(expected);
+  });
+});
+
+describe.skipIf(!process.env.OPENCLAW_PINNED_DIST)("published OpenClaw 2026.12.1 attribution seam", () => {
+  it("passes the Agent session ID to stream options and exposes the matching host run/session at llm_input", () => {
+    const dist = process.env.OPENCLAW_PINNED_DIST!;
+    const bundle = (prefix: string) => readFileSync(join(dist,
+      readdirSync(dist).find((name) => name.startsWith(prefix) && name.endsWith(".mjs"))!), "utf8");
+    const agent = bundle("agent-core-");
+    const start = agent.indexOf("createLoopConfig(e={}){");
+    const end = agent.indexOf("async processEvents(", start);
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+    // Execute the real published option builder, not a copied sessionId resolver.
+    const build = runInNewContext(`({${agent.slice(start, end)}}).createLoopConfig`, {
+      attachInternalSyncSteeringGetter: (fn: unknown) => fn,
+      resolveAgentReasoningOption: () => undefined,
+      getInternalToolRepeatPolicy: () => undefined,
+      getInternalToolTurnCompletion: () => undefined,
+      getInternalBeforeRequest: () => undefined,
+    });
+    expect(build.call({
+      steeringQueue: {}, followUpQueue: {}, mutableState: {}, sessionId: "session-1",
+    }).sessionId).toBe("session-1");
+    const prompt = bundle("attempt-transcript-helpers-");
+    expect(prompt).toContain("runLlmInput({runId:t.runId,sessionId:t.sessionId,");
+    expect(bundle("openai-")).toContain("sessionKey:e.sessionKey,sessionId:e.sessionId,");
   });
 });

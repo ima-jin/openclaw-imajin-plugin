@@ -9,7 +9,7 @@ interface Turn {
 
 /** Correlation identifiers only: no content, credentials, or speaker DIDs. */
 function identifier(value: unknown): value is string {
-  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,511}$/.test(value);
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:/@%+-]{0,511}$/.test(value);
 }
 
 export const INFERENCE_ATTRIBUTION_HEADERS = new Set([
@@ -20,7 +20,7 @@ export const INFERENCE_ATTRIBUTION_HEADERS = new Set([
 /** Host session IDs join llm_input to stream options, never to transcript text. */
 export class InferenceTurns {
   private readonly turns = new Map<string, Turn>();
-  private readonly messages = new AsyncLocalStorage<{ agentId: string; messageId: string }>();
+  private readonly messages = new AsyncLocalStorage<{ agentId: string; messageId: string; active: boolean }>();
 
   input(event: { sessionId?: unknown; runId?: unknown }, ctx: {
     agentId?: unknown; sessionKey?: unknown; trigger?: unknown;
@@ -34,7 +34,9 @@ export class InferenceTurns {
     const autonomous = ctx.trigger === "cron" || ctx.trigger === "heartbeat" || ctx.sessionKey.includes(":cron:");
     this.turns.set(event.sessionId, {
       agentId: ctx.agentId, sessionKey: ctx.sessionKey, runId: event.runId,
-      ...(!autonomous && message?.agentId === ctx.agentId ? { messageId: message.messageId } : {}),
+      ...(!autonomous && ctx.sessionKey === `agent:${ctx.agentId}:main` && message?.active
+        && message.agentId === ctx.agentId
+        ? { messageId: message.messageId } : {}),
     });
     if (this.turns.size > 2048) this.turns.delete(this.turns.keys().next().value!);
   }
@@ -47,7 +49,7 @@ export class InferenceTurns {
 
   headers(agentId: string, sessionId: unknown): Record<string, string> {
     const turn = typeof sessionId === "string" ? this.turns.get(sessionId) : undefined;
-    if (!turn || turn.agentId !== agentId) return {};
+    if (turn?.agentId !== agentId) return {};
     return {
       "X-Imajin-Session": turn.sessionKey,
       "X-Imajin-Turn": turn.runId,
@@ -56,9 +58,13 @@ export class InferenceTurns {
   }
 
   /** Only the plugin's verified kernel DM adapter may establish this scope. */
-  withMessage<T>(agentId: string, messageId: string, dispatch: () => T): T {
-    return identifier(messageId) && !messageId.startsWith("did:")
-      ? this.messages.run({ agentId, messageId }, dispatch) : dispatch();
+  async withMessage<T>(agentId: string, messageId: string, dispatch: () => Promise<T>): Promise<T> {
+    const scope = { agentId, messageId, active: identifier(messageId) && !messageId.startsWith("did:") };
+    try {
+      return await this.messages.run(scope, dispatch);
+    } finally {
+      scope.active = false;
+    }
   }
 
   clear(): void {

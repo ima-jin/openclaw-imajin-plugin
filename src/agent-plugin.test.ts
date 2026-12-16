@@ -124,9 +124,11 @@ describe("registered Imajin DM wake", () => {
           });
         },
       });
-      for await (const _ of await stream({
+      const streamEvents = [];
+      for await (const item of await stream({
         id: "test-model", provider: "imajin", api: "openai-completions",
-      }, {}, { sessionId: "host-session" })) { /* Drain the signed request. */ }
+      }, {}, { sessionId: "host-session" })) streamEvents.push(item);
+      expect(streamEvents).toEqual([]);
       await Promise.all(registry.emit("agent_end", {}, inferenceContext));
       expect(PluginServiceRuntime.owner()?.inferenceTurns.headers("artifact", "host-session")).toEqual({});
       await dispatcherOptions.deliver({ text: "DM command OK" }, { kind: "final" });
