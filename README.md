@@ -1596,12 +1596,42 @@ unchanged:
 "hookToken": "${OPENCLAW_HOOKS_TOKEN}"
 ```
 
-Resolution order is config SecretRef → config plain string → the
-`IMAJIN_WAKE_HOOK_TOKEN` env var (same pattern as
-`attestation.internalApiKey`) → none, in which case a single startup
-warning is logged and the wake hook is disabled (the `directSend` fallback
-still works). The token is never logged or echoed at any point, including
-when a SecretRef fails to resolve.
+An explicitly configured SecretRef fails closed: if it cannot resolve, wake
+stays disabled and the plugin logs one value-free startup warning. It does
+not borrow `IMAJIN_WAKE_HOOK_TOKEN`, throw, or disable the agent's other
+features. Plain-string/environment compatibility remains only when no
+SecretRef is configured. The token is never logged or echoed.
+
+#### Seal a provisioned wake token with the plugin (#215)
+
+Use the explicit plugin command **before starting/restarting the gateway**:
+
+```bash
+openclaw imajin seal-wake --agent main
+openclaw config validate
+openclaw gateway restart
+```
+
+The first command runs locally without a running gateway. It uses the selected
+`plugins.entries.imajin.config.agents.main.keypair` sealed SecretRef and the
+existing agent challenge-response session, not an external bearer. `--agent`
+defaults to `main`; another value selects only that local agent map entry.
+Run as the gateway's OS user with the same OpenClaw profile/state-directory
+environment; see [wake setup](docs/wake-setup.md) for the complete first-boot
+and failure-recovery procedure. Do not use the generated
+`seal-wake-hook.mjs` helper or supply `IMAJIN_AGENT_TOKEN`.
+
+Both top-level `hooks.token` and the selected agent's
+`agents.<id>.wsNotifications.hookToken` must be identical
+`{ "source": "store", "provider": "default", "id": "..." }` references.
+Store IDs use `^[A-Z][A-Z0-9_]*$`. The command accepts only an HTTPS
+`nodeUrl` without URL credentials, query, or fragment. It lists the exact
+`openclaw-wake:<agentDid>` purpose under the agent's own session (suppressing
+personal/org `actAs`), requires one active, unexpired, unconsumed grant,
+fetches it, sends the value directly to the sealed-store subprocess's stdin,
+then acknowledges `used` only after a successful store exit. Subprocess
+stdout/stderr are discarded; HTTP and provider error bodies never escape.
+No config is rewritten and no replacement token is generated.
 
 **3. Validate and restart the Gateway** so both config changes take effect:
 

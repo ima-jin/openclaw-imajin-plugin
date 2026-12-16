@@ -32,6 +32,7 @@ import { IdentityRefresh } from "./identity-refresh.js";
 import { RegistrationLifecycle } from "./registration-lifecycle.js";
 import { createGatewayOperatorReader } from "./webchat-operator.js";
 import { registerImajinMemory, type MemoryEmbeddingChoice } from "./memory-embeddings.js";
+import { registerWakeSealCli } from "./wake-seal.js";
 
 interface AgentToolContext extends CardContext {
   runId?: string;
@@ -75,6 +76,7 @@ export function registerAgentPlugin(api: any, config: {
   horizon?: HorizonConfig;
   attestation?: TurnUsageAttestationConfig;
 }): AgentPluginRegistration {
+  registerWakeSealCli(api, config);
   const identities = new AgentIdentities();
   const mcpAuth = new AgentMcpAuth(config.nodeUrl, (agentId) => identities.get(agentId));
   const mcpUrl = resolveImajinMcpUrl(config, config.inferProxyBaseUrl ?? "http://127.0.0.1:8787/openai/v1");

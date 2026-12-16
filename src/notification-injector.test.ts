@@ -829,8 +829,7 @@ describe("createNotificationInjector — hook token is never logged (#18)", () =
 // #20: `wsNotifications.hookToken` as a SecretRef, resolved via
 // `openclaw/plugin-sdk/secret-input-runtime`'s `isSecretRef` +
 // `openclaw/plugin-sdk/secret-ref-runtime`'s `resolveSecretRefValues`.
-// Resolution order: config SecretRef -> config plain string -> the
-// IMAJIN_WAKE_HOOK_TOKEN env var -> none (single startup warning).
+// SecretRefs fail closed. String/env compatibility applies only without a ref.
 // ---------------------------------------------------------------------------
 
 const SECRET_REF = { source: "env", provider: "default", id: "WAKE_HOOK_TOKEN" } as const;
@@ -907,8 +906,8 @@ describe("createNotificationInjector — wsNotifications.hookToken as a SecretRe
     await dispose();
   });
 
-  it("an unresolvable SecretRef warns, falls back to the env var, and never throws", async () => {
-    resolveSecretRefValuesMock.mockRejectedValue(new Error("SECRET_PROVIDER_NOT_CONFIGURED"));
+  it("an unresolvable SecretRef disables wakes even with an env token, warns once, and never throws", async () => {
+    resolveSecretRefValuesMock.mockRejectedValue(new Error(SECRET_REF_RESOLVED_TOKEN));
     process.env[HOOK_TOKEN_ENV] = "env-fallback-after-secretref-failure";
     try {
       setImpl(async () => jsonResponse(200, {}));
@@ -919,10 +918,10 @@ describe("createNotificationInjector — wsNotifications.hookToken as a SecretRe
       await expect(inject(frame("1"))).resolves.toBeUndefined();
       await vi.advanceTimersByTimeAsync(COALESCE_MS);
 
-      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-      const [, init] = calls[0];
-      expect(init.headers.Authorization).toBe("Bearer env-fallback-after-secretref-failure");
-      expect(allLoggedText()).toContain("SecretRef failed to resolve");
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(allLoggedText()).toContain("wake hook token not configured; wake disabled, fallback only");
+      expect(allLoggedText()).not.toContain(SECRET_REF_RESOLVED_TOKEN);
       await dispose();
     } finally {
       delete process.env[HOOK_TOKEN_ENV];
@@ -942,6 +941,19 @@ describe("createNotificationInjector — wsNotifications.hookToken as a SecretRe
     expect(fetchMock).not.toHaveBeenCalled();
     expect(wakeFailureCalls()).toHaveLength(1);
     expect(allLoggedText()).toContain("wake hook token not configured; wake disabled, fallback only");
+    await dispose();
+  });
+
+  it.each([undefined, "", 123, { unexpected: true }])("an unresolved/empty store ref never rejects startup readiness (%j)", async (value) => {
+    resolveSecretRefValuesMock.mockResolvedValue(new Map([["store:default:WAKE_TEST", value]]));
+    const { api } = makeApi();
+    const { ready, dispose } = createNotificationInjector(api, {
+      ...CONFIG, hookToken: { source: "store", provider: "default", id: "WAKE_TEST" },
+    });
+    await vi.dynamicImportSettled();
+    await expect(ready).resolves.toBeUndefined();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
     await dispose();
   });
 
