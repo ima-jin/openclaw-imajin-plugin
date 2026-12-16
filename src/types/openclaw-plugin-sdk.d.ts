@@ -164,7 +164,7 @@ declare module "openclaw/plugin-sdk/plugin-runtime" {
     hasCurrentClientAuthority?: () => boolean;
     client?: {
       connect: { role?: string; device?: { id: string } };
-      authPolicy?: { authMethod?: string };
+      authPolicy?: { authMethod?: string; verifiedIdentity?: string };
       internal?: {
         authenticatedControlUi?: boolean;
         authenticatedOperator?: boolean;

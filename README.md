@@ -878,6 +878,26 @@ follow-up; this change does not claim to complete that part of the epic.
 MCP requesting-agent credentials remain #152; this feature does not claim
 to supply the host-owned MCP transport's caller credential.
 
+### Control UI operator admission (#219)
+
+On an org agent, a gateway-authenticated Control UI operator is admitted as the
+agent's configured `actAs`, not the signed-in user's personal DID. Tailscale
+and trusted-proxy sessions bind to the handshake-validated device ID or,
+when no device is exposed, the gateway policy's verified identity. They do
+not need a device-token identity. Synthetic, agent-runtime and tool-caller
+clients remain refused, and live gateway authority is rechecked before admission
+and receipt publication. Caller-supplied auth, sender labels and session names
+never establish operator authority.
+
+Hosts without the request-scoped SDK export, or identity-authenticated sessions
+exposing neither a validated device nor a verified policy identity, fail closed.
+For those sessions, use the gateway's supported token-authenticated Control UI
+over an SSH tunnel to its loopback listener; supply credentials only through the
+existing approved secret-loading/UI path, never command arguments, logs or
+plugin configuration. A host without the SDK export must be upgraded even for
+token authentication. See [the admission contract](docs/org-channel-admission.md#control-ui-webchat-the-authenticated-operator-is-the-box-owner)
+for the inspected host versions and evidence boundaries.
+
 ## Kernel MCP tools (#50)
 **Agent-mode cutover warning (#150 / #152):** status probes now authenticate
 as the requesting agent; **OpenClaw's actual MCP tool path remains blocked**.
