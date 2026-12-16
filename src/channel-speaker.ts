@@ -232,6 +232,14 @@ function admitPluginTurn(
   }) === true ? undefined : refuseChannelTurn();
 }
 
+function recordAdmittedReceipt(
+  deps: AdmissionDeps, agentId: string, sessionKey: unknown, channel: string,
+  sender: unknown, speaker: Extract<SpeakerResolution, { status: "resolved" }>,
+): void {
+  if (!speaker.receiptId || !bounded(sessionKey) || !bounded(sender)) return;
+  deps.recordSpeakerReceipt?.(agentId, sessionKey, channel, sender, speaker.receiptId);
+}
+
 /**
  * before_dispatch is the global hook for ordinary agent bindings. inbound_claim
  * is targeted to plugin-owned conversations and is not an admission middleware.
@@ -262,9 +270,7 @@ export function createChannelAdmissionHandler(deps: AdmissionDeps) {
       });
       if (!deps.signal.aborted && deps.getIdentity(agentId) === identity
         && speaker?.status === "resolved" && speaker.admitted === true) {
-        if (speaker.receiptId && bounded(sessionKey) && bounded(sender)) {
-          deps.recordSpeakerReceipt?.(agentId, sessionKey, channel, sender, speaker.receiptId);
-        }
+        recordAdmittedReceipt(deps, agentId, sessionKey, channel, sender, speaker);
         return undefined;
       }
     } catch {
