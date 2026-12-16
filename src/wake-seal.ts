@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { isAbsolute } from "node:path";
 import type { SecretRef } from "openclaw/plugin-sdk/secret-input-runtime";
 import { AgentIdentities, type AgentIdentityConfig } from "./agent-identities.js";
 import type { ImajinClient } from "./client.js";
@@ -40,11 +41,15 @@ function requireHttps(nodeUrl: string): void {
 /** No shell, response output, or secret-bearing argv/environment. */
 export async function writeWakeStore(id: string, value: string): Promise<void> {
   try {
+    const cli = process.argv[1];
+    if (!cli || !isAbsolute(cli)) throw new Error(FAILURE);
     await new Promise<void>((resolve, reject) => {
       const env = { ...process.env };
       delete env.IMAJIN_AGENT_TOKEN;
       delete env.IMAJIN_WAKE_HOOK_TOKEN;
-      const child = spawn("openclaw", ["secrets", "store", "set", id], {
+      // seal-wake runs inside the OpenClaw CLI: use that exact entry/runtime,
+      // never search a possibly writable PATH for a different executable.
+      const child = spawn(process.execPath, [cli, "secrets", "store", "set", id], {
         stdio: ["pipe", "ignore", "ignore"], env, timeout: TIMEOUT_MS,
       });
       child.on("error", () => reject(new Error(FAILURE)));

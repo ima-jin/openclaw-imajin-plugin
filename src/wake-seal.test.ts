@@ -166,21 +166,31 @@ describe("sealed store subprocess", () => {
     return process;
   }
   it("sends only stdin, silences output, and preserves the host profile environment", async () => {
-    const process = child();
+    const subprocess = child();
     vi.stubEnv("IMAJIN_AGENT_TOKEN", "inert-session");
     vi.stubEnv("IMAJIN_WAKE_HOOK_TOKEN", "inert-env-hook");
     vi.stubEnv("OPENCLAW_PROFILE", "test-profile");
     const result = writeWakeStore(ref.id, value);
-    expect(mocks.spawn).toHaveBeenCalledWith("openclaw", ["secrets", "store", "set", ref.id],
+    expect(mocks.spawn).toHaveBeenCalledWith(process.execPath, [process.argv[1], "secrets", "store", "set", ref.id],
       expect.objectContaining({ stdio: ["pipe", "ignore", "ignore"], timeout: 30_000 }));
     const options = mocks.spawn.mock.calls.at(-1)![2];
     expect(options.env.IMAJIN_AGENT_TOKEN).toBeUndefined();
     expect(options.env.IMAJIN_WAKE_HOOK_TOKEN).toBeUndefined();
     expect(options.env.OPENCLAW_PROFILE).toBe("test-profile");
     expect(JSON.stringify(mocks.spawn.mock.calls.at(-1))).not.toContain(value);
-    expect(process.stdin.end).toHaveBeenCalledWith(value);
-    process.emit("close", 0);
+    expect(subprocess.stdin.end).toHaveBeenCalledWith(value);
+    subprocess.emit("close", 0);
     await expect(result).resolves.toBeUndefined();
+  });
+  it.each(["", "relative/openclaw.mjs"])("refuses a non-absolute CLI entrypoint (%s)", async (entrypoint) => {
+    const argv = [...process.argv];
+    try {
+      process.argv[1] = entrypoint;
+      await expect(writeWakeStore(ref.id, value)).rejects.toThrow(failure);
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    } finally {
+      process.argv = argv;
+    }
   });
   it.each(["error", "stdin", "nonzero", "signal", "spawn"])("sanitizes %s failure", async (kind) => {
     const process = child();

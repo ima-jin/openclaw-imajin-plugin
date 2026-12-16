@@ -32,7 +32,9 @@ Contradictory grantee metadata, if present, is also refused locally.
 
 The bearer travels only from the HTTPS delivery response in memory to
 `openclaw secrets store set <reference-id>` on stdin. It is not placed in argv,
-environment, output, error messages, temporary files, or config. The child
+environment, output, error messages, temporary files, or config. The store
+subprocess re-enters the current OpenClaw CLI through the absolute Node
+executable and entrypoint, without a shell or PATH lookup. The child
 inherits the host profile environment but not legacy `IMAJIN_AGENT_TOKEN` or
 `IMAJIN_WAKE_HOOK_TOKEN`; its stdout/stderr are ignored. All HTTP requests refuse
 redirects and have deadlines. Store writes have a 30-second deadline.
