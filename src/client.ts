@@ -387,6 +387,8 @@ export class ImajinClient {
     // Step 1: Request challenge
     const challengeRes = await this.transport(`${this.baseUrl}/auth/api/login/challenge`, {
       method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ did }),
     });
@@ -408,6 +410,8 @@ export class ImajinClient {
     // Step 3: Verify signature
     const verifyRes = await this.transport(`${this.baseUrl}/auth/api/login/verify`, {
       method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ challengeId, signature }),
     });

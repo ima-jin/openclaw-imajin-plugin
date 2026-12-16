@@ -493,8 +493,8 @@ type HookTokenSource = "secretRef" | "config" | "env" | "none";
 
 /**
  * Resolves `wsNotifications.hookToken` (#20). Resolution order: config
- * SecretRef -> config plain string -> the `IMAJIN_WAKE_HOOK_TOKEN` env var
- * -> none. Only the SecretRef branch ever touches the plugin SDK, and it
+ * SecretRef (fail closed) or config plain string -> the
+ * `IMAJIN_WAKE_HOOK_TOKEN` env var -> none. Only the SecretRef branch touches the SDK, and it
  * does so via a dynamic `import()` so the plain-string/env paths (and every
  * test that doesn't configure a SecretRef) never need those two specifiers
  * to resolve on disk — see the module doc at the top of this file.
@@ -518,21 +518,13 @@ async function resolveHookToken(
         if (trimmed) {
           return { token: trimmed, source: "secretRef" };
         }
-        console.warn(
-          "[imajin-ws] wsNotifications.hookToken SecretRef resolved to an empty/non-string value — falling back",
-        );
-      } else {
-        console.warn(
-          "[imajin-ws] wsNotifications.hookToken is an object but not a recognized SecretRef — falling back",
-        );
       }
     } catch {
-      // Never resolves to a throw: an unresolvable ref degrades to the next
-      // tier (env, then none) rather than crashing the WS service (#20).
-      console.warn(
-        "[imajin-ws] wsNotifications.hookToken SecretRef failed to resolve — falling back",
-      );
+      // Provider errors can contain credentials. Startup must remain available.
     }
+    // An explicitly configured reference must never borrow another identity's
+    // environment bearer. The caller emits exactly one value-free warning.
+    return { token: undefined, source: "none" };
   } else if (typeof raw === "string" && raw.trim()) {
     return { token: raw.trim(), source: "config" };
   }
