@@ -223,6 +223,11 @@
           "properties": {
             "did": { "type": "string", "pattern": "^did:imajin:[A-Za-z0-9:_-]+$" },
             "actAs": { "type": "string", "pattern": "^did:imajin:[A-Za-z0-9:_-]+$" },
+            "autoAcceptOwnerConnections": {
+              "type": "boolean",
+              "default": true,
+              "description": "Auto-accept incoming requests only from live kernel controllers (including the bound employee). Never trusts actAs or a local owner list. false holds every request for an explicit decision."
+            },
             "keypair": {
               "type": "object",
               "description": "OpenClaw SecretRef to sealed JSON {did, publicKey, privateKey}. Configure a sealed store or vault-backed exec provider; never inline private material.",

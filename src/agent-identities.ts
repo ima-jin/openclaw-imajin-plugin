@@ -19,6 +19,8 @@ export interface AgentIdentityConfig {
   did: string;
   keypair: SecretRef;
   actAs?: string;
+  /** Default on; only live kernel controllers' incoming requests qualify. */
+  autoAcceptOwnerConnections?: boolean;
   /** Omitted permits all primitive tools; [] permits none. */
   tools?: string[];
   warp?: WarpToolConfig;
@@ -73,10 +75,11 @@ export function isSealedKeyRef(value: unknown): value is SecretRef {
 export function validAgentConfig(agentId: string, value: unknown): value is AgentIdentityConfig {
   if (!AGENT_ID.test(agentId) || !value || typeof value !== "object" || Array.isArray(value)) return false;
   const entry = value as Record<string, unknown>;
-  return Object.keys(entry).every((key) => ["did", "keypair", "actAs", "tools", "warp", "wsNotifications"].includes(key))
+  return Object.keys(entry).every((key) => ["did", "keypair", "actAs", "tools", "warp", "wsNotifications", "autoAcceptOwnerConnections"].includes(key))
     && typeof entry.did === "string" && validateDid(entry.did)
     && isSealedKeyRef(entry.keypair)
     && (entry.actAs === undefined || (typeof entry.actAs === "string" && validateDid(entry.actAs)))
+    && (entry.autoAcceptOwnerConnections === undefined || typeof entry.autoAcceptOwnerConnections === "boolean")
     && (entry.tools === undefined || (Array.isArray(entry.tools)
       && entry.tools.every((name) => AGENT_TOOL_NAMES.includes(name))
       && new Set(entry.tools).size === entry.tools.length));

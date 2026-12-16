@@ -133,6 +133,27 @@ export interface ImajinConnection {
   name: string | null;
 }
 
+export interface IncomingConnectionRequest {
+  id: string;
+  code: string;
+  fromDid: string;
+  toDid: string;
+  delivery: "direct";
+  status: "pending";
+}
+
+const INVITE_CODE = /^[A-Za-z0-9_-]{1,128}$/;
+
+function isIncomingConnectionRequest(value: unknown): value is IncomingConnectionRequest {
+  if (!value || typeof value !== "object") return false;
+  const row = value as IncomingConnectionRequest;
+  return typeof row.id === "string" && row.id.length > 0
+    && typeof row.code === "string" && INVITE_CODE.test(row.code)
+    && typeof row.fromDid === "string" && validateDid(row.fromDid)
+    && typeof row.toDid === "string" && validateDid(row.toDid)
+    && row.delivery === "direct" && row.status === "pending";
+}
+
 export interface MediaAsset {
   id: string;
   url: string;
@@ -527,6 +548,55 @@ export class ImajinClient {
       "/connections/api/connections", { onBehalfOf: principal },
     );
     return res.connections ?? [];
+  }
+
+  /** Incoming requests belong to the agent, never its configured acting identity. */
+  async listIncomingConnectionRequests(): Promise<IncomingConnectionRequest[]> {
+    const body = await this.connectionRequest("/connections/api/invites?direction=incoming", "GET");
+    if (!Array.isArray(body.invites) || !body.invites.every(isIncomingConnectionRequest)) {
+      throw new Error("Invalid incoming connection requests response");
+    }
+    // Explicit projection: notes, labels and unrelated private context are not policy inputs.
+    return body.invites.map(({ id, code, fromDid, toDid, delivery, status }) =>
+      ({ id, code, fromDid, toDid, delivery, status }));
+  }
+
+  async respondToConnectionRequest(code: string, action: "accept" | "decline"): Promise<Record<string, unknown>> {
+    if (typeof code !== "string" || !INVITE_CODE.test(code)) throw new Error("Invalid connection request code");
+    if (action !== "accept" && action !== "decline") throw new Error("Invalid connection request action");
+    const path = `/connections/api/invites/${encodeURIComponent(code)}`;
+    return action === "accept"
+      ? this.connectionRequest(`${path}/accept`, "POST", {})
+      : this.connectionRequest(path, "PATCH", { action: "decline" });
+  }
+
+  private async connectionRequest(
+    path: string, method: "GET" | "POST" | "PATCH", body?: unknown,
+  ): Promise<Record<string, unknown>> {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const response = await Promise.race([
+        this.requestRaw(path, {
+          method, body, onBehalfOf: "self", redirect: "error", signal: controller.signal,
+        }),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(new Error("Connection request timeout"));
+          }, 10_000);
+        }),
+      ]);
+      if (response.status < 200 || response.status >= 300) throw new Error("Request refused");
+      const result = JSON.parse(response.text);
+      if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("Invalid response");
+      return result;
+    } catch {
+      // Never expose auth/transport exceptions or kernel response bodies.
+      throw new Error("Connection request unavailable or refused");
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   // --- Attestation ---

@@ -80,6 +80,50 @@ continues. Remove any `commandOwnerDid` setting from the superseded preview;
 it is not read or used as authority. Keep ryan-artifact-jin's `actAs` pointed
 at the Artifact org; command permission is decided live by the kernel.
 
+## Incoming connection requests
+
+Each resolved agent lists its own pending direct requests at startup, on
+authenticated WebSocket reconnect, on `connection:request-received` hints,
+and every 60 seconds (including when notification delivery is unavailable).
+The HTTP list is authoritative; notification sender/recipient claims are not.
+
+`agents.<agentId>.autoAcceptOwnerConnections` defaults to `true`. Before each
+automatic accept, the plugin asks the live controllers route above about the
+request's `fromDid`. Only `controller: true` qualifies: the kernel owns personal
+ownership, the bound employee, org owners/admins and runtime operators.
+There is no local owner list or `actAs` fallback. Lookup failures/timeouts deny
+auto-accept; a revoked controller is held on the next lookup.
+Set the flag to `false` to hold **all** requests for explicit review.
+
+Held requests are queued once per pending code into `agent:<agentId>:main`
+through the host's system-event queue. Only validated codes and DIDs are
+included, never sender-authored notes or display names. Failed queue attempts
+retry; requests also remain queryable with `imajin_identity`. They are not
+sent through the generic model-wake pipeline, and no owner notification
+channel is inferred from the acting org.
+
+The identity tool exposes these actions (text and structured `details`):
+
+- `list_requests`: list pending incoming direct requests as
+  `{ id, code, fromDid, toDid, delivery, status }` records.
+- `accept_request`, with `code`: explicitly accept one request.
+- `decline_request`, with `code`: explicitly decline one request; history stays
+  in the kernel. Non-controller requests require an explicit owner decision,
+  never consent inferred from sender content.
+
+These actions always use the calling agent's challenge-response session with
+**no acting-as/acting-for header**, even on org-held boxes. Omit `onBehalfOf`
+or use `"self"`; any other value is rejected. Routes are the existing
+`GET /connections/api/invites?direction=incoming`,
+`POST /connections/api/invites/{code}/accept`, and
+`PATCH /connections/api/invites/{code}` with `{ "action": "decline" }`.
+The kernel enforces the recipient DID, retains state history and creates the
+DM on accept. No kernel change or browser-cookie workaround is required.
+Include `imajin_identity` in an explicit tool allowlist to expose the actions.
+Background owner acceptance is a separate per-agent policy, not tool permission.
+Stopping/replacing an identity stops its polling and prevents pending lookups
+from initiating later accepts.
+
 ## Live grant introspection
 
 Call `imajin_whoami` with `{}` to read the authenticated agent DID and its live

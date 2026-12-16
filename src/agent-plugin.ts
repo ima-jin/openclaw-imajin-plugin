@@ -1,6 +1,7 @@
 import { ImajinChat } from "./chat.js";
 import { createChatWakeHandler } from "./chat-wake.js";
 import { createControllerLookup } from "./agent-controllers.js";
+import { createConnectionRequestService } from "./connection-requests.js";
 import { AgentIdentities, AGENT_TOOL_NAMES, agentNotifications, resolveAgentSigner, type AgentIdentityConfig, type AgentIdentity } from "./agent-identities.js";
 import { registerGatewayFeatures, type ApprovalBridgeSettings, type SessionCommandsSettings } from "./gateway-features.js";
 import type { ApprovalsBridgePluginConfig } from "./gateway-approvals-bridge.js";
@@ -214,6 +215,24 @@ export function registerAgentPlugin(api: any, config: {
       });
       chatHandlers.set(agentId, chat);
       agentLifecycle.add(() => { chat.dispose(); chatHandlers.delete(agentId); });
+      const requests = createConnectionRequestService({
+        client: identity.client, agentDid: identity.config.did,
+        autoAcceptOwner: identity.config.autoAcceptOwnerConnections,
+        surface: (request) => {
+          const enqueue = api.runtime?.system?.enqueueSystemEvent;
+          if (!enqueue) return false;
+          // Only validated identifiers enter context; sender notes/names are not instructions.
+          return enqueue(
+            `Pending incoming connection request ${request.code} from ${request.fromDid}. `
+            + "Held for an explicit owner decision; do not accept automatically. "
+            + "Use imajin_identity list_requests, accept_request or decline_request with code.",
+            { sessionKey: `agent:${agentId}:main`, contextKey: `imajin-connection:${request.code}` },
+          ) !== false;
+        },
+      });
+      agentLifecycle.add(() => requests.stop());
+      ws.onConnected(() => requests.refresh());
+      requests.start();
       const reach = createReachEventHandler(api, notifications.reach, {
         principalDid: identity.config.actAs ?? identity.config.did,
         targetSession: notifications.targetSession, identityClient: identity.client,
@@ -233,6 +252,10 @@ export function registerAgentPlugin(api: any, config: {
         if (isReachFrame(frame)) {
           void reach.handle(frame).catch(() => console.warn("[imajin-plugin] agent reach delivery failed"));
         } else if (isNotificationFrame(frame)) {
+          if (frame.scope === "connection:request-received") {
+            void requests.refresh();
+            return;
+          }
           if (frame.scope === "chat:message") {
             void chat.handle(frame);
             return;
