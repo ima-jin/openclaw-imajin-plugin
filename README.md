@@ -21,6 +21,65 @@ Registration retries on the same socket after 1, 2, 4, 8, then 15 minutes
 A matching `registered_also` acknowledgement clears the refusal and resets
 backoff. Genuine session authentication failures still refresh and reconnect.
 
+## Imajin DM text commands
+
+Enable `chat:message` in each agent's `wsNotifications.injectScopes` to open
+DM turns in that agent's main session. `/btw` and other OpenClaw text commands
+are authorized only for the agent's **controllers**, looked up live from the
+kernel, never from `actAs` or a locally configured owner DID.
+
+Example agent entry (illustrative DIDs and sealed reference):
+
+```json
+{
+  "did": "did:imajin:staff-agent",
+  "keypair": { "source": "store", "provider": "sealed", "id": "staff-agent" },
+  "actAs": "did:imajin:artifact-org",
+  "wsNotifications": {
+    "injectScopes": ["chat:message"]
+  }
+}
+```
+
+For each directly composed message, the agent calls
+`GET /auth/api/agents/{agentDid}/controllers/{fromDid}` using its own
+challenge-response session (`onBehalfOf: "self"`, **no `x-acting-as`**).
+The kernel answers `{ controller: boolean, via: "owner" | "employee" | "org_owner" |
+"org_admin" | "runtime_operate" | null }`. It owns the controller policy:
+provisioner/owner, the bound employee (the org agent's primary user), serving
+org's owners/admins, and active `runtime:operate` grantees. The plugin does not
+reconstruct membership or grants locally. The boolean `controller` is the
+authority; `via` is diagnostic metadata. Unknown or omitted `via` values on
+`controller: true` log one generic warning without denying authorization.
+Missing or non-boolean `controller` still fails closed.
+
+No authority is cached: a revocation or role change takes effect on the next
+lookup. The entire lookup, including authentication, has a **3-second deadline**.
+403, 404, other non-200 responses, network errors, timeout, and malformed answers
+all deny command authorization. Each failure/denial reason is logged once per
+agent identity lifetime, never once per message; no response bodies or
+credentials enter logs. There is no `actAs` or config-DID fallback.
+
+The persisted message's `composedBy` must be absent/null or equal to `fromDid`.
+A member's bot sending under `X-Acting-For` has the human's `fromDid` but the
+bot's `composedBy`: it gets **chat only**, even if that human is a controller.
+Notification claims and display names cannot change this decision.
+
+**Chat admission is unchanged:** plain org members and delegated senders can
+still open normal main-session turns and receive in-thread replies as the
+agent. The org-member gate belongs to the kernel (imajin-ai#3117), not this
+command check. OpenClaw's own command restrictions still apply.
+
+**Dependency:** this lane uses the controller route from
+[imajin-ai#3582](https://github.com/ima-jin/imajin-ai/issues/3582).
+The bound-employee path is included in
+[imajin-ai PR #3583](https://github.com/ima-jin/imajin-ai/pull/3583).
+The plugin is safe to merge/deploy first: until that route exists, lookups
+return false and command authorization fails closed while ordinary chat
+continues. Remove any `commandOwnerDid` setting from the superseded preview;
+it is not read or used as authority. Keep ryan-artifact-jin's `actAs` pointed
+at the Artifact org; command permission is decided live by the kernel.
+
 ## Live grant introspection
 
 Call `imajin_whoami` with `{}` to read the authenticated agent DID and its live

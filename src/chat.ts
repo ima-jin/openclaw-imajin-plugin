@@ -12,6 +12,8 @@ export interface ChatMessage {
   id: string;
   conversationDid: string;
   fromDid: string;
+  /** Bot that composed under delegation; absent/null means authored directly. */
+  composedBy?: string | null;
   content: { type: string; text: string } | string;
   contentType: string;
   replyToMessageId?: string | null;
@@ -34,10 +36,10 @@ export interface Conversation {
 
 /**
  * Derive a stable DM conversation DID from two party DIDs.
- * Same algorithm as the Imajin server: sort, join with ':', SHA-256, take first 16 hex chars.
+ * Same algorithm as the Imajin server: localeCompare sort, join with ':', SHA-256, take first 16 hex chars.
  */
 export function dmDid(did1: string, did2: string): string {
-  const sorted = [did1, did2].sort();
+  const sorted = [did1, did2].sort((a, b) => a.localeCompare(b));
   const hash = createHash("sha256").update(sorted.join(":")).digest("hex").slice(0, 16);
   return `did:imajin:dm:${hash}`;
 }
@@ -77,7 +79,7 @@ export class ImajinChat {
     const res = await this.client.postRaw(
       `/chat/api/d/${encodeURIComponent(conversationDid)}/messages`,
       body,
-      { onBehalfOf: opts?.onBehalfOf },
+      { onBehalfOf: opts?.onBehalfOf ?? (conversationDid.startsWith("did:imajin:dm:") ? "self" : undefined) },
     );
     return res.message as ChatMessage;
   }
@@ -110,6 +112,7 @@ export class ImajinChat {
 
     const res = await this.client.getRaw(
       `/chat/api/d/${encodeURIComponent(conversationDid)}/messages?${params}`,
+      { onBehalfOf: conversationDid.startsWith("did:imajin:dm:") ? "self" : undefined },
     );
     return {
       messages: (res.messages as ChatMessage[]) ?? [],

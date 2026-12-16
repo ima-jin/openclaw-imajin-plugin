@@ -5,7 +5,11 @@ import { AGENT_TOOL_NAMES, type AgentIdentityConfig } from "./agent-identities.j
 import { beginRegistration } from "./registration-lifecycle.js";
 import { PluginServiceRuntime } from "./plugin-service-runtime.js";
 import { ImajinClient } from "./client.js";
+import { dmDid, ImajinChat } from "./chat.js";
 import { randomUUID } from "node:crypto";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { AgentInferenceAuth } from "./inference-auth.js";
 import * as hostRuntime from "openclaw/plugin-sdk/plugin-runtime";
 
@@ -62,6 +66,79 @@ vi.mock("./ws-service.js", async (original) => ({
   },
 }));
 import plugin from "../index.js";
+
+describe("registered Imajin DM wake", () => {
+  it.each([
+    { label: "org acting / controller", actAs: "did:imajin:org-artifact", sender: "did:imajin:human-owner", controller: true, authorized: true },
+    { label: "org acting / member", actAs: "did:imajin:org-artifact", sender: "did:imajin:member", controller: false, authorized: false },
+    { label: "org acting / bot composing for controller", actAs: "did:imajin:org-artifact", sender: "did:imajin:human-owner", composedBy: "did:imajin:members-bot", controller: true, authorized: false },
+    { label: "org acting / bot composing for member", actAs: "did:imajin:org-artifact", sender: "did:imajin:member", composedBy: "did:imajin:members-bot", controller: false, authorized: false },
+    { label: "personal acting / controller", actAs: "did:imajin:human-owner", sender: "did:imajin:human-owner", controller: true, authorized: true },
+    { label: "personal acting / not a controller", actAs: "did:imajin:human-owner", sender: "did:imajin:human-owner", controller: false, authorized: false },
+  ])("routes and authorizes $label independently of actAs, then retires on stop", async ({ actAs, sender, composedBy, controller, authorized }) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    const did = "did:imajin:artifact";
+    const conversationDid = dmDid(did, sender);
+    const createdAt = "2026-12-15T12:00:00Z";
+    const stateDir = await mkdtemp(join(tmpdir(), "registered-chat-wake-"));
+    vi.spyOn(ImajinChat.prototype, "getMessages").mockResolvedValue({
+      messages: [{ id: "dm-message", conversationDid, fromDid: sender, composedBy, contentType: "text",
+        content: { type: "text", text: "/btw hello" }, createdAt }], hasMore: false,
+    });
+    const send = vi.spyOn(ImajinChat.prototype, "sendMessage").mockResolvedValue({} as never);
+    const lookup = vi.spyOn(ImajinClient.prototype, "requestRaw").mockImplementation(async (path, options) => {
+      if (!path.includes("/controllers/")) return { status: 200, contentType: "application/json", text: "{}" };
+      expect(path).toBe(`/auth/api/agents/${encodeURIComponent(did)}/controllers/${encodeURIComponent(sender)}`);
+      expect(options).toMatchObject({ method: "GET", onBehalfOf: "self", signal: expect.any(AbortSignal) });
+      return { status: 200, contentType: "application/json",
+        text: JSON.stringify({ controller, via: controller ? "org_admin" : null }) };
+    });
+    const dispatch = vi.fn(async ({ ctx, dispatcherOptions }) => {
+      const hookContext = {
+        channelId: "imajin", sessionKey: ctx.SessionKey,
+        senderId: ctx.SenderId, messageId: ctx.MessageSid,
+      };
+      expect(await Promise.all(registry.emit("before_dispatch", {}, hookContext))).not.toContainEqual(
+        expect.objectContaining({ handled: true }),
+      );
+      expect(await Promise.all(registry.emit("before_dispatch", {}, { ...hookContext, senderId: "forged" })))
+        .toContainEqual(expect.objectContaining({ handled: true }));
+      expect(ctx).toMatchObject({ SessionKey: "agent:artifact:main", CommandBody: "/btw hello", CommandAuthorized: authorized });
+      await dispatcherOptions.deliver({ text: "DM command OK" }, { kind: "final" });
+    });
+    const registry = register({
+      nodeUrl: "https://kernel.invalid", gatewayAgent: "main",
+      agents: {
+        main: agent("main"),
+        artifact: { ...agent("artifact"), actAs, wsNotifications: {
+          injectScopes: ["chat:message"], stateDir,
+        } },
+      },
+      modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
+    }, "full", { channel: { reply: {
+      finalizeInboundContext: (ctx: unknown) => ctx, dispatchReplyWithBufferedBlockDispatcher: dispatch,
+    } } });
+    await registry.start();
+    const frame = {
+      type: "notification", id: "dm-notification", scope: "chat:message", title: "Message",
+      body: "/btw hello", createdAt,
+      data: { conversationDid, senderDid: sender, senderName: "@owner", type: "dm" },
+    };
+    const socket = mocks.sockets.find((s) => s.config.did === did)!;
+    socket.frame!(frame);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(send).toHaveBeenCalledWith(conversationDid, "DM command OK", {
+      recipientDid: sender, replyToMessageId: "dm-message", onBehalfOf: "self",
+    });
+    expect(mocks.injectors.every((i) => i.inject.mock.calls.length === 0)).toBe(true);
+    expect(lookup.mock.calls.filter(([path]) => path.includes("/controllers/"))).toHaveLength(composedBy ? 0 : 1);
+    await registry.stop();
+    socket.frame!({ ...frame, id: "retired" });
+    expect(dispatch).toHaveBeenCalledOnce();
+  });
+});
 
 describe("registered org channel admission", () => {
   it.each([true, false])("uses the kernel answer with admitted=%s, not Telegram owner/allowlist metadata", async (admitted) => {

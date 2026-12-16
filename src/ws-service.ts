@@ -51,6 +51,8 @@ export interface ChatMessageFrame {
   message: {
     id: string;
     fromDid: string;
+    /** Present when another agent composed for fromDid under delegation. */
+    composedBy?: string | null;
     content: unknown;
     createdAt: string;
   };

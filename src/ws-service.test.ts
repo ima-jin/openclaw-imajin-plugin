@@ -11,6 +11,7 @@ import {
   AUTH_REFRESH_INTERVAL_MS,
   type NotificationFrame,
   type FrameHandler,
+  type ChatMessageFrame,
 } from "./ws-service.js";
 
 const NODE_URL = "https://test.imajin.ai";
@@ -19,6 +20,15 @@ const KEYPAIR_JSON = JSON.stringify({
   did: "did:imajin:agent",
   publicKey: "aa".repeat(32),
   privateKey: "11".repeat(32),
+});
+
+it("preserves the kernel's composedBy attribution in a typed chat frame", () => {
+  const frame: ChatMessageFrame = {
+    type: "chat_message", conversationDid: "did:imajin:dm:fixture",
+    message: { id: "msg-fixture", fromDid: "did:imajin:controller", composedBy: "did:imajin:members-bot",
+      content: { type: "text", text: "/btw hello" }, createdAt: "2026-12-15T12:00:00Z" },
+  };
+  expect(parseFrame(JSON.stringify(frame))).toEqual(frame);
 });
 
 describe("register_also refusal (#197)", () => {

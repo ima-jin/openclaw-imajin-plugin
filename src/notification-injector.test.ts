@@ -253,6 +253,17 @@ describe("createNotificationInjector.inject — direct send AND wake hook", () =
     await dispose();
   });
 
+  it("never sends chat:message through Warp events, hook wakes or Telegram", async () => {
+    const { api, enqueueSystemEvent } = makeApi();
+    const injector = createNotificationInjector(api, { ...CONFIG, injectScopes: ["chat:message"] });
+    await injector.inject({ ...frame("dm"), scope: "chat:message" });
+    await vi.advanceTimersByTimeAsync(COALESCE_MS);
+    expect(enqueueSystemEvent).not.toHaveBeenCalled();
+    expect(sendTextMock).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    await injector.dispose();
+  });
+
   it("still calls the wake hook when direct send fails", async () => {
     stubSendText("fail");
     setImpl(async () => jsonResponse(200, { runId: "run-1" }));
