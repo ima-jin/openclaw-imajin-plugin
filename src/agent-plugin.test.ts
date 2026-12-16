@@ -87,7 +87,7 @@ describe("registered Imajin DM wake", () => {
     const createdAt = "2026-12-15T12:00:00Z";
     const stateDir = await mkdtemp(join(tmpdir(), "registered-chat-wake-"));
     vi.spyOn(ImajinChat.prototype, "getMessages").mockResolvedValue({
-      messages: [{ id: "dm-message", conversationDid, fromDid: sender, composedBy, contentType: "text",
+      messages: [{ id: "msg_dm", conversationDid, fromDid: sender, composedBy, contentType: "text",
         content: { type: "text", text: "/btw hello" }, createdAt }], hasMore: false,
     });
     const send = vi.spyOn(ImajinChat.prototype, "sendMessage").mockResolvedValue({} as never);
@@ -120,7 +120,7 @@ describe("registered Imajin DM wake", () => {
         streamFn: async function* (_model: unknown, _context: unknown, options: any) {
           expect(options.headers).toMatchObject({
             "X-Imajin-Session": ctx.SessionKey, "X-Imajin-Turn": "host-turn",
-            "X-Imajin-Speaker-Ref": "message:dm-message", "x-acting-as": actAs,
+            "X-Imajin-Speaker-Reference": "msg_dm", "x-acting-as": actAs,
           });
         },
       });
@@ -155,7 +155,7 @@ describe("registered Imajin DM wake", () => {
     socket.frame!(frame);
     await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
     expect(send).toHaveBeenCalledWith(conversationDid, "DM command OK", {
-      recipientDid: sender, replyToMessageId: "dm-message", onBehalfOf: "self",
+      recipientDid: sender, replyToMessageId: "msg_dm", onBehalfOf: "self",
     });
     expect(mocks.injectors.every((i) => i.inject.mock.calls.length === 0)).toBe(true);
     expect(lookup.mock.calls.filter(([path]) => path.includes("/controllers/"))).toHaveLength(composedBy ? 0 : 1);
@@ -178,7 +178,7 @@ describe("registered org channel admission", () => {
       const path = new URL(url).pathname;
       wire.push({ path, init });
       return path.endsWith("/speaker")
-        ? Response.json({ did: "did:imajin:member", admitted, reason: admitted ? null : "not_member" })
+        ? Response.json({ did: "did:imajin:member", admitted, reason: admitted ? null : "not_member", receiptId: "att_channel" })
         : Response.json({ data: [] });
     }));
     const registry = register({
@@ -202,6 +202,12 @@ describe("registered org channel admission", () => {
     expect(wire[0].init!.headers).toMatchObject({
       Authorization: "Bearer fixture-artifact", "x-acting-as": "did:imajin:org-artifact",
     });
+    await Promise.all(registry.emit("llm_input", { sessionId: "channel-session", runId: "channel-turn" }, {
+      agentId: "artifact", sessionKey: "agent:artifact:telegram:group:team",
+      channel: "telegram", channelId: "team", senderId: "12345",
+    }));
+    expect(PluginServiceRuntime.owner()?.inferenceTurns.headers("artifact", "channel-session")["X-Imajin-Speaker-Reference"])
+      .toBe(admitted ? "att_channel" : undefined);
     if (!admitted) expect(results).toContainEqual({ handled: true, text: expect.stringContaining("could not admit") });
     await Promise.all(registry.emit("before_dispatch", {}, {
       channelId: "telegram", senderId: "12345", sessionKey: "agent:personal:main",

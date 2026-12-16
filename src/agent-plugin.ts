@@ -162,6 +162,7 @@ export function registerAgentPlugin(api: any, config: {
       signal: ingressAbort.signal,
       getGatewayOperator,
       recordOperatorTurn: ingress,
+      recordSpeakerReceipt: (...args) => runtime.inferenceTurns.receipt(...args),
       admitImajinMessage: (agentId, ctx) => chatHandlers.get(agentId)?.admits(ctx) === true,
     }), { name: "imajin-speaker:admission" });
     on("inbound_claim", ingress, { name: "imajin-speaker:ingress" });

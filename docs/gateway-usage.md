@@ -57,13 +57,15 @@ Bindings are bounded, retired at matching `agent_end`, and cleared on service
 shutdown/replacement.
 
 The verified kernel DM adapter scopes the prompting message ID to its own
-dispatch. `X-Imajin-Speaker-Ref: message:<kernel-message-id>` carries that
+dispatch. `X-Imajin-Speaker-Reference: <kernel-message-id>` carries that
 reference only for the agent's DM main session, never a bare speaker DID.
 Cron, heartbeat, other sessions, and unbound completions send no speaker
 reference. The kernel must still verify the message and select any key
-(imajin-ai #3585); plugin-side references grant no authority. The existing
-channel ingress response has no receipt ID, so channel-speaker receipt
-emission awaits that kernel contract.
+(imajin-ai #3585); plugin-side references grant no authority. Admitted channel lookups carry their kernel-issued `receiptId` (`att_…`)
+on the same header. A receipt is consumed once by a matching agent/session/
+channel/sender turn within 60 seconds and retained only for retries of that
+same run. Older kernels without receipts still admit channel messages, but
+those turns carry no speaker reference.
 
 `session_id` is the existing loop tracker's stable loop ID, not a raw gateway
 session key. This joins main sessions, observed subagents and cron/wake loops

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { InferenceTurns } from "./inference-turn.js";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -7,6 +7,7 @@ import { runInNewContext } from "node:vm";
 const event = { sessionId: "session-1", runId: "turn-1" };
 const ctx = { agentId: "artifact", sessionKey: "agent:artifact:main", runId: event.runId, sessionId: event.sessionId };
 const expected = { "X-Imajin-Session": ctx.sessionKey, "X-Imajin-Turn": event.runId };
+afterEach(() => vi.useRealTimers());
 
 describe("inference turn attribution", () => {
   it("joins only the same calling agent and host session, never guessing missing context", () => {
@@ -62,7 +63,7 @@ describe("inference turn attribution", () => {
       turns.input(event, ctx);
     });
     expect(turns.headers("artifact", event.sessionId)).toEqual({
-      ...expected, "X-Imajin-Speaker-Ref": "message:msg_123",
+      ...expected, "X-Imajin-Speaker-Reference": "msg_123",
     });
     turns.input({ ...event, runId: "turn-2" }, ctx);
     expect(turns.headers("artifact", event.sessionId)).toEqual({ ...expected, "X-Imajin-Turn": "turn-2" });
@@ -88,7 +89,7 @@ describe("inference turn attribution", () => {
       turns.input({ sessionId: id, runId: `turn-${id}` }, ctx);
     })));
     for (const id of ["a", "b"]) {
-      expect(turns.headers("artifact", id)["X-Imajin-Speaker-Ref"]).toBe(`message:msg_${id}`);
+      expect(turns.headers("artifact", id)["X-Imajin-Speaker-Reference"]).toBe(`msg_${id}`);
     }
     for (let i = 0; i < 2048; i++) turns.input({ sessionId: `s${i}`, runId: `r${i}` }, ctx);
     expect(turns.headers("artifact", "a")).toEqual({});
@@ -109,6 +110,41 @@ describe("inference turn attribution", () => {
     await delayed;
     expect(turns.headers("artifact", event.sessionId)).toEqual(expected);
   });
+
+  it("uses an admitted channel receipt once and preserves it only within the same host run", () => {
+    const turns = new InferenceTurns();
+    const channelCtx = { ...ctx, channel: "telegram", senderId: "12345" };
+    turns.receipt("artifact", ctx.sessionKey, "telegram", "12345", "att_123");
+    turns.input(event, channelCtx);
+    const headers = { ...expected, "X-Imajin-Speaker-Reference": "att_123" };
+    expect(turns.headers("artifact", event.sessionId)).toEqual(headers);
+    turns.input(event, channelCtx);
+    expect(turns.headers("artifact", event.sessionId)).toEqual(headers);
+    turns.input(event, { ...channelCtx, senderId: "other-human" });
+    expect(turns.headers("artifact", event.sessionId)).toEqual(expected);
+    turns.input({ ...event, runId: "next-turn" }, channelCtx);
+    expect(turns.headers("artifact", event.sessionId)).toEqual({ ...expected, "X-Imajin-Turn": "next-turn" });
+  });
+
+  it.each(["agent", "session", "channel", "sender", "cron", "heartbeat", "expired", "clock", "invalid", "clear", "owner"])(
+    "does not borrow a channel receipt across %s boundaries", (boundary) => {
+      vi.useFakeTimers();
+      const turns = new InferenceTurns();
+      const channelCtx = { ...ctx, channel: "telegram", senderId: "12345", trigger: "message" };
+      turns.receipt("artifact", boundary === "owner" ? "agent:other:main" : ctx.sessionKey,
+        "telegram", "12345", boundary === "invalid" ? "did:imajin:human" : "att_123");
+      if (boundary === "agent") channelCtx.agentId = "other";
+      if (boundary === "session") channelCtx.sessionKey = "agent:artifact:other";
+      if (boundary === "channel") channelCtx.channel = "whatsapp";
+      if (boundary === "sender") channelCtx.senderId = "67890";
+      if (boundary === "cron" || boundary === "heartbeat") channelCtx.trigger = boundary;
+      if (boundary === "expired") vi.setSystemTime(Date.now() + 60_000);
+      if (boundary === "clock") vi.setSystemTime(Date.now() - 1000);
+      if (boundary === "clear") turns.clear();
+      turns.input(event, channelCtx);
+      expect(turns.headers(channelCtx.agentId, event.sessionId)["X-Imajin-Speaker-Reference"]).toBeUndefined();
+    },
+  );
 });
 
 describe.skipIf(!process.env.OPENCLAW_PINNED_DIST)("published OpenClaw 2026.12.1 attribution seam", () => {

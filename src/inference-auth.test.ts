@@ -156,7 +156,7 @@ describe("calling-agent provider wire contract", () => {
         turns.input({ sessionId: "session-1", runId: "turn-1" }, { agentId: "artifact", sessionKey }));
       const inherited = {
         "x-imajin-session": "wrong", "X-IMAJIN-TURN": "wrong", "x-session-id": "wrong",
-        "X-Turn-Id": "wrong", "x-imajin-speaker-ref": "wrong", "X-Imajin-Speaker-Did": "did:imajin:wrong",
+        "X-Turn-Id": "wrong", "x-imajin-speaker-reference": "wrong", "X-Imajin-Speaker-Did": "did:imajin:wrong",
       };
       statuses = [401, 200];
       const stream = providers[0][hook]({ agentId: "artifact", streamFn: inner });
@@ -170,7 +170,7 @@ describe("calling-agent provider wire contract", () => {
       for (const request of requests) {
         expect(request.headers["x-imajin-session"]).toBe(sessionKey);
         expect(request.headers["x-imajin-turn"]).toBe("turn-1");
-        expect(request.headers["x-imajin-speaker-ref"]).toBe("message:msg_123");
+        expect(request.headers["x-imajin-speaker-reference"]).toBe("msg_123");
         for (const name of ["x-session-id", "x-turn-id", "x-imajin-speaker-did"]) {
           expect(request.headers[name]).toBeUndefined();
         }
@@ -186,18 +186,18 @@ describe("calling-agent provider wire contract", () => {
     const stream = createAgentInferenceWrapper(auth, (id, session) => turns.headers(id, session))({
       agentId: "artifact", streamFn: inner,
     });
-    await events(stream(model, {}, { sessionId: "s1", headers: { "X-Imajin-Speaker-Ref": "message:stale" } }));
+    await events(stream(model, {}, { sessionId: "s1", headers: { "X-Imajin-Speaker-Reference": "message:stale" } }));
     expect(requests[0].headers).toMatchObject({
       "x-imajin-session": "agent:artifact:cron:wake", "x-imajin-turn": "r1",
     });
-    expect(requests[0].headers["x-imajin-speaker-ref"]).toBeUndefined();
+    expect(requests[0].headers["x-imajin-speaker-reference"]).toBeUndefined();
     expect(requests[0].headers["x-acting-as"]).toBe(actAs);
   });
   it.each([undefined, "unobserved-session"])("unbound session %s cannot inherit correlation or speaker attribution", async (sessionId) => {
     const stream = createAgentInferenceWrapper(auth)({ agentId: "artifact", streamFn: inner });
     const headers = {
       "X-Imajin-Session": "stale-session", "X-Imajin-Turn": "stale-turn",
-      "X-Imajin-Speaker-Ref": "message:stale", "X-Imajin-Speaker-Did": "did:imajin:stale",
+      "X-Imajin-Speaker-Reference": "message:stale", "X-Imajin-Speaker-Did": "did:imajin:stale",
     };
     await events(stream({ ...model, headers }, {}, { sessionId, headers }));
     for (const header of Object.keys(headers)) expect(requests[0].headers[header.toLowerCase()]).toBeUndefined();

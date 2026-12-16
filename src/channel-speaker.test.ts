@@ -40,6 +40,7 @@ function fixture(actAs: string | undefined = "did:imajin:org", getGatewayOperato
   });
   const abort = new AbortController();
   const warn = vi.fn();
+  const recordSpeakerReceipt = vi.fn();
   const handler = createChannelIngressHandler({
     nodeUrl: "https://kernel.invalid", getIdentity: (id) => id === "bot" ? current : undefined,
     resolveSpeaker: resolve, signal: abort.signal, fetchImpl: post, warn,
@@ -49,12 +50,13 @@ function fixture(actAs: string | undefined = "did:imajin:org", getGatewayOperato
     getIdentity: (id) => id === "bot" ? current : undefined,
     requiresAdmission: (id) => (id === undefined || id === "bot") && Boolean(identity.config.actAs && identity.config.actAs !== identity.config.did),
     resolveSpeaker: resolve, signal: abort.signal, getGatewayOperator, recordOperatorTurn: handler,
+    recordSpeakerReceipt,
   });
   const context: ChannelIngressContext = {
     agentId: "bot", sessionKey: "agent:bot:telegram:group:team",
     channelId: "telegram", senderId: account.channelUid, runId: "turn-one",
   };
-  return { identity, publicKey, auth, lookup, resolve, records, post, abort, warn, handler, admission, context,
+  return { identity, publicKey, auth, lookup, resolve, records, post, abort, warn, handler, admission, context, recordSpeakerReceipt,
     retire: () => { current = undefined; }, replace: () => { current = { ...identity }; } };
 }
 
@@ -62,6 +64,31 @@ afterEach(() => vi.useRealTimers());
 
 describe("org channel admission before dispatch", () => {
   const refusal = { handled: true, text: expect.stringContaining("could not admit") };
+
+  it("records only a kernel-issued receipt for the admitted sender and exact session", async () => {
+    const f = fixture();
+    f.lookup.mockResolvedValue(Response.json({ ...linked, receiptId: "att_123" }));
+    expect(await f.admission({}, f.context)).toBeUndefined();
+    expect(f.recordSpeakerReceipt).toHaveBeenCalledWith(
+      "bot", f.context.sessionKey, "telegram", account.channelUid, "att_123",
+    );
+  });
+
+  it.each([undefined, null, "msg_wrong", "did:imajin:human", "att_", "att_bad\n", `att_${"x".repeat(151)}`])(
+    "omits invalid/legacy receipt %# without changing admission", async (receiptId) => {
+      const f = fixture();
+      f.lookup.mockResolvedValue(Response.json({ ...linked, receiptId }));
+      expect(await f.admission({}, f.context)).toBeUndefined();
+      expect(f.recordSpeakerReceipt).not.toHaveBeenCalled();
+    },
+  );
+
+  it("never records a receipt for a refused speaker", async () => {
+    const f = fixture();
+    f.lookup.mockResolvedValue(Response.json({ ...linked, admitted: false, reason: "removed", receiptId: "att_123" }));
+    expect(await f.admission({}, f.context)).toEqual(refusal);
+    expect(f.recordSpeakerReceipt).not.toHaveBeenCalled();
+  });
 
   it("admits an active linked member solely on the kernel answer without a local member/grant list", async () => {
     const f = fixture();
