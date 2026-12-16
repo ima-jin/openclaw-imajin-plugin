@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Track gateway-owned Tailscale Control UI operator admission (#219).
 - **Stable identity refresh (#202).** Revalidating unchanged sealed keys keeps
   the existing identity generation, bound tools, catalog, session and socket
   instead of replacing them every minute. Changed configuration/keys, failed
