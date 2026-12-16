@@ -10,6 +10,7 @@ import type { AgentIdentity } from "./agent-identities.js";
 import { registerImajinProvider, IMAJIN_PROVIDER_IDS } from "./imajin-provider.js";
 import { buildStatusIdentity } from "./status-identity.js";
 import { verifyAssignedAgentRequest } from "./test-fixtures/assigned-agent-verifier.js";
+import { InferenceTurns } from "./inference-turn.js";
 
 const kernelKey = generateKeyPairSync("ed25519");
 const identities = new Map<string, AgentIdentity>();
@@ -142,6 +143,65 @@ describe("calling-agent provider wire contract", () => {
 
   const call = (id: string, stream?: StreamFn) =>
     createAgentInferenceWrapper(auth)({ agentId: id, streamFn: stream ?? inner })(model, {}, {});
+  it.each(["wrapStreamFn", "wrapSimpleCompletionStreamFn"])(
+    "%s sends canonical session/turn headers on both attempts without inherited attribution", async (hook) => {
+      const turns = new InferenceTurns();
+      const providers: any[] = [];
+      registerImajinProvider({ registerProvider: (definition) => providers.push(definition) }, undefined, {
+        nodeUrl: baseUrl, getIdentity: (id) => identities.get(id),
+        turnHeaders: (agentId, sessionId) => turns.headers(agentId, sessionId),
+      });
+      const sessionKey = "agent:artifact:main";
+      await turns.withMessage("artifact", "msg_123", async () =>
+        turns.input({ sessionId: "session-1", runId: "turn-1" }, { agentId: "artifact", sessionKey }));
+      const inherited = {
+        "x-imajin-session": "wrong", "X-IMAJIN-TURN": "wrong", "x-session-id": "wrong",
+        "X-Turn-Id": "wrong", "x-imajin-speaker-reference": "wrong", "X-Imajin-Speaker-Did": "did:imajin:wrong",
+      };
+      statuses = [401, 200];
+      const stream = providers[0][hook]({ agentId: "artifact", streamFn: inner });
+      const pending = events(stream({ ...model, headers: inherited }, {}, {
+        sessionId: "session-1", headers: inherited,
+      }));
+      // Authentication yields; a newer turn must not reattribute the in-flight call or retry.
+      turns.input({ sessionId: "session-1", runId: "turn-2" }, { agentId: "artifact", sessionKey });
+      expect((await pending).at(-1)?.type).toBe("done");
+      expect(requests).toHaveLength(2);
+      for (const request of requests) {
+        expect(request.headers["x-imajin-session"]).toBe(sessionKey);
+        expect(request.headers["x-imajin-turn"]).toBe("turn-1");
+        expect(request.headers["x-imajin-speaker-reference"]).toBe("msg_123");
+        for (const name of ["x-session-id", "x-turn-id", "x-imajin-speaker-did"]) {
+          expect(request.headers[name]).toBeUndefined();
+        }
+        expect(request.rawHeaders.filter((value) => value.toLowerCase() === "x-imajin-session")).toHaveLength(1);
+      }
+    },
+  );
+
+  it.each([undefined, "did:imajin:org"])("sends the caller's session key in personal/org context %s", async (actAs) => {
+    identities.set("artifact", agent("artifact", actAs));
+    const turns = new InferenceTurns();
+    turns.input({ sessionId: "s1", runId: "r1" }, { agentId: "artifact", sessionKey: "agent:artifact:cron:wake" });
+    const stream = createAgentInferenceWrapper(auth, (id, session) => turns.headers(id, session))({
+      agentId: "artifact", streamFn: inner,
+    });
+    await events(stream(model, {}, { sessionId: "s1", headers: { "X-Imajin-Speaker-Reference": "message:stale" } }));
+    expect(requests[0].headers).toMatchObject({
+      "x-imajin-session": "agent:artifact:cron:wake", "x-imajin-turn": "r1",
+    });
+    expect(requests[0].headers["x-imajin-speaker-reference"]).toBeUndefined();
+    expect(requests[0].headers["x-acting-as"]).toBe(actAs);
+  });
+  it.each([undefined, "unobserved-session"])("unbound session %s cannot inherit correlation or speaker attribution", async (sessionId) => {
+    const stream = createAgentInferenceWrapper(auth)({ agentId: "artifact", streamFn: inner });
+    const headers = {
+      "X-Imajin-Session": "stale-session", "X-Imajin-Turn": "stale-turn",
+      "X-Imajin-Speaker-Reference": "message:stale", "X-Imajin-Speaker-Did": "did:imajin:stale",
+    };
+    await events(stream({ ...model, headers }, {}, { sessionId, headers }));
+    for (const header of Object.keys(headers)) expect(requests[0].headers[header.toLowerCase()]).toBeUndefined();
+  });
   it.each([undefined, "did:imajin:org"])("an in-flight stream finishes on its captured identity after rotation, acting as %s", async (actAs) => {
     identities.set("artifact", agent("artifact", actAs));
     let finish!: () => void;
@@ -335,6 +395,8 @@ describe("calling-agent provider wire contract", () => {
     ["main", "/anthropic/v1/messages/count_tokens"], ["artifact", "/anthropic/v1/messages/count_tokens"],
   ])("%s signs %s with its own app JWT, stripping inherited secrets but retaining Anthropic headers", async (agentId, path) => {
     if (agentId === "main") identities.set("main", agent("main"));
+    const turns = new InferenceTurns();
+    turns.input({ sessionId: "family-session", runId: "family-turn" }, { agentId, sessionKey: `agent:${agentId}:main` });
     const headers = {
       aUtHoRiZaTiOn: "inherited-marker", "X-API-KEY": "inherited-marker", "Api-Key": "inherited-marker",
       "X-Acting-As": "did:imajin:wrong", "X-Acting-For": "did:imajin:wrong", Cookie: "inherited-marker",
@@ -353,6 +415,7 @@ describe("calling-agent provider wire contract", () => {
       inferProxyBaseUrl: `${baseUrl}/openai/v1`,
     }, {
       nodeUrl: baseUrl, getIdentity: (id) => identities.get(id),
+      turnHeaders: (id, sessionId) => turns.headers(id, sessionId),
       fetcher: async () => ({ data: [{ id: model.id, owned_by: "anthropic" }] }),
     });
     const provider = providers.find((entry) => entry.id === "imajin");
@@ -361,13 +424,15 @@ describe("calling-agent provider wire contract", () => {
       provider: "imajin", connector: "anthropic", api: "anthropic-messages", baseUrl: `${baseUrl}/anthropic`,
     });
     await events(provider.wrapStreamFn({ agentId, streamFn: transport })(
-      { ...model, ...discovered, headers }, {}, { headers, apiKey: "inherited-marker" },
+      { ...model, ...discovered, headers }, {}, { headers, apiKey: "inherited-marker", sessionId: "family-session" },
     ));
     const request = requests.at(-1)!;
     expect(request.url).toBe(path);
     expect(verifyAssignedAgentRequest(new Headers(request.headers as Record<string, string>), kernelKey.publicKey, controller))
       .toMatchObject({ status: 200, appAuth: { appDid: `did:imajin:${agentId}`, userDid: `did:imajin:${agentId}` } });
     expect(request.headers["x-acting-as"]).toBe(agentId === "artifact" ? "did:imajin:org" : undefined);
+    expect(request.headers["x-imajin-session"]).toBe(`agent:${agentId}:main`);
+    expect(request.headers["x-imajin-turn"]).toBe("family-turn");
     for (const header of ["x-api-key", "api-key", "x-acting-for", "cookie"]) expect(request.headers[header]).toBeUndefined();
     expect(request.headers["anthropic-version"]).toBe("2023-06-01");
     expect(request.headers["anthropic-beta"]).toBe("prompt-caching-2024-07-31");

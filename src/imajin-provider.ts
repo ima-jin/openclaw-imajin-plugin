@@ -786,6 +786,7 @@ export interface RegisteredImajinProvider {
 }
 
 export interface RegisterImajinProviderOptions extends AgentCatalogOptions {
+  turnHeaders?: (agentId: string, sessionId: unknown) => Record<string, string>;
   getIdentity?: (agentId: string) => AgentIdentity | undefined;
   nodeUrl?: string;
   /** Overrides the kernel fetcher (tests). */
@@ -821,8 +822,8 @@ export function registerImajinProvider(
       source: "imajin calling-agent signing (non-secret placeholder, never sent)",
       mode: "api-key",
     }),
-    wrapStreamFn: createAgentInferenceWrapper(auth),
-    wrapSimpleCompletionStreamFn: createAgentInferenceWrapper(auth),
+    wrapStreamFn: createAgentInferenceWrapper(auth, options.turnHeaders),
+    wrapSimpleCompletionStreamFn: createAgentInferenceWrapper(auth, options.turnHeaders),
   };
 
   api.registerProvider({

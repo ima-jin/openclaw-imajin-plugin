@@ -37,6 +37,36 @@ already observed. Message IDs/timestamps (or a per-run ordinal when absent)
 form a stable hashed run+turn dedupe key; retries reuse the exact row.
 Both `provider: imajin` and `model: imajin/*` are excluded, even at zero tokens.
 
+### Imajin inference correlation
+
+The signed `imajin` provider path is metered by the kernel, not by this
+gateway emitter. Its stream wrappers join the host's `llm_input.sessionId`
+to `options.sessionId` and send `X-Imajin-Session` (the opaque OpenClaw
+session key) and `X-Imajin-Turn` (the host run ID for that turn). These are
+the canonical fields read by the kernel's `resolveSessionHeaders`; unlike
+the direct gateway emitter's loop ID below, the session key is intentionally
+not hashed. Both normal inference and simple-completion wrappers use the
+same join. Without an observed matching calling-agent/session binding,
+they omit attribution rather than guess another agent's context.
+
+Attribution is captured before authentication and stays unchanged across
+credential-refresh retries and intermediate tool-loop calls. Inherited
+canonical/legacy correlation and speaker headers are stripped from model
+and request defaults, then replaced only from current runtime-owned facts.
+Bindings are bounded, retired at matching `agent_end`, and cleared on service
+shutdown/replacement.
+
+The verified kernel DM adapter scopes the prompting message ID to its own
+dispatch. `X-Imajin-Speaker-Reference: <kernel-message-id>` carries that
+reference only for the agent's DM main session, never a bare speaker DID.
+Cron, heartbeat, other sessions, and unbound completions send no speaker
+reference. The kernel must still verify the message and select any key
+(imajin-ai #3585); plugin-side references grant no authority. Admitted channel lookups carry their kernel-issued `receiptId` (`att_…`)
+on the same header. A receipt is consumed once by a matching agent/session/
+channel/sender turn within 60 seconds and retained only for retries of that
+same run. Older kernels without receipts still admit channel messages, but
+those turns carry no speaker reference.
+
 `session_id` is the existing loop tracker's stable loop ID, not a raw gateway
 session key. This joins main sessions, observed subagents and cron/wake loops
 through the Spend registry without guessing harness aliases. If loops are

@@ -199,6 +199,17 @@ describe("gateway hooks and durable delivery", () => {
     await f.outbox.idle();
     expect(f.send).not.toHaveBeenCalled();
   });
+  it("never double-attributes imajin per-call or aggregate usage, even with native model IDs", async () => {
+    const f = await setup();
+    f.hooks.get("llm_input")!({ runId: "turn-1", sessionId: "s1" }, f.ctx);
+    const message = { role: "assistant", provider: "imajin", model: "claude-sonnet-4-5", usage };
+    f.hooks.get("before_message_write")!({ message }, { ...f.ctx, runId: "turn-1" });
+    f.hooks.get("llm_output")!({ ...message, runId: "turn-1", lastAssistant: message }, f.ctx);
+    f.hooks.get("llm_input")!({ runId: "turn-2", sessionId: "s1" }, f.ctx);
+    f.hooks.get("llm_output")!({ ...message, runId: "turn-2" }, f.ctx);
+    await f.outbox.idle();
+    expect(f.send).not.toHaveBeenCalled();
+  });
   it("buffers offline, replays after restart, retains history and retries within five minutes", async () => {
     const path = join(await mkdtemp(join(tmpdir(), "gateway-outbox-")), "usage.json");
     const send = vi.fn(async () => false);

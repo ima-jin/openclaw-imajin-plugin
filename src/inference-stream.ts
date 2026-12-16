@@ -1,11 +1,13 @@
 import type { StreamFn, AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import { AgentInferenceAuth, InferenceAuthError } from "./inference-auth.js";
 import type { AgentIdentity } from "./agent-identities.js";
+import { INFERENCE_ATTRIBUTION_HEADERS } from "./inference-turn.js";
 
 const CREDENTIAL_HEADERS = new Set(["authorization", "x-api-key", "api-key", "x-acting-as", "x-acting-for", "cookie"]);
 
 function cleanHeaders(headers: Record<string, string> | undefined): Record<string, string> {
-  return Object.fromEntries(Object.entries(headers ?? {}).filter(([key]) => !CREDENTIAL_HEADERS.has(key.toLowerCase())));
+  return Object.fromEntries(Object.entries(headers ?? {}).filter(([key]) =>
+    !CREDENTIAL_HEADERS.has(key.toLowerCase()) && !INFERENCE_ATTRIBUTION_HEADERS.has(key.toLowerCase())));
 }
 
 function redact(message: string, token: string): string {
@@ -18,7 +20,10 @@ function isCredentialRefusal(error: { errorMessage?: string; status?: number }, 
     && error.errorMessage?.includes("invalid_agent_credential") === true;
 }
 
-export function createAgentInferenceWrapper(auth: AgentInferenceAuth) {
+export function createAgentInferenceWrapper(
+  auth: AgentInferenceAuth,
+  turnHeaders: (agentId: string, sessionId: unknown) => Record<string, string> = () => ({}),
+) {
   return (ctx: { agentId?: string; streamFn?: StreamFn }): StreamFn => {
     // Fail before any synthetic/static credential could reach a transport.
     auth.identity(ctx.agentId);
@@ -28,6 +33,7 @@ export function createAgentInferenceWrapper(auth: AgentInferenceAuth) {
     return async (model, context, options) => {
       const requestAuth = auth.forRequest(agentId);
       const identity = requestAuth.identity(agentId);
+      const attribution = turnHeaders(agentId, options?.sessionId);
       if (options?.client !== undefined) {
         throw new InferenceAuthError(agentId, "preconfigured provider clients are not permitted");
       }
@@ -37,7 +43,8 @@ export function createAgentInferenceWrapper(auth: AgentInferenceAuth) {
       const { createAssistantMessageEventStream } = await import("openclaw/plugin-sdk/llm");
       const output = createAssistantMessageEventStream();
       const safeModel = { ...model, headers: cleanHeaders(model.headers) };
-      const call = new SignedStreamCall(requestAuth, agentId, identity, inner, safeModel, context, options, output);
+      const call = new SignedStreamCall(requestAuth, agentId, identity, inner, safeModel, context, options, output,
+        attribution);
       const run = async () => {
         if (await call.attempt(credential.token, true)) {
           credential = await requestAuth.credential(agentId, credential.token);
@@ -66,6 +73,7 @@ class SignedStreamCall {
     private readonly context: unknown,
     private readonly options: Parameters<StreamFn>[2],
     private readonly output: AssistantMessageEventStream,
+    private readonly attribution: Record<string, string>,
   ) {}
 
   private canRetry(state: AttemptState, allowed: boolean): boolean {
@@ -82,7 +90,7 @@ class SignedStreamCall {
       const stream = await this.inner(this.model, this.context, {
         ...this.options, apiKey: token,
         headers: {
-          ...cleanHeaders(this.options?.headers), Authorization: `Bearer ${token}`,
+          ...cleanHeaders(this.options?.headers), ...this.attribution, Authorization: `Bearer ${token}`,
           ...(this.identity.config.actAs ? { "x-acting-as": this.identity.config.actAs } : {}),
         },
         onResponse: async (response, model) => {

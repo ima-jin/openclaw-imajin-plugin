@@ -3,6 +3,7 @@ import { validateDid } from "./client.js";
 import type { AgentInferenceAuth } from "./inference-auth.js";
 import { createLoopTransport, deriveLoopId } from "./loop-publisher.js";
 import type { GatewayOperator } from "./webchat-operator.js";
+import { speakerReference } from "./inference-turn.js";
 
 export const CHANNEL_SPEAKER_PATH = "/auth/api/channel-link/speaker";
 const CHANNELS = new Set(["telegram", "whatsapp", "signal"]);
@@ -20,7 +21,7 @@ function sessionAgentId(sessionKey: unknown): string | undefined {
 }
 
 export type SpeakerResolution = Readonly<{ account: Readonly<ChannelAccount> } & (
-  | { status: "resolved"; did: string; admitted: boolean; reason: string | null }
+  | { status: "resolved"; did: string; admitted: boolean; reason: string | null; receiptId?: string }
   | { status: "unresolved"; did: null; admitted: false; reason:
     "unknown_sender" | "invalid_sender" | "unsupported_channel" | "unavailable"
     | "forbidden" | "invalid_response" }
@@ -126,13 +127,16 @@ async function publishIngressSpeaker(deps: ChannelIngressDeps, turn: IngressTurn
 
 function parseResolution(body: unknown, account: Readonly<ChannelAccount>): SpeakerResolution | undefined {
   if (!body || typeof body !== "object" || Array.isArray(body)) return undefined;
-  const { did, admitted, reason } = body as Record<string, unknown>;
+  const { did, admitted, reason, receiptId } = body as Record<string, unknown>;
   if (did === null && admitted === false && reason === "unknown_sender") {
     return Object.freeze({ account, status: "unresolved", did, admitted, reason });
   }
   if (!bounded(did) || !validateDid(did) || typeof admitted !== "boolean") return undefined;
   if (admitted ? reason !== null : typeof reason !== "string" || !DENIAL_REASONS.has(reason)) return undefined;
-  return Object.freeze({ account, status: "resolved", did, admitted, reason: reason as string | null });
+  return Object.freeze({
+    account, status: "resolved", did, admitted, reason: reason as string | null,
+    ...(admitted && speakerReference(receiptId, "att") ? { receiptId } : {}),
+  });
 }
 
 /** Minimal ingress facts verified against openclaw@2026.10.9 inbound_claim. */
@@ -176,6 +180,7 @@ function refuseChannelTurn(): ChannelIngressRefusal {
 }
 
 type AdmissionDeps = Pick<ChannelIngressDeps, "getIdentity" | "requiresAdmission" | "resolveSpeaker" | "signal" | "getGatewayOperator"> & {
+  recordSpeakerReceipt?: (agentId: string, sessionKey: string, channel: string, senderId: string, receiptId: string) => void;
   recordOperatorTurn?: ReturnType<typeof createChannelIngressHandler>;
   /** Plugin-owned, membership-verified DM dispatch only; no payload flag grants admission. */
   admitImajinMessage?: (agentId: string, ctx: ChannelIngressContext) => boolean;
@@ -227,6 +232,14 @@ function admitPluginTurn(
   }) === true ? undefined : refuseChannelTurn();
 }
 
+function recordAdmittedReceipt(
+  deps: AdmissionDeps, agentId: string, sessionKey: unknown, channel: string,
+  sender: unknown, speaker: Extract<SpeakerResolution, { status: "resolved" }>,
+): void {
+  if (!speaker.receiptId || !bounded(sessionKey) || !bounded(sender)) return;
+  deps.recordSpeakerReceipt?.(agentId, sessionKey, channel, sender, speaker.receiptId);
+}
+
 /**
  * before_dispatch is the global hook for ordinary agent bindings. inbound_claim
  * is targeted to plugin-owned conversations and is not an admission middleware.
@@ -256,7 +269,10 @@ export function createChannelAdmissionHandler(deps: AdmissionDeps) {
         channel, channelUid: bounded(sender) ? sender : "",
       });
       if (!deps.signal.aborted && deps.getIdentity(agentId) === identity
-        && speaker?.status === "resolved" && speaker.admitted === true) return undefined;
+        && speaker?.status === "resolved" && speaker.admitted === true) {
+        recordAdmittedReceipt(deps, agentId, sessionKey, channel, sender, speaker);
+        return undefined;
+      }
     } catch {
       // A resolver exception is not permission; never expose diagnostic text.
     }
