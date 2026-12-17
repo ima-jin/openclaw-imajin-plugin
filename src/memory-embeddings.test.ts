@@ -139,11 +139,11 @@ describe.each([undefined, "did:imajin:org"])("memory handoff acting as %s", (act
 
 // Execute shipped host code, not a reimplementation. CI extracts this exact npm
 // version without installing or starting OpenClaw. Storage/vector IO are doubles.
-describe.skipIf(!process.env.OPENCLAW_PINNED_DIST)("OpenClaw 2026.12.1 distribution contract", () => {
+describe.skipIf(!process.env.OPENCLAW_PINNED_DIST)("OpenClaw 2026.12.13 distribution contract", () => {
   const dist = process.env.OPENCLAW_PINNED_DIST!;
   const readDist = (name: string) => readFileSync(join(dist, name), "utf8");
   it("declares the real provider creation and middleware surfaces and top-level memory keys", () => {
-    const types = readDist("channel-core-CA8KOW9v.d.ts");
+    const types = readDist("config-contracts-Do6OQ8g6.d.ts");
     expect(types).toContain("registerEmbeddingProvider:");
     expect(types).toContain("registerAgentToolResultMiddleware:");
     expect(types).toContain("agentDir?: string;");
@@ -152,7 +152,7 @@ describe.skipIf(!process.env.OPENCLAW_PINNED_DIST)("OpenClaw 2026.12.1 distribut
     expect(reference).toContain("memory.search");
   });
   it("the shipped remote resolver rejects missing credentials but admits only the synthetic placeholder", async () => {
-    const source = readDist("memory-core-host-engine-embeddings-D67Jv1dR.mjs");
+    const source = readDist("memory-core-host-engine-embeddings-CcmDhEOp.mjs");
     const start = source.indexOf("function resolveOpenClawAttributionHeaders()");
     const end = source.indexOf("//!packages/memory-host-sdk/src/host/batch-upload.ts");
     const resolve = runInNewContext(`${source.slice(start, end)};resolveRemoteEmbeddingBearerClient`, {
@@ -232,7 +232,7 @@ describe.skipIf(!process.env.OPENCLAW_PINNED_DIST)("OpenClaw 2026.12.1 distribut
       let error: unknown;
       try { await host.search("pear"); } catch (caught) { error = caught; }
       expect(error).toBeDefined();
-      const tools = readDist("tools-wI-hSHAW.mjs");
+      const tools = readDist("tools-BqkXZaTO.mjs");
       const start = tools.indexOf("function buildMemorySearchUnavailableResult(");
       const end = tools.indexOf("//!extensions/memory-core/src/memory-search-tool-query.ts", start);
       const unavailable = runInNewContext(`${tools.slice(start, end)};buildMemorySearchUnavailableResult`, {
