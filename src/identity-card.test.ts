@@ -1,11 +1,11 @@
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createIdentityCardTool } from "./identity-card.js";
 import { channelRows, githubRow, inferenceRow, publicText } from "./identity-card-facts.js";
 import { ImajinClient } from "./client.js";
 import { publicKeyDid, type AgentIdentity } from "./agent-identities.js";
 import { verifyMessage } from "./approval-bridge.js";
-import { InferenceAuthError } from "./inference-auth.js";
+import { AgentInferenceAuth, InferenceAuthError } from "./inference-auth.js";
 
 const proxy = "http://127.0.0.1:8787/openai/v1";
 function agent(actAs?: string): AgentIdentity {
@@ -59,6 +59,150 @@ function setup(identity = agent("did:imajin:artifact-org")) {
 }
 
 describe("imajin_identity_card", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it.each([undefined, "did:imajin:artifact-org"])("bounds hung discovery but retains GitHub and config facts in context %s", async (actAs) => {
+    vi.useFakeTimers();
+    const { identity, options, call } = setup(agent(actAs));
+    options.discoverSelf.mockImplementation(() => new Promise(() => {}));
+    options.githubStatus.mockResolvedValue(githubStatus());
+    const pending = call();
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(options.githubStatus).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    const card = await pending;
+    for (const name of ["Imajin kernel", "Warp", "Anthropic"]) {
+      expect(card.payload.rows.find((entry: any) => entry.connector === name)).toMatchObject({
+        grade: "Unverified", owner: null, outboundIdentity: null,
+        reason: "Kernel self-discovery timed out after 20000ms",
+      });
+    }
+    expect(card.payload.rows.find((entry: any) => entry.connector === "GitHub").grade).toBe("Verified when access was granted");
+    expect(card.payload.rows.find((entry: any) => entry.connector === "inference").route).toBe("passthrough");
+    expect(await verifyMessage(card, identity.signer.publicKey!)).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("enforces the whole-tool deadline even when local work consumes part of the probe budget", async () => {
+    vi.useFakeTimers();
+    const { identity, options, call } = setup();
+    const getConfig = options.getConfig;
+    options.getConfig = () => {
+      vi.advanceTimersByTime(1_000);
+      return getConfig();
+    };
+    options.discoverSelf.mockImplementation(() => new Promise(() => {}));
+    options.githubStatus.mockImplementation(() => new Promise(() => {}));
+    identity.signer.signChallenge = () => new Promise(() => {});
+    const started = Date.now();
+    const pending = call();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(await pending).toEqual({ error: "Identity card unavailable" });
+    expect(Date.now() - started).toBe(30_000);
+    // The already-started signer is independently bounded, even after the outer cap wins.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([undefined, "did:imajin:artifact-org"])("bounds an SDK ignoring its timeout without losing kernel facts in context %s", async (actAs) => {
+    vi.useFakeTimers();
+    const { identity, options, call } = setup(agent(actAs));
+    let rejectLate!: (error: Error) => void;
+    options.githubStatus.mockImplementation(() => new Promise((_, reject) => { rejectLate = reject; }));
+    const pending = call();
+    await vi.advanceTimersByTimeAsync(5_000);
+    const card = await pending;
+    expect(card.payload.identity).toMatchObject({ ...discovery(identity).identity, grade: "Observed live" });
+    expect(card.payload.rows.find((entry: any) => entry.connector === "GitHub")).toMatchObject({
+      grade: "Unverified", outboundIdentity: null, effective: null,
+      reason: expect.stringContaining("GitHub status timed out after 5000ms"),
+    });
+    expect(card.payload.rows.find((entry: any) => entry.connector === "anthropic").owner).toBe(actAs ?? identity.config.did);
+    rejectLate(new Error("late transport failure"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["absent", "refused", "throws"])("degrades only the GitHub row when its probe is %s", async (kind) => {
+    const { options, call } = setup();
+    if (kind === "absent") Object.assign(options, { githubStatus: undefined });
+    if (kind === "refused") options.githubStatus.mockRejectedValue(new Error(randomUUID()));
+    if (kind === "throws") options.githubStatus.mockImplementation(() => { throw new Error(randomUUID()); });
+    const card = await call();
+    expect(card.payload.identity.grade).toBe("Observed live");
+    expect(card.payload.rows.find((entry: any) => entry.connector === "GitHub")).toMatchObject({
+      grade: "Unverified", outboundIdentity: null, reason: expect.stringContaining("unavailable"),
+    });
+  });
+
+  it.each(["mint signer", "mint fetch", "mint body"])("bounds discovery including a hung app-token %s", async (stage) => {
+    vi.useFakeTimers();
+    const { identity, options, call } = setup();
+    const signOriginal = identity.signer.signChallenge;
+    if (stage === "mint signer") {
+      vi.spyOn(identity.signer, "signChallenge").mockImplementationOnce(() => new Promise(() => {}));
+    }
+    const fetcher = vi.fn<typeof fetch>(() => stage === "mint body"
+      ? Promise.resolve({ ok: true, json: () => new Promise(() => {}) } as unknown as Response)
+      : new Promise(() => {}));
+    const auth = new AgentInferenceAuth("https://kernel.invalid", () => identity, fetcher);
+    options.discoverSelf.mockImplementation(() => auth.discoverSelf("artifact"));
+    const pending = call();
+    await vi.advanceTimersByTimeAsync(20_000);
+    const card = await pending;
+    expect(card.payload.identity).toMatchObject({
+      grade: "Unverified", reason: "Kernel self-discovery timed out after 20000ms",
+    });
+    expect(card.payload.rows.find((entry: any) => entry.connector === "inference").grade).toBe("From config");
+    expect(await verifyMessage(card, identity.signer.publicKey!)).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    identity.signer.signChallenge = signOriginal;
+  });
+
+  it("caps a hung card signer at five seconds with the existing unavailable shape", async () => {
+    vi.useFakeTimers();
+    const { identity, call } = setup();
+    identity.signer.signChallenge = () => new Promise(() => {});
+    const pending = call();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await pending).toEqual({ error: "Identity card unavailable" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([false, true])("returns within 30 seconds on a channel-less box, including hung signing: %s", async (hungSigning) => {
+    vi.useFakeTimers();
+    const { identity, config, options, call } = setup();
+    config.bindings = [];
+    options.context.sessionKey = "agent:artifact:main";
+    options.discoverSelf.mockImplementation(() => new Promise(() => {}));
+    options.githubStatus.mockImplementation(() => new Promise(() => {}));
+    if (hungSigning) identity.signer.signChallenge = () => new Promise(() => {});
+    let settled = false;
+    const pending = call().then((card) => { settled = true; return card; });
+    await vi.advanceTimersByTimeAsync(24_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(hungSigning ? 5_001 : 1);
+    const card = await pending;
+    if (hungSigning) {
+      expect(card).toEqual({ error: "Identity card unavailable" });
+    } else {
+      expect(card.payload.rows.find((entry: any) => entry.connector === "channels")).toMatchObject({
+        configured: false, grade: "Unverified",
+      });
+      expect(card.payload.rows.find((entry: any) => entry.connector === "GitHub").reason).toContain("timed out");
+      expect(await verifyMessage(card, identity.signer.publicKey!)).toBe(true);
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("clears every deadline timer after a healthy card", async () => {
+    vi.useFakeTimers();
+    const { call } = setup();
+    expect((await call()).payload.identity.grade).toBe("Observed live");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each([undefined, "did:imajin:artifact-org"])("is a no-args agent-signed card in personal/org context %s", async (actAs) => {
     const { identity, options, call } = setup(agent(actAs));
     const card = await call();
