@@ -42,9 +42,14 @@ Authentication comes only from the host's in-process
 The reader requires the server-stamped `internal.authenticatedControlUi` and
 `internal.authenticatedOperator` markers, operator role, and a live
 `hasCurrentClientAuthority()` guard. A gateway-token-authenticated connection
-qualifies directly. Other recognized authentication methods (device token,
-password, Tailscale, trusted proxy) require the handshake-verified
+qualifies directly. Device-token and password authentication require the handshake-verified
 `internal.operatorDeviceTokenIdentity`, matching the connection's device ID.
+Tailscale and trusted-proxy operators do not need a device token: they bind to
+the handshake's signature-validated `connect.device.id`, or, without a device,
+the server-owned `authPolicy.verifiedIdentity`. A session exposing neither is
+refused. The exact request client, auth method and available device/identity
+binding are captured and rechecked with live authority; the verified user is
+not published as a speaker identity or substituted for the configured `actAs`.
 Synthetic/plugin/tool callers, missing evidence, unknown auth methods, revoked
 authority, invalidated connections and aborted transports do not qualify.
 An older host lacking this SDK seam fails closed; gateway config, sender names,
@@ -54,8 +59,14 @@ The authentication projection and SDK export were inspected in the published
 `openclaw@2026.10.9` and `openclaw@2026.12.10` packages:
 `src/gateway/server/ws-connection/connect-session.ts` (handshake markers),
 `connect-operator-access.ts` (paired-device source),
+`connect-auth.ts` (device-signature checks and verified policy identity),
 `src/gateway/server-methods.ts` (request scope),
 and `src/plugins/runtime/gateway-request-scope.types.ts` (SDK contract).
+In the 2026.12.10 distribution, `message-handler-CA45iEQu.mjs` contains
+`authenticateGatewayConnectCore` (signature validation and
+`captureGatewayAuthPolicy` with `verifiedIdentity: authResult.user`) and the
+authenticated session markers. `server-methods-Dn21MEqW.mjs` passes that exact
+client and live authority guard into the plugin request scope.
 In the 2026.10.9 distribution, the handshake markers and paired source are in
 `message-handler-a7VR9SDC.mjs` around lines 3141–3180; the request scope is in
 `server-methods-BgKN9CSB.mjs` around lines 189–199.

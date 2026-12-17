@@ -4,6 +4,7 @@ import type { AgentIdentity } from "./agent-identities.js";
 import { ImajinClient } from "./client.js";
 import { canonicalize } from "./approval-bridge.js";
 import type { GatewayOperator } from "./webchat-operator.js";
+import { readGatewayOperator } from "./webchat-operator.js";
 import {
   CHANNEL_SPEAKER_PATH, createChannelAdmissionHandler, createChannelIngressHandler, createChannelSpeakerResolver,
   type ChannelIngressContext,
@@ -88,6 +89,34 @@ describe("org channel admission before dispatch", () => {
     f.lookup.mockResolvedValue(Response.json({ ...linked, admitted: false, reason: "removed", receiptId: "att_123" }));
     expect(await f.admission({}, f.context)).toEqual(refusal);
     expect(f.recordSpeakerReceipt).not.toHaveBeenCalled();
+  });
+
+  describe.each(["tailscale", "trusted-proxy"])("%s request-scoped operator", (authMethod) => {
+    it.each([undefined, "handshake-device"])("admits the org turn and signs the acting owner with device %s", async (deviceId) => {
+      const context = { channelId: "webchat", sessionKey: "agent:bot:main", messageId: "webchat-message" };
+      const scope = {
+        hasCurrentClientAuthority: vi.fn(() => true),
+        client: {
+          connect: { role: "operator", ...deviceId ? { device: { id: deviceId } } : {} },
+          authPolicy: { authMethod, verifiedIdentity: "operator@example.invalid" },
+          internal: { authenticatedControlUi: true, authenticatedOperator: true },
+        },
+      };
+      const f = fixture("did:imajin:org", () => readGatewayOperator(() => scope));
+      expect(await f.admission({ senderId: "untrusted-label" }, context)).toBeUndefined();
+      await vi.waitFor(() => expect(f.records).toHaveLength(1));
+      expect(f.records[0].payload).toMatchObject({
+        principal: "did:imajin:org",
+        speaker: { did: "did:imajin:org", basis: "gateway_operator", admitted: true },
+      });
+      expect(f.records[0].payload.speaker.deviceId).toBe(deviceId);
+      expect(JSON.stringify(f.records)).not.toContain("operator@example.invalid");
+      expect(JSON.stringify(f.records)).not.toContain("untrusted-label");
+      scope.hasCurrentClientAuthority.mockReturnValue(false);
+      expect(await f.admission({}, context)).toEqual(refusal);
+      expect(f.records).toHaveLength(1);
+      expect(f.lookup).not.toHaveBeenCalled();
+    });
   });
 
   it("admits an active linked member solely on the kernel answer without a local member/grant list", async () => {
