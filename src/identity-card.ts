@@ -17,6 +17,26 @@ interface CardOptions {
   assertCurrent?: () => void;
 }
 
+class CardTimeout extends Error {
+  constructor(probe: string, timeoutMs: number) {
+    super(`${probe} timed out after ${timeoutMs}ms`);
+  }
+}
+
+async function bounded<T>(probe: string, timeoutMs: number, run: () => Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new CardTimeout(probe, timeoutMs)), timeoutMs);
+      }),
+      Promise.resolve().then(run),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function configuredScope(authority: unknown): ConfigScope | null {
   if (authority === "org-held" || authority === "member-grant") return "org";
   if (authority === "own-key") return "agent";
@@ -51,7 +71,9 @@ function connectorRows(connectors: unknown[], mapping: ConnectorRow): ConnectorR
 
 async function kernelSnapshot(options: CardOptions, identity: AgentIdentity) {
   try {
-    const body = record(await options.discoverSelf(options.context.agentId!));
+    // Covers the entire discovery path, including app-token mint and signing.
+    const body = record(await bounded("Kernel self-discovery", 20_000,
+      () => options.discoverSelf(options.context.agentId!)));
     const principal = record(body.identity);
     if (principal.did !== identity.config.did || (principal.actAs ?? null) !== (identity.config.actAs ?? null)
       || !Array.isArray(body.connectors) || !Array.isArray(body.usableModels)) {
@@ -60,6 +82,7 @@ async function kernelSnapshot(options: CardOptions, identity: AgentIdentity) {
     return { reason: "Calling-agent app-token self-discovery", status: 200, body };
   } catch (error) {
     const status = error instanceof InferenceAuthError ? error.status ?? null : null;
+    if (error instanceof CardTimeout) return { reason: error.message, status, body: null };
     return { reason: status ? `Kernel self-discovery unavailable (HTTP ${status})` : "Kernel self-discovery unavailable",
       status, body: null };
   }
@@ -87,7 +110,7 @@ function mergeKernelRows(rows: ConnectorRow[], snapshot: KernelSnapshot, mapping
   }
 }
 
-function buildCard(options: CardOptions, identity: AgentIdentity, config: unknown, snapshot: KernelSnapshot, github: unknown) {
+function buildCard(options: CardOptions, identity: AgentIdentity, config: unknown, snapshot: KernelSnapshot, github: unknown, githubReason?: string) {
   const inference = inferenceRow(config, options.context, options.proxyBaseUrl);
   // Registered kernel connectors map through imajin, not an unrelated direct provider.
   const mapping = inferenceRow(config, {
@@ -111,6 +134,7 @@ function buildCard(options: CardOptions, identity: AgentIdentity, config: unknow
     inference, mcpRow(config), githubRow(config, options.context, github),
     ...channelRows(config, options.context),
   ];
+  if (githubReason) rows[3].reason += `; ${githubReason}`;
   mergeKernelRows(rows, snapshot, mapping);
   const principal = record(snapshot.body?.identity);
   return {
@@ -137,27 +161,36 @@ export function createIdentityCardTool(options: CardOptions) {
     parameters: { type: "object" as const, properties: {}, additionalProperties: false },
     async execute(_id?: string, params: unknown = {}) {
       try {
-        if (!params || typeof params !== "object" || Array.isArray(params) || Object.keys(params).length) {
-          return result({ error: "This tool accepts no arguments" });
-        }
-        options.assertCurrent?.();
-        const identity = options.getIdentity();
-        const { agentId, sessionKey } = options.context;
-        if (!agentId || !identity || identity.signer.did !== identity.config.did
-          || (sessionKey !== undefined && !sessionKey.startsWith(`agent:${agentId}:`))) {
-          return result({ error: "Calling-agent signing identity unavailable" });
-        }
-        const config = options.getConfig();
-        const snapshot = await kernelSnapshot(options, identity);
-        let github: unknown;
-        try { github = await options.githubStatus?.(agentId); } catch { /* Never return RPC exception details. */ }
-        const payload = buildCard(options, identity, config, snapshot, github);
-        options.assertCurrent?.();
-        if (options.getIdentity() !== identity) return result({ error: "Calling-agent signing identity changed" });
-        const signed = await signMessage(payload, { did: identity.config.did, type: "agent", signer: identity.signer });
-        options.assertCurrent?.();
-        if (options.getIdentity() !== identity) return result({ error: "Calling-agent signing identity changed" });
-        return result(signed);
+        return await bounded("Identity card", 30_000, async () => {
+          if (!params || typeof params !== "object" || Array.isArray(params) || Object.keys(params).length) {
+            return result({ error: "This tool accepts no arguments" });
+          }
+          options.assertCurrent?.();
+          const identity = options.getIdentity();
+          const { agentId, sessionKey } = options.context;
+          if (!agentId || !identity || identity.signer.did !== identity.config.did
+            || (sessionKey !== undefined && !sessionKey.startsWith(`agent:${agentId}:`))) {
+            return result({ error: "Calling-agent signing identity unavailable" });
+          }
+          const config = options.getConfig();
+          const snapshot = await kernelSnapshot(options, identity);
+          let github: unknown;
+          let githubReason: string | undefined;
+          try {
+            github = await bounded("GitHub status", 5_000, async () => options.githubStatus?.(agentId));
+          } catch (error) {
+            // Never return raw RPC exception details.
+            githubReason = error instanceof CardTimeout ? error.message : "GitHub status probe unavailable";
+          }
+          const payload = buildCard(options, identity, config, snapshot, github, githubReason);
+          options.assertCurrent?.();
+          if (options.getIdentity() !== identity) return result({ error: "Calling-agent signing identity changed" });
+          const signed = await bounded("Identity card signing", 5_000,
+            () => signMessage(payload, { did: identity.config.did, type: "agent", signer: identity.signer }));
+          options.assertCurrent?.();
+          if (options.getIdentity() !== identity) return result({ error: "Calling-agent signing identity changed" });
+          return result(signed);
+        });
       } catch {
         return result({ error: "Identity card unavailable" });
       }
