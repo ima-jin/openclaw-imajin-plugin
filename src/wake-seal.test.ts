@@ -250,13 +250,13 @@ describe("sealed store subprocess", () => {
 });
 
 describe("CLI registration", () => {
-  function cliAction(tokens: { hookToken?: unknown; hooksToken?: unknown } = {}) {
-    const entry = { did, keypair: { ...ref, id: "KEYPAIR" }, wsNotifications: {
+  function cliAction(tokens: { hookToken?: unknown; hooksToken?: unknown } = {}, actAs?: string) {
+    const entry = { did, actAs, keypair: { ...ref, id: "KEYPAIR" }, wsNotifications: {
       hookToken: ("hookToken" in tokens ? tokens.hookToken : ref) as typeof ref,
     } };
     const prepare = vi.spyOn(AgentIdentities.prototype, "prepare").mockResolvedValue(undefined);
     const clear = vi.spyOn(AgentIdentities.prototype, "clear");
-    vi.spyOn(AgentIdentities.prototype, "get").mockReturnValue({
+    const get = vi.spyOn(AgentIdentities.prototype, "get").mockReturnValue({
       config: entry, client: { requestRaw: request } as unknown as ImajinClient,
       signer: { did, signChallenge: vi.fn() },
     });
@@ -268,10 +268,10 @@ describe("CLI registration", () => {
     const registerCli = vi.fn();
     registerWakeSealCli({ registerCli }, { nodeUrl: "https://kernel.invalid", agents: { main: entry } });
     const program: any = { command: () => program, description: () => program, option: () => program, action: vi.fn() };
-    registerCli.mock.calls[0][0]({ program, config: {
-      hooks: { token: "hooksToken" in tokens ? tokens.hooksToken : template },
-    } });
-    return { action: () => program.action.mock.calls[0][0]({ agent: "main" }), prepare, clear };
+    const host = { hooks: { token: "hooksToken" in tokens ? tokens.hooksToken : template } };
+    registerCli.mock.calls[0][0]({ program, config: host });
+    return { action: () => program.action.mock.calls[0][0]({ agent: "main" }),
+      prepare, clear, get, child, entry, host };
   }
 
   it.each(invalidTokens)("rejects $name at the CLI config gate without authentication", async (tokens) => {
@@ -312,45 +312,22 @@ describe("CLI registration", () => {
   });
 
   it.each([undefined, "did:imajin:human", "did:imajin:org"])("seals through the selected agent identity with actAs %s", async (actAs) => {
-    const keypair = { ...ref, id: "AGENT_KEYPAIR" };
-    const entry = { did, keypair, actAs, wsNotifications: { hookToken: ref } };
-    const host = { hooks: { token: template }, plugins: { entries: { imajin: { config: { agents: { main: entry } } } } } };
-    const prepare = vi.spyOn(AgentIdentities.prototype, "prepare").mockResolvedValue(undefined);
-    const clear = vi.spyOn(AgentIdentities.prototype, "clear");
     // Signer resolution/validation itself is covered by agent-identities.test.ts.
-    vi.spyOn(AgentIdentities.prototype, "get").mockReturnValue({
-      config: entry, client: { requestRaw: request } as unknown as ImajinClient,
-      signer: { did, signChallenge: vi.fn() },
-    });
-    const child = Object.assign(new EventEmitter(), {
-      stdin: Object.assign(new EventEmitter(), { end: vi.fn() }), kill: vi.fn(),
-    });
-    child.stdin.end.mockImplementation(() => queueMicrotask(() => child.emit("close", 0)));
-    mocks.spawn.mockReturnValue(child);
-    const registerCli = vi.fn();
-    registerWakeSealCli({ registerCli }, { nodeUrl: "https://kernel.invalid", agents: { main: entry } });
-    const program: any = { command: () => program, description: () => program, option: () => program, action: vi.fn() };
-    registerCli.mock.calls[0][0]({ program, config: host });
-    await expect(program.action.mock.calls[0][0]({ agent: "main" })).resolves.toBeUndefined();
-    expect(prepare).toHaveBeenCalledWith("https://kernel.invalid", { main: entry }, host,
+    const cli = cliAction({}, actAs);
+    await expect(cli.action()).resolves.toBeUndefined();
+    expect(cli.prepare).toHaveBeenCalledWith("https://kernel.invalid", { main: cli.entry }, cli.host,
       undefined, undefined, new Set(["main"]));
-    expect(child.stdin.end).toHaveBeenCalledWith(value);
+    expect(cli.child.stdin.end).toHaveBeenCalledWith(value);
     expect(request.mock.calls[2][1].body).toEqual({ outcome: "used" });
-    expect(clear).toHaveBeenCalledOnce();
+    expect(cli.clear).toHaveBeenCalledOnce();
   });
 
   it("does not authenticate when the selected identity cannot resolve", async () => {
-    vi.spyOn(AgentIdentities.prototype, "prepare").mockResolvedValue(undefined);
-    const clear = vi.spyOn(AgentIdentities.prototype, "clear");
-    const registerCli = vi.fn();
-    registerWakeSealCli({ registerCli }, { nodeUrl: "https://kernel.invalid", agents: {
-      main: { did, keypair: { ...ref, id: "KEYPAIR" }, wsNotifications: { hookToken: ref } },
-    } });
-    const program: any = { command: () => program, description: () => program, option: () => program, action: vi.fn() };
-    registerCli.mock.calls[0][0]({ program, config: { hooks: { token: template } } });
-    await expect(program.action.mock.calls[0][0]({ agent: "main" })).rejects.toThrow(stageFailure("identity-prepare"));
+    const cli = cliAction();
+    cli.get.mockReturnValue(undefined);
+    await expect(cli.action()).rejects.toThrow(stageFailure("identity-prepare"));
     expect(request).not.toHaveBeenCalled();
-    expect(clear).toHaveBeenCalledOnce();
+    expect(cli.clear).toHaveBeenCalledOnce();
   });
 
   it("registers the documented command without reading a key or starting services", () => {
