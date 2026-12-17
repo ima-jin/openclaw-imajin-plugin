@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Exercise published core, not a copied resolver or a mocked synthetic hook.
+// #209 tracks the published-core restricted-path synthetic-auth behavior.
 const core = resolve(process.env.IMAJIN_OPENCLAW_ROOT ?? "");
 assert.equal(JSON.parse(await readFile(join(core, "package.json"), "utf8")).version, "2026.11.13");
 const root = await mkdtemp(join(tmpdir(), "imajin-provider-auth-"));
