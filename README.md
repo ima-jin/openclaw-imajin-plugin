@@ -1668,6 +1668,8 @@ SecretRef is configured. The token is never logged or echoed.
 
 #### Seal a provisioned wake token with the plugin (#215)
 
+The gateway token and plugin store reference must identify the same sealed entry.
+
 Use the explicit plugin command **before starting/restarting the gateway**:
 
 ```bash
