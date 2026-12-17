@@ -83,6 +83,28 @@ describe("imajin_identity_card", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("enforces the whole-tool deadline even when local work consumes part of the probe budget", async () => {
+    vi.useFakeTimers();
+    const { identity, options, call } = setup();
+    const getConfig = options.getConfig;
+    options.getConfig = () => {
+      vi.advanceTimersByTime(1_000);
+      return getConfig();
+    };
+    options.discoverSelf.mockImplementation(() => new Promise(() => {}));
+    options.githubStatus.mockImplementation(() => new Promise(() => {}));
+    identity.signer.signChallenge = () => new Promise(() => {});
+    const started = Date.now();
+    const pending = call();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(await pending).toEqual({ error: "Identity card unavailable" });
+    expect(Date.now() - started).toBe(30_000);
+    // The already-started signer is independently bounded, even after the outer cap wins.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each([undefined, "did:imajin:artifact-org"])("bounds an SDK ignoring its timeout without losing kernel facts in context %s", async (actAs) => {
     vi.useFakeTimers();
     const { identity, options, call } = setup(agent(actAs));
