@@ -1668,6 +1668,8 @@ SecretRef is configured. The token is never logged or echoed.
 
 #### Seal a provisioned wake token with the plugin (#215)
 
+The gateway token and plugin store reference must identify the same sealed entry.
+
 Use the explicit plugin command **before starting/restarting the gateway**:
 
 ```bash
@@ -1685,10 +1687,14 @@ environment; see [wake setup](docs/wake-setup.md) for the complete first-boot
 and failure-recovery procedure. Do not use the generated
 `seal-wake-hook.mjs` helper or supply `IMAJIN_AGENT_TOKEN`.
 
-Both top-level `hooks.token` and the selected agent's
-`agents.<id>.wsNotifications.hookToken` must be identical
-`{ "source": "store", "provider": "default", "id": "..." }` references.
-Store IDs use `^[A-Z][A-Z0-9_]*$`. The command accepts only an HTTPS
+Top-level `hooks.token` must be the exact rendered env-template string
+`${ID}`, where `ID` equals the selected agent's
+`agents.<id>.wsNotifications.hookToken.id`. The plugin's `hookToken` must be
+a `{ "source": "store", "provider": "default", "id": "ID" }` reference.
+Store IDs use `^[A-Z][A-Z0-9_]*$`, without surrounding whitespace.
+Literal gateway tokens, mismatched or malformed templates, non-store plugin
+refs, and gateway object refs are refused; core requires a string token.
+Do not change the rendered token forms. The command accepts only an HTTPS
 `nodeUrl` without URL credentials, query, or fragment. It lists the exact
 `openclaw-wake:<agentDid>` purpose under the agent's own session (suppressing
 personal/org `actAs`), requires one active, unexpired, unconsumed grant,
@@ -1696,6 +1702,9 @@ fetches it, sends the value directly to the sealed-store subprocess's stdin,
 then acknowledges `used` only after a successful store exit. Subprocess
 stdout/stderr are discarded; HTTP and provider error bodies never escape.
 No config is rewritten and no replacement token is generated.
+Failures include a value-free `[imajin-wake] failed at: <stage>` tag:
+`config-shape`, `identity-prepare`, `grant-lookup`, `fetch`, `store-write`,
+or `ack`. No token, grant delivery, store content, or underlying error is printed.
 
 **3. Validate and restart the Gateway** so both config changes take effect:
 

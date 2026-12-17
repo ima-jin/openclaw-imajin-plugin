@@ -7,13 +7,27 @@ import type { ImajinClient } from "./client.js";
 const FAILURE = "Wake hook sealing failed; inspect the purpose-bound grant and sealed store without printing credentials";
 const TIMEOUT_MS = 30_000;
 
+type SealStage = "config-shape" | "identity-prepare" | "grant-lookup" | "fetch" | "store-write" | "ack";
+
+class WakeSealError extends Error {
+  constructor(readonly stage: SealStage) {
+    super(`${FAILURE}; [imajin-wake] failed at: ${stage}`);
+  }
+}
+
 /** Only the default store is writable by `openclaw secrets store set`. */
 function wakeStoreRef(value: unknown): value is SecretRef {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const ref = value as Record<string, unknown>;
   return ref.source === "store" && ref.provider === "default"
     && typeof ref.id === "string" && /^[A-Z][A-Z0-9_]*$/.test(ref.id)
+    && ref.id.trim() === ref.id
     && Object.keys(ref).every((key) => ["source", "provider", "id"].includes(key));
+}
+
+/** Core accepts the renderer's exact env template, not a plugin SecretRef. */
+function matchingWakeTokens(hookToken: unknown, hooksToken: unknown): hookToken is SecretRef {
+  return wakeStoreRef(hookToken) && hooksToken === "${" + hookToken.id + "}";
 }
 
 function usableGrant(grant: any, purpose: string, did: string): boolean {
@@ -73,10 +87,10 @@ export async function sealWakeHook(input: {
   hooksToken: unknown;
   client: Pick<ImajinClient, "requestRaw">;
 }, writeStore = writeWakeStore): Promise<void> {
+  let stage: SealStage = "config-shape";
   try {
     requireHttps(input.nodeUrl);
-    if (!wakeStoreRef(input.hookToken) || !wakeStoreRef(input.hooksToken)
-      || input.hookToken.id !== input.hooksToken.id) throw new Error(FAILURE);
+    if (!matchingWakeTokens(input.hookToken, input.hooksToken)) throw new Error(FAILURE);
     const purpose = `openclaw-wake:${input.agentDid}`;
     const request = async (path: string, method: "GET" | "POST" = "GET", body?: unknown) => {
       const response = await input.client.requestRaw(path, {
@@ -86,6 +100,7 @@ export async function sealWakeHook(input: {
       if (response.status < 200 || response.status >= 300) throw new Error(FAILURE);
       return JSON.parse(response.text);
     };
+    stage = "grant-lookup";
     const result = await request(`/api/vault/delegation/grants?purpose=${encodeURIComponent(purpose)}`);
     if (!Array.isArray(result?.grants)) throw new Error(FAILURE);
     const matches = result.grants.filter((grant: any) => usableGrant(grant, purpose, input.agentDid));
@@ -93,17 +108,20 @@ export async function sealWakeHook(input: {
       throw new Error(FAILURE);
     }
     const path = `/api/vault/delegation/grants/${encodeURIComponent(matches[0].grantId)}`;
+    stage = "fetch";
     const delivery = await request(`${path}/fetch`, "POST");
     if (!validDelivery(delivery, purpose)) throw new Error(FAILURE);
+    stage = "store-write";
     try {
       await writeStore(input.hookToken.id, delivery.value);
     } finally {
       delivery.value = undefined;
     }
+    stage = "ack";
     await request(`${path}/ack`, "POST", { outcome: "used" });
   } catch {
     // Never expose HTTP, SDK, parser, or subprocess errors (including causes).
-    throw new Error(FAILURE);
+    throw new WakeSealError(stage);
   }
 }
 
@@ -124,12 +142,14 @@ export function registerWakeSealCli(api: {
       .option("--agent <id>", "Local agent map entry", "main")
       .action(async ({ agent }) => {
         const identities = new AgentIdentities();
+        let stage: SealStage = "config-shape";
         try {
           requireHttps(config.nodeUrl ?? "");
           const entry = Object.hasOwn(config.agents ?? {}, agent) ? config.agents![agent] : undefined;
-          if (!entry || !wakeStoreRef(entry.wsNotifications?.hookToken)
-            || !wakeStoreRef(hostConfig?.hooks?.token)
-            || entry.wsNotifications.hookToken.id !== hostConfig.hooks.token.id) throw new Error(FAILURE);
+          if (!entry || !matchingWakeTokens(entry.wsNotifications?.hookToken, hostConfig?.hooks?.token)) {
+            throw new Error(FAILURE);
+          }
+          stage = "identity-prepare";
           await identities.prepare(config.nodeUrl!, config.agents!, hostConfig, undefined,
             undefined, new Set([agent]));
           const identity = identities.get(agent);
@@ -140,8 +160,8 @@ export function registerWakeSealCli(api: {
             client: identity.client,
           });
           console.log("[imajin-wake] wake hook sealed and grant acknowledged; restart the gateway");
-        } catch {
-          throw new Error(FAILURE);
+        } catch (error) {
+          throw new WakeSealError(error instanceof WakeSealError ? error.stage : stage);
         } finally {
           identities.clear();
         }
