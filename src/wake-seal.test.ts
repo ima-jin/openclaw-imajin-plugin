@@ -42,12 +42,15 @@ const invalidTokens = [
   { name: "shell default", hooksToken: "${WAKE_TEST:-DEFAULT}" },
   { name: "non-string template", hooksToken: [template] },
   ...[
-    undefined, null, template, [], { ...ref, source: "env" }, { ...ref, source: "exec" },
+    undefined, null, template, [], {}, { ...ref, source: "env" }, { ...ref, source: "exec" },
     { ...ref, provider: "other" }, { ...ref, id: "-flag" }, { ...ref, id: "lowercase" },
     { ...ref, id: "1WAKE" }, { ...ref, id: "_WAKE" }, { ...ref, extra: true },
-    { ...ref, id: "WAKE_TEST\n" },
+    { ...ref, id: "WAKE_TEST\n" }, { ...ref, id: 123 },
   ].map((hookToken, index) => ({ name: `invalid plugin reference ${index}`, hookToken, hooksToken: template })),
-  { name: "matching malformed IDs", hookToken: { ...ref, id: "WAKE_TEST\n" }, hooksToken: "${WAKE_TEST\n}" },
+  ...["", "lowercase", "1WAKE", "_WAKE", "WAKE-TEST", "WAKE.TEST", "WAKE TEST",
+    "WAKE_TEST\n", "WAKE_TEST\r", "WAKE_TEST\u2028", "WAKE_TEST\u2029"].map((id, index) => ({
+    name: `matching malformed ID ${index}`, hookToken: { ...ref, id }, hooksToken: "${" + id + "}",
+  })),
 ];
 
 let request: ReturnType<typeof vi.fn>;
