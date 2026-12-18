@@ -303,6 +303,28 @@
         "type": "string",
         "description": "Base URL of the local kernel inference proxy the imajin OpenClaw model provider discovers its catalog from (#36). Defaults to http://127.0.0.1:8787/openai/v1. The effective model-list endpoint is `<this>/models` (OpenAI list shape, ima-jin/imajin-ai#2201); `GET /healthz` is probed at the proxy root."
       },
+      "githubLocalChannel": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["port", "passthroughUid", "agentId", "github"],
+        "description": "Opt-in Linux UID-authenticated loopback channel for the GitHub messenger. One agent per OS-user boundary; no credential configuration or token values.",
+        "properties": {
+          "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+          "passthroughUid": { "type": "integer", "minimum": 0 },
+          "agentId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
+          "github": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["scope", "grantId", "ownerDid", "audienceDid"],
+            "properties": {
+              "scope": { "type": "string", "enum": ["github:read", "github:write"] },
+              "grantId": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "ownerDid": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "audienceDid": { "type": "string", "minLength": 1, "maxLength": 256 }
+            }
+          }
+        }
+      },
       "memoryEmbeddings": {
         "type": "object",
         "description": "Opt-in per-agent memory embeddings. Keys name agents entries. Render memory.search provider imajin-memory, the same explicit model, fallback none, and remote baseUrl matching inferProxyBaseUrl's OpenAI family plus non-secret apiKey imajin-local-proxy. See docs/memory-embeddings.md.",
