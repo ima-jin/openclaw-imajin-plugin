@@ -34,6 +34,8 @@ import { RegistrationLifecycle } from "./registration-lifecycle.js";
 import { createGatewayOperatorReader } from "./webchat-operator.js";
 import { registerImajinMemory, type MemoryEmbeddingChoice } from "./memory-embeddings.js";
 import { registerWakeSealCli } from "./wake-seal.js";
+import { AgentGithubAuth } from "./github-auth.js";
+import { createGithubChannel, type GithubLocalChannelConfig } from "./github-channel.js";
 
 interface AgentToolContext extends CardContext {
   runId?: string;
@@ -76,10 +78,12 @@ export function registerAgentPlugin(api: any, config: {
   loops?: LoopsConfig;
   horizon?: HorizonConfig;
   attestation?: TurnUsageAttestationConfig;
+  githubLocalChannel?: GithubLocalChannelConfig;
 }): AgentPluginRegistration {
   registerWakeSealCli(api, config);
   const identities = new AgentIdentities();
   const mcpAuth = new AgentMcpAuth(config.nodeUrl, (agentId) => identities.get(agentId));
+  const githubAuth = new AgentGithubAuth(config.nodeUrl, (agentId) => identities.get(agentId));
   const mcpUrl = resolveImajinMcpUrl(config, config.inferProxyBaseUrl ?? "http://127.0.0.1:8787/openai/v1");
   registerMcpCallerGuard(api, mcpUrl);
   let gatewayIdentity: GatewayAgentIdentity | undefined;
@@ -121,7 +125,7 @@ export function registerAgentPlugin(api: any, config: {
       { name: "imajin-inference:input" });
     on("agent_end", (event, ctx) => runtime.inferenceTurns.end(event, ctx),
       { name: "imajin-inference:end" });
-    lifecycle.add(() => { retired = true; identityGeneration++; provider.clearAuth(); memory.clear(); mcpAuth.clear(); identities.clear(); preparing = undefined; senders.clear(); sockets.clear(); gatewayIdentity = undefined; });
+    lifecycle.add(() => { retired = true; identityGeneration++; provider.clearAuth(); memory.clear(); mcpAuth.clear(); githubAuth.clear(); identities.clear(); preparing = undefined; senders.clear(); sockets.clear(); gatewayIdentity = undefined; });
     on("before_model_resolve", defaultRouter.beforeModelResolve, { name: "imajin-default:model" });
     on("before_agent_run", defaultRouter.beforeAgentRun, { name: "imajin-default:gate" });
     on("agent_end", defaultRouter.onAgentEnd, { name: "imajin-default:end" });
@@ -143,6 +147,12 @@ export function registerAgentPlugin(api: any, config: {
     }
     await prepareIdentities();
     if (!lifecycle.active) return;
+    if (config.githubLocalChannel) {
+      const channel = createGithubChannel(config.githubLocalChannel, githubAuth);
+      lifecycle.add(channel.stop);
+      await channel.start();
+      if (!lifecycle.active) return;
+    }
     const ingressAbort = new AbortController();
     lifecycle.add(() => ingressAbort.abort());
     const getGatewayOperator = await createGatewayOperatorReader();

@@ -146,10 +146,33 @@ token does not evict a newer one. Refresh refusals fail closed with value-free
 diagnostics; response bodies and underlying signer/transport errors are not
 exposed. The cache does not renew grants or consent.
 
-This is a cache API, not ordinary-turn command delivery. No tool, exec hook,
-environment variable, gh/git configuration, file or credential helper is
-populated. The private invocation-bound wrapper is a separate kernel/plugin
-integration; do not place returned credentials in model-visible parameters.
+The opt-in `githubLocalChannel` connects this cache privately to the box's
+GitHub passthrough, a messenger, never a principal. No wrapper, exec hook,
+environment injection, tool result, file, keyring or gh/git credential
+configuration is populated; do not place credentials in model-visible
+parameters. The kernel is the system of record for every proxied request.
+
+Configure `{ port, passthroughUid, agentId, github: { scope, grantId, ownerDid,
+audienceDid } }` under the plugin config. All fields are non-secret. One
+Linux OS-user boundary binds exactly one configured agent and grant selection;
+caller headers cannot select a different identity or credential. The plugin
+must run as that agent's OS user. Its service starts a loopback-only HTTP
+listener, accepting only an empty `POST /github-credential` from the trusted
+passthrough service UID, authenticated using the exact reverse established
+socket tuple and UID in Linux `/proc/net/tcp`. Missing/unreadable/ambiguous
+kernel evidence denies, as does any other OS UID. The cache remains the
+only mint/refresh implementation; all errors are value-free. Service disposal
+closes the listener, prevents pending deliveries and clears the cache.
+
+The passthrough also verifies the plugin's UID and the original caller's UID;
+the TLS bridge gates original gh/git clients before forwarding. The dedicated
+passthrough/TLS service account is trusted, not a shared login. Root and
+processes controlling a trusted UID are outside this boundary; separate
+untrusted agents need separate OS users/service instances. All components
+must share a Linux host network namespace with `/proc/net/tcp` readable.
+See the kernel's `docs/agents/github-git-read-proxy.md` for both sides'
+non-secret configuration, inert gh placeholder, attestation contract and
+operator-seat post-merge proof. There is no OpenClaw core change.
 
 Call `imajin_whoami` with `{}` to read the authenticated agent DID and its live
 grants in one tool call. Pass `{ "scope": "corpus:" }` to return only matching
