@@ -28,6 +28,12 @@ interface Entry {
 const AUDIENCE = "imajin:apps";
 const REFRESH_SKEW_MS = 60_000;
 
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.codePointAt(end - 1) === 47) end--;
+  return value.slice(0, end);
+}
+
 function selection(request: GithubTokenRequest): GithubGrantSelection {
   if (!request || !["github:read", "github:write"].includes(request.scope)
     || ![request.grantId, request.ownerDid, request.audienceDid].every(
@@ -106,7 +112,7 @@ export class AgentGithubAuth {
       const challenge = JSON.stringify(["github-agent-token:v1", appDid, appDid,
         nonce, timestamp, scope, null, github.grantId, github.ownerDid, github.audienceDid]);
       const signature = await identity.signer.signChallenge(challenge);
-      const response = await this.fetcher(`${this.nodeUrl.replace(/\/+$/, "")}/auth/api/apps/token`, {
+      const response = await this.fetcher(`${trimTrailingSlashes(this.nodeUrl)}/auth/api/apps/token`, {
         method: "POST", redirect: "error",
         headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
         body: JSON.stringify({ appDid, principalDid: appDid, scope, github, nonce, timestamp, signature }),

@@ -48,6 +48,12 @@ beforeEach(() => {
 });
 
 describe("separate per-agent GitHub cache", () => {
+  it("normalizes repeated trailing URL slashes without changing the mint path", async () => {
+    auth = new AgentGithubAuth(`https://kernel.test${"/".repeat(20_000)}`,
+      id => identities.get(id), fetcher, () => now);
+    await auth.credential("personal", request);
+    expect(fetcher.mock.calls[0][0]).toBe("https://kernel.test/auth/api/apps/token");
+  });
   it.each(["personal", "artifact"])("signs a self-context, grant-bound mint in %s context without acting headers", async id => {
     const credential = await auth.credential(id, request);
     expect(credential.expiresAt).toBe(now + 600_000);
