@@ -5,8 +5,9 @@ import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Exercise published core, not a copied resolver or a mocked synthetic hook.
+// #209 tracks the published-core restricted-path synthetic-auth behavior.
 const core = resolve(process.env.IMAJIN_OPENCLAW_ROOT ?? "");
-assert.equal(JSON.parse(await readFile(join(core, "package.json"), "utf8")).version, "2026.11.13");
+assert.equal(JSON.parse(await readFile(join(core, "package.json"), "utf8")).version, "2026.12.13");
 const root = await mkdtemp(join(tmpdir(), "imajin-provider-auth-"));
 process.env.OPENCLAW_STATE_DIR = join(root, "state");
 const fixture = join(root, "plugin");
@@ -32,7 +33,7 @@ export default { id: "imajin", register(api) {
 const { loadOpenClawPlugins } = await import(pathToFileURL(join(core, "dist/plugins/loader.js")).href);
 // Hashed module/export belongs to this exact published version, asserted above.
 const { r: getApiKeyForModelCore } = await import(
-  pathToFileURL(join(core, "dist/model-auth-C99Q9Dp8.mjs")).href
+  pathToFileURL(join(core, "dist/model-auth-B1uUnPUJ.mjs")).href
 );
 const cfg = {
   agents: { list: [
@@ -75,4 +76,4 @@ await Promise.all(["main", "artifact"].map(async (agentId) => {
   assert.deepEqual(store.profiles, {});
 }));
 assert.equal(cfg.models, undefined, "No manual catalog-to-config projection");
-console.log("2026.11.13: main + artifact empty-store synthetic auth passed; restricted-path core gap reproduced");
+console.log("2026.12.13: main + artifact empty-store synthetic auth passed; restricted-path core gap reproduced");
