@@ -6,7 +6,8 @@ function endpoint(address: string | undefined, port: number | undefined): string
       !Number.isInteger(port) || port! < 1 || port! > 65535) return undefined;
   const bytes = address!.split(".").map(Number);
   if (bytes.some(byte => byte > 255)) return undefined;
-  return `${bytes.reverse().map(byte => byte.toString(16).padStart(2, "0")).join("").toUpperCase()}:${port!.toString(16).padStart(4, "0").toUpperCase()}`;
+  bytes.reverse();
+  return `${bytes.map(byte => byte.toString(16).padStart(2, "0")).join("").toUpperCase()}:${port!.toString(16).padStart(4, "0").toUpperCase()}`;
 }
 
 /** Exact reverse established IPv4 loopback four-tuple from the kernel, never a claimed UID. */
