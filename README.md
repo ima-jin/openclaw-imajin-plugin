@@ -174,6 +174,50 @@ Background owner acceptance is a separate per-agent policy, not tool permission.
 Stopping/replacing an identity stops its polling and prevents pending lookups
 from initiating later accepts.
 
+## Sending a connection request
+
+Call `imajin_identity` with
+`{ "action": "request_connection", "recipient": "ryan-artifact-jin", "note": "Connect our agents" }`.
+`recipient` is a DID or an **exact** handle (optional `@`, case insensitive),
+never a display-name search or email address. The optional note is at most
+280 characters.
+
+Every call stages a fresh, five-minute, one-shot OpenClaw approval through the
+existing gateway approval-source bridge. Configure `gatewayAgent`,
+`approvals.enabled: true`, and `approvals.operatorDid` with its existing
+`operator:approvals` / notification authority. The card in **/jin → Operator
+approvals** shows the sending agent DID, recipient and note. A matching signed
+operator decision is mandatory even when generic countersignatures are optional.
+There is no "always allow", cached approval or automatic retry. A missing bridge,
+denial, withdrawal, expired approval, stopped runtime or changed identity sends
+nothing. All agents use the selected gateway's approval rail, but send with
+their **own** sealed signer, never the gateway's or owner's session.
+
+The only outbound write is `POST /connections/api/invites` with
+`{ delivery: "direct", toDid: recipient, note? }` or
+`{ delivery: "direct", handle: recipient, note? }`. The mount and exact-handle
+contract were confirmed from the live `/connections/api/spec`.
+The client explicitly uses `onBehalfOf: "self"`: no `X-Acting-As` or
+`X-Acting-For` header is attached, including on personal- and org-acting agents.
+A missing/mismatched agent signer is refused locally, and the action rejects
+another `agentId` or any `onBehalfOf` other than omitted/`"self"`.
+
+`agents.<agentId>.connectionRequests` configures `perHour` (default **5**) and
+`perDay` (default **20**); both are nonnegative integers and zero disables sends.
+Rolling one-hour/24-hour windows count approved outbound **attempts**, including
+kernel refusals or uncertain transport outcomes, conservatively preventing
+retry storms. Counters are process-local, keyed by agent DID, shared across
+sessions/tool instances and preserved across in-process identity refresh;
+restarting the plugin resets them. Denied/expired proposals do not consume quota.
+Limits are checked before publishing a card (no kernel call when already over
+quota), then atomically checked/consumed again before the approved send.
+401 authentication, 403 scope/trust-graph refusal, 429 kernel throttling and
+409 existing-connection/pending conflicts have distinct value-free errors.
+No kernel error body or transport diagnostic is echoed.
+
+Incoming accept/decline behavior is unchanged; this action adds send only.
+Live delivery proof belongs to the operator after merge, not automated testing.
+
 ## Live grant introspection
 
 ### Internal GitHub token cache

@@ -144,6 +144,26 @@ export interface IncomingConnectionRequest {
 
 const INVITE_CODE = /^[A-Za-z0-9_-]{1,128}$/;
 
+export class ConnectionSendError extends Error {}
+
+export interface DirectConnectionInput {
+  recipient: string;
+  note?: string;
+}
+
+/** Exact selectors only; never fuzzy-search names or accept email delivery. */
+export function directConnectionInput(recipient: unknown, note?: unknown): DirectConnectionInput {
+  if (typeof recipient !== "string") throw new ConnectionSendError("Connection request requires a DID or exact handle");
+  const target = recipient.trim();
+  if (!validateDid(target) && !/^@?[a-z0-9._-]{3,30}$/i.test(target)) {
+    throw new ConnectionSendError("Connection request requires a DID or exact handle");
+  }
+  if (note !== undefined && (typeof note !== "string" || note.length > 280)) {
+    throw new ConnectionSendError("Connection request note must be at most 280 characters");
+  }
+  return { recipient: target, ...(note === undefined ? {} : { note: note as string }) };
+}
+
 function isIncomingConnectionRequest(value: unknown): value is IncomingConnectionRequest {
   if (!value || typeof value !== "object") return false;
   const row = value as IncomingConnectionRequest;
@@ -570,8 +590,25 @@ export class ImajinClient {
       : this.connectionRequest(path, "PATCH", { action: "decline" });
   }
 
+  /** No owner fallback: the expected DID comes from the resolved calling agent. */
+  assertConnectionSender(expectedAgentDid: string): void {
+    if (!validateDid(expectedAgentDid) || this.did !== expectedAgentDid || this.signer?.did !== expectedAgentDid) {
+      throw new ConnectionSendError("Connection request refused: a matching agent-owned signing identity is required; cannot send as the owner");
+    }
+  }
+
+  async sendDirectConnectionRequest(input: DirectConnectionInput, expectedAgentDid: string): Promise<Record<string, unknown>> {
+    this.assertConnectionSender(expectedAgentDid);
+    const { recipient, note } = directConnectionInput(input.recipient, input.note);
+    return this.connectionRequest("/connections/api/invites", "POST", {
+      delivery: "direct",
+      ...(validateDid(recipient) ? { toDid: recipient } : { handle: recipient }),
+      ...(note === undefined ? {} : { note }),
+    }, true);
+  }
+
   private async connectionRequest(
-    path: string, method: "GET" | "POST" | "PATCH", body?: unknown,
+    path: string, method: "GET" | "POST" | "PATCH", body?: unknown, sending = false,
   ): Promise<Record<string, unknown>> {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -587,12 +624,23 @@ export class ImajinClient {
           }, 10_000);
         }),
       ]);
+      if (sending) {
+        const errors: Record<number, string> = {
+          401: "Connection request authentication refused (401); authenticate the agent with connections:write",
+          403: "Connection request forbidden (403); connections:write or trust-graph authority is missing",
+          429: "Connection request throttled by kernel (429); cooldown, pending request or invite cap",
+          409: "Connection request conflict (409); already connected or a request is pending",
+          404: "Connection request recipient not found (404)",
+        };
+        if (errors[response.status]) throw new ConnectionSendError(errors[response.status]);
+      }
       if (response.status < 200 || response.status >= 300) throw new Error("Request refused");
       const result = JSON.parse(response.text);
       if (!result || typeof result !== "object" || Array.isArray(result)) throw new Error("Invalid response");
       return result;
-    } catch {
+    } catch (error) {
       // Never expose auth/transport exceptions or kernel response bodies.
+      if (sending) throw error instanceof ConnectionSendError ? error : new ConnectionSendError("Connection request unavailable or refused");
       throw new Error("Connection request unavailable or refused");
     } finally {
       clearTimeout(timer);

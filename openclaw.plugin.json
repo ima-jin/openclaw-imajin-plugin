@@ -228,6 +228,15 @@
               "default": true,
               "description": "Auto-accept incoming requests only from live kernel controllers (including the bound employee). Never trusts actAs or a local owner list. false holds every request for an explicit decision."
             },
+            "connectionRequests": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Local rolling-window send attempt limits per agent DID, shared by all sessions. Every send still needs one signed operator approval. Zero disables sends.",
+              "properties": {
+                "perHour": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "default": 5 },
+                "perDay": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "default": 20 }
+              }
+            },
             "keypair": {
               "type": "object",
               "description": "OpenClaw SecretRef to sealed JSON {did, publicKey, privateKey}. Configure a sealed store or vault-backed exec provider; never inline private material.",
