@@ -7,6 +7,7 @@ import type { WsNotificationsConfig } from "./notification-injector.js";
 import type { WarpToolConfig } from "./tools.js";
 import { buildStatusIdentity } from "./status-identity.js";
 import type { WsServiceStatus } from "./ws-service.js";
+import { validConnectionRequestLimits, type ConnectionRequestLimits } from "./connection-send.js";
 
 export const AGENT_TOOL_NAMES = [
   "imajin_status", "imajin_identity", "imajin_identity_card", "imajin_attest", "imajin_transact",
@@ -21,6 +22,7 @@ export interface AgentIdentityConfig {
   actAs?: string;
   /** Default on; only live kernel controllers' incoming requests qualify. */
   autoAcceptOwnerConnections?: boolean;
+  connectionRequests?: ConnectionRequestLimits;
   /** Omitted permits all primitive tools; [] permits none. */
   tools?: string[];
   warp?: WarpToolConfig;
@@ -75,11 +77,12 @@ export function isSealedKeyRef(value: unknown): value is SecretRef {
 export function validAgentConfig(agentId: string, value: unknown): value is AgentIdentityConfig {
   if (!AGENT_ID.test(agentId) || !value || typeof value !== "object" || Array.isArray(value)) return false;
   const entry = value as Record<string, unknown>;
-  return Object.keys(entry).every((key) => ["did", "keypair", "actAs", "tools", "warp", "wsNotifications", "autoAcceptOwnerConnections"].includes(key))
+  return Object.keys(entry).every((key) => ["did", "keypair", "actAs", "tools", "warp", "wsNotifications", "autoAcceptOwnerConnections", "connectionRequests"].includes(key))
     && typeof entry.did === "string" && validateDid(entry.did)
     && isSealedKeyRef(entry.keypair)
     && (entry.actAs === undefined || (typeof entry.actAs === "string" && validateDid(entry.actAs)))
     && (entry.autoAcceptOwnerConnections === undefined || typeof entry.autoAcceptOwnerConnections === "boolean")
+    && (entry.connectionRequests === undefined || validConnectionRequestLimits(entry.connectionRequests))
     && (entry.tools === undefined || (Array.isArray(entry.tools)
       && entry.tools.every((name) => AGENT_TOOL_NAMES.includes(name))
       && new Set(entry.tools).size === entry.tools.length));

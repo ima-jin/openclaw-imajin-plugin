@@ -41,6 +41,7 @@ import { CHANNEL_LINK_FAILURE, registerChannelLinkCommand } from "./channel-link
 import { addVerifyCommand } from "./verify-cli.js";
 import { createVerifyRuntime, registerVerifyGateway } from "./verify-runtime.js";
 import type { LoadedArtifact } from "./verify-artifact.js";
+import { createConnectionSendApprovals } from "./connection-send.js";
 
 interface AgentToolContext extends CardContext {
   runId?: string;
@@ -88,6 +89,7 @@ export function registerAgentPlugin(api: any, config: {
   registerWakeSealCli(api, config, addVerifyCommand);
   registerVerifyGateway(api);
   const identities = new AgentIdentities();
+  const connectionSends = createConnectionSendApprovals();
   const mcpAuth = new AgentMcpAuth(config.nodeUrl, (agentId) => identities.get(agentId));
   const githubAuth = new AgentGithubAuth(config.nodeUrl, (agentId) => identities.get(agentId));
   const mcpUrl = resolveImajinMcpUrl(config, config.inferProxyBaseUrl ?? "http://127.0.0.1:8787/openai/v1");
@@ -127,6 +129,7 @@ export function registerAgentPlugin(api: any, config: {
     getConfig: () => api.runtime?.config?.current?.() ?? api.config ?? {},
   });
   const runtime = new PluginServiceRuntime(api.registrationMode, async (lifecycle, on) => {
+    lifecycle.add(() => connectionSends.dispose());
     on("llm_input", (event, ctx) => runtime.inferenceTurns.input(event, ctx),
       { name: "imajin-inference:input" });
     on("agent_end", (event, ctx) => runtime.inferenceTurns.end(event, ctx),
@@ -221,7 +224,7 @@ export function registerAgentPlugin(api: any, config: {
           localAgentId: agentId, wsNotifications: notifications,
           approvals: config.approvals, approvalBridge: config.approvalBridge,
           sessionCommands: config.sessionCommands,
-        }, identity.client, ws, agentLifecycle);
+        }, identity.client, ws, agentLifecycle, { connectionSendSource: connectionSends.source });
       }
       const injector = createNotificationInjector(api, notifications, {
         identityScope: agentId, sendFrame: (frame) => ws.send(frame),
@@ -391,6 +394,16 @@ export function registerAgentPlugin(api: any, config: {
           if (PluginServiceRuntime.owner() !== runtime) throw new Error("Agent identity runtime is no longer active");
         },
         rediscover: provider.refreshAfterAuthorization,
+      }), (input) => connectionSends.request({
+        agentDid: agent.did, input, sessionKey: ctx.sessionKey, limits: agent.connectionRequests,
+        assertCurrent: () => {
+          ctx.assertInvocationCurrent?.();
+          if (PluginServiceRuntime.owner() !== runtime || identities.get(ctx.agentId) !== identity) {
+            throw new Error("Agent identity runtime is no longer active");
+          }
+          client.assertConnectionSender(agent.did);
+        },
+        send: (approvedInput) => client.sendDirectConnectionRequest(approvedInput, agent.did),
       })), createAttestTool(client), createTransactTool(client),
       createFairTool(client), createDiscoverTool(client), createMediaTool(client),
       createWarpTool(client, agent.warp), createInferTool(client), createUsageTool(client),
