@@ -446,6 +446,16 @@ describe("peer-agent chat isolation", () => {
 });
 
 describe("chat tool DM identity boundary", () => {
+  it.each([OWNER, "did:imajin:org"])("reads group wake membership as self, not acting context %s", async (actAs) => {
+    const client = new ImajinClient({ nodeUrl: "https://kernel.invalid", did: AGENT, actAs });
+    vi.spyOn(client, "authenticate").mockResolvedValue();
+    const fetcher = vi.fn().mockResolvedValue(Response.json({ messages: [], hasMore: false }));
+    vi.stubGlobal("fetch", fetcher);
+    await new ImajinChat(client, AGENT).getMessages("did:imajin:group:peer", { onBehalfOf: "self" });
+    const headers = new Headers(fetcher.mock.calls[0][1].headers);
+    expect(headers.get("x-agent-did")).toBe(AGENT);
+    expect(headers.has("x-acting-as")).toBe(false);
+  });
   it("hashes mixed-case participants with the kernel's localeCompare ordering in either direction", () => {
     const pair = ["did:imajin:Zebra", "did:imajin:apple"];
     const kernelSorted = [...pair].sort((a, b) => a.localeCompare(b));

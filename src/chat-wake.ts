@@ -113,11 +113,22 @@ export function createChatWakeHandler(
     });
   }
 
-  async function dispatch(message: ChatMessage, address: DmAddress) {
-    const reply = api.runtime?.channel?.reply;
-    if (!reply?.finalizeInboundContext || !reply.dispatchReplyWithBufferedBlockDispatcher) {
-      throw new Error("OpenClaw inbound reply runtime unavailable");
+  async function admitPeer(message: ChatMessage, address: DmAddress, current: Record<string, unknown>): Promise<boolean> {
+    const hooks = current.hooks as { allowedSessionKeyPrefixes?: unknown } | undefined;
+    const prefixes = hooks?.allowedSessionKeyPrefixes;
+    const key = peerSessionKey(deps.agentId, address.conversation);
+    if (!Array.isArray(prefixes) || !prefixes.some((prefix) =>
+      typeof prefix === "string" && prefix.length > 0 && key.startsWith(prefix))) {
+      throw new Error("Peer session prefix not admitted by hooks configuration");
     }
+    const result = await budgets.admit(address.conversation);
+    if (result === "allow") return true;
+    console.info("[imajin-chat] peer wake dropped: conversation exchange cap");
+    if (result === "note") await deliver(message, address, { text: PEER_PAUSE_NOTE }, { kind: "final" });
+    return false;
+  }
+
+  async function prepareTurn(message: ChatMessage, address: DmAddress) {
     // Delegated composition carries only chat authority, even when fromDid is
     // a controller. Use persisted attribution, never notification owner claims.
     const directComposition = message.composedBy == null || message.composedBy === message.fromDid;
@@ -128,24 +139,24 @@ export function createChatWakeHandler(
     if (disposed) throw new Error("DM adapter retired");
     const current = api.runtime?.config?.current?.() ?? api.config ?? {};
     if (peer) {
-      const hooks = current.hooks as { allowedSessionKeyPrefixes?: unknown } | undefined;
-      const prefixes = hooks?.allowedSessionKeyPrefixes;
-      const key = peerSessionKey(deps.agentId, address.conversation);
-      if (!Array.isArray(prefixes) || !prefixes.some((prefix) =>
-        typeof prefix === "string" && prefix.length > 0 && key.startsWith(prefix))) {
-        throw new Error("Peer session prefix not admitted by hooks configuration");
-      }
-      const result = await budgets.admit(address.conversation);
-      if (result !== "allow") {
-        console.info("[imajin-chat] peer wake dropped: conversation exchange cap");
-        if (result === "note") await deliver(message, address, { text: PEER_PAUSE_NOTE }, { kind: "final" });
-        return;
-      }
+      if (!await admitPeer(message, address, current)) return;
     } else {
       await budgets.human(address.conversation);
     }
-    const selectedKey = peer ? peerGate.bind(address.conversation, address.sender, message.id) : sessionKey;
+    if (disposed) throw new Error("DM adapter retired");
+    const selectedKey = peer ? peerSessionKey(deps.agentId, address.conversation) : sessionKey;
     const text = peer ? untrustedPeerText(author, textOf(message)!) : textOf(message)!;
+    return { peer, author, selectedKey, text, commandAuthorized, current };
+  }
+
+  async function dispatch(message: ChatMessage, address: DmAddress) {
+    const reply = api.runtime?.channel?.reply;
+    if (!reply?.finalizeInboundContext || !reply.dispatchReplyWithBufferedBlockDispatcher) {
+      throw new Error("OpenClaw inbound reply runtime unavailable");
+    }
+    const turn = await prepareTurn(message, address);
+    if (!turn) return;
+    const { peer, author, selectedKey, text, commandAuthorized, current } = turn;
     const ctx = reply.finalizeInboundContext({
       Body: text, BodyForAgent: text, RawBody: text,
       CommandBody: peer ? "" : text, BodyForCommands: peer ? "" : text,
@@ -160,6 +171,7 @@ export function createChatWakeHandler(
     admitted = { channelId: "imajin", sessionKey: selectedKey, senderId: message.fromDid, messageId: message.id };
     let deliveryFailed = false;
     try {
+      if (peer) peerGate.bind(address.conversation, address.sender, message.id);
       // Core resetByType only accepts direct/group/thread, not arbitrary
       // prefixes. Pass a peer-only config snapshot to its normal dispatcher:
       // idle resets archive prior history without mutating operator/main config.
