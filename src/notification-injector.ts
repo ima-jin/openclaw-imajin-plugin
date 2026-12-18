@@ -34,6 +34,7 @@ import {
   WakeSupervisor,
 } from "./wake-supervisor.js";
 import type { NotificationFrame } from "./ws-service.js";
+import type { PeerConfig } from "./peer-boundaries.js";
 import { isReachFrame, isReachScope, type ReachEventsConfig } from "./reach-events.js";
 import { sendDirectChannelMessage, type DirectSendConfig } from "./channel-notify.js";
 import type { SecretInput } from "openclaw/plugin-sdk/secret-input-runtime";
@@ -60,6 +61,8 @@ import {
 
 /** `plugins.entries.imajin.config.wsNotifications` (openclaw.json). */
 export interface WsNotificationsConfig {
+  /** Isolated peer-agent chat limits and peer-only idle reset. */
+  peer?: PeerConfig;
   /** Signed reach events use a separate untrusted adapter, never the Warp wake pipeline. */
   reach?: ReachEventsConfig;
   /** Notification scopes that should wake the agent, e.g. `warp.run.completed`. */

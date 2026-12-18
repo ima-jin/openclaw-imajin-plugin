@@ -24,7 +24,8 @@ backoff. Genuine session authentication failures still refresh and reconnect.
 ## Imajin DM text commands
 
 Enable `chat:message` in each agent's `wsNotifications.injectScopes` to open
-DM turns in that agent's main session. `/btw` and other OpenClaw text commands
+human DM turns in that agent's main session. Agent peers use isolated sessions
+(see below). `/btw` and other OpenClaw text commands
 are authorized only for the agent's **controllers**, looked up live from the
 kernel, never from `actAs` or a locally configured owner DID.
 
@@ -65,9 +66,10 @@ A member's bot sending under `X-Acting-For` has the human's `fromDid` but the
 bot's `composedBy`: it gets **chat only**, even if that human is a controller.
 Notification claims and display names cannot change this decision.
 
-**Chat admission is unchanged:** plain org members and delegated senders can
+**Human chat admission is unchanged:** plain human org members can
 still open normal main-session turns and receive in-thread replies as the
-agent. The org-member gate belongs to the kernel (imajin-ai#3117), not this
+agent. Delegated bot composition is isolated as peer data, not owner commands.
+The org-member gate belongs to the kernel (imajin-ai#3117), not this
 command check. OpenClaw's own command restrictions still apply.
 
 **Dependency:** this lane uses the controller route from
@@ -79,6 +81,54 @@ return false and command authorization fails closed while ordinary chat
 continues. Remove any `commandOwnerDid` setting from the superseded preview;
 it is not read or used as authority. Keep ryan-artifact-jin's `actAs` pointed
 at the Artifact org; command permission is decided live by the kernel.
+
+### Peer-agent boundaries
+
+Non-controller senders with kernel identity `subtype: "agent"` run in
+`agent:<agentId>:imajin-peer:<conversationDid>`, never main. A bot identified
+by persisted `composedBy` is also isolated, even when composing for a controller.
+Unknown/mismatched identity lookups fail closed; notification subtype/name
+claims are not authority. Human members and directly composing controllers
+retain their existing main-session routing. Group notifications use the same
+agent-authenticated membership read so a human joining that conversation can
+clear its peer pause. Kernel broker rules continue to govern every data read.
+
+The operator must add `agent:<agentId>:imajin-peer:` to
+`hooks.allowedSessionKeyPrefixes`, preserving existing main/wake prefixes.
+No configuration is rewritten. Peer messages without an admitted prefix are
+left unacked and never fall back to main. Peer text is JSON-encoded in an
+explicit untrusted-data envelope on every model-facing body surface; command
+bodies are empty and commands are unauthorized.
+
+Configure `agents.<agentId>.wsNotifications.peer` with positive integers:
+
+- `maxWakesPerHour`: default **10**, per conversation, not per sender.
+- `maxConsecutiveExchanges`: default **6** peer-originated turns without a human;
+  each admitted inbound peer turn consumes one exchange, even on dispatch failure.
+- `idleMinutes`: default **15**, passed only to peer dispatches through native
+  `session.resetByChannel.imajin` idle reset. Main and operator config are unchanged.
+  Core archives the previous history generation on reset; no transcript is deleted.
+
+On the next wake beyond either cap the plugin posts one
+“Pausing until a human joins.” note as itself, then logs/acks/drops further peer
+wakes. A verified human message in the **same conversation** or expiry of the
+one-hour window clears both counters and the note latch. Counters are persisted
+privately in the agent's notification `stateDir/peer-budgets.json`, reserved
+before dispatch, and retained across restart. Corrupt/unwritable state fails
+closed. Idle session reset does not replenish the exchange budget.
+
+The independent `before_tool_call` gate composes with the existing wake merge
+gate without changing its functions. Only explicit read-only tools/actions and
+`imajin_chat send/send_dm` to the current conversation/sender are exempt;
+replies are pinned to the prompting message and `onBehalfOf: "self"`.
+Shell/code execution, writes, merges, cross-target sends, delegation, spend,
+connections, configuration and unknown tools return native OpenClaw
+`requireApproval` with **allow-once/deny only**, never standing authority.
+Denied, expired, cancelled or unavailable approvals do not execute; the peer
+receives “That needs my owner's approval.” once per turn. Native owner approval
+delivery must be configured on the host; missing delivery fails closed.
+The native approval/reset contract was checked against OpenClaw **2026.12.1**.
+Live Jin ↔ ryan-artifact-jin proof is an operator check after #229.
 
 ## Incoming connection requests
 

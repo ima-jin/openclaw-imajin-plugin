@@ -411,6 +411,16 @@
         "type": "object",
         "description": "Configure which WS notification scopes trigger agent session injection (#1672)",
         "properties": {
+          "peer": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Peer-agent chat sessions are always isolated and approval-gated; these settings only tune conversation budgets and peer-only idle resets.",
+            "properties": {
+              "maxWakesPerHour": { "type": "integer", "minimum": 1, "default": 10 },
+              "maxConsecutiveExchanges": { "type": "integer", "minimum": 1, "default": 6 },
+              "idleMinutes": { "type": "integer", "minimum": 1, "default": 15 }
+            }
+          },
           "reach": {
             "type": "object",
             "additionalProperties": false,

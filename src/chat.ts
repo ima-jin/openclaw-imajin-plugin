@@ -102,7 +102,7 @@ export class ImajinChat {
    */
   async getMessages(
     conversationDid: string,
-    opts?: { limit?: number; before?: string },
+    opts?: { limit?: number; before?: string; onBehalfOf?: string },
   ): Promise<{ messages: ChatMessage[]; hasMore: boolean }> {
     await this.client.authenticate();
 
@@ -112,7 +112,7 @@ export class ImajinChat {
 
     const res = await this.client.getRaw(
       `/chat/api/d/${encodeURIComponent(conversationDid)}/messages?${params}`,
-      { onBehalfOf: conversationDid.startsWith("did:imajin:dm:") ? "self" : undefined },
+      { onBehalfOf: opts?.onBehalfOf ?? (conversationDid.startsWith("did:imajin:dm:") ? "self" : undefined) },
     );
     return {
       messages: (res.messages as ChatMessage[]) ?? [],

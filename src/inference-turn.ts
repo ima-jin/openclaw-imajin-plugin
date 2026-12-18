@@ -39,7 +39,7 @@ export function speakerReference(value: unknown, kind: "msg" | "att"): value is 
 export class InferenceTurns {
   private readonly turns = new Map<string, Turn>();
   private readonly receipts = new Map<string, { reference: string; at: number }>();
-  private readonly messages = new AsyncLocalStorage<{ agentId: string; messageId: string; active: boolean }>();
+  private readonly messages = new AsyncLocalStorage<{ agentId: string; sessionKey: string; messageId: string; active: boolean }>();
 
   receipt(agentId: string, sessionKey: string, channel: string, senderId: string, reference: string): void {
     if (!speakerReference(reference, "att") || !sessionKey.startsWith(`agent:${agentId}:`)) return;
@@ -49,7 +49,7 @@ export class InferenceTurns {
 
   private reference(ctx: TurnContext): string | undefined {
     const message = this.messages.getStore();
-    if (message?.active && message.agentId === ctx.agentId && ctx.sessionKey === `agent:${ctx.agentId}:main`) {
+    if (message?.active && message.agentId === ctx.agentId && ctx.sessionKey === message.sessionKey) {
       return message.messageId;
     }
     const key = JSON.stringify([ctx.agentId, ctx.sessionKey, ctx.channel ?? ctx.messageProvider, ctx.senderId]);
@@ -104,8 +104,11 @@ export class InferenceTurns {
   }
 
   /** Only the plugin's verified kernel DM adapter may establish this scope. */
-  async withMessage<T>(agentId: string, messageId: string, dispatch: () => Promise<T>): Promise<T> {
-    const scope = { agentId, messageId, active: speakerReference(messageId, "msg") };
+  async withMessage<T>(
+    agentId: string, messageId: string, dispatch: () => Promise<T>, sessionKey = `agent:${agentId}:main`,
+  ): Promise<T> {
+    const scope = { agentId, sessionKey, messageId,
+      active: sessionKey.startsWith(`agent:${agentId}:`) && speakerReference(messageId, "msg") };
     try {
       return await this.messages.run(scope, dispatch);
     } finally {
