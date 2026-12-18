@@ -126,6 +126,31 @@ from initiating later accepts.
 
 ## Live grant introspection
 
+### Internal GitHub token cache
+
+`src/github-auth.ts` exports `AgentGithubAuth`, separate from
+`AgentInferenceAuth`. Internal consumers call `credential(agentId, request)`
+with `scope` (`github:read` or `github:write`), `grantId`, `ownerDid` and
+`audienceDid` from live kernel grant metadata. It signs the versioned GitHub
+selection challenge and requests a self-context token from
+`POST /auth/api/apps/token`; configured `actAs` is never sent as a human
+principal or acting-as header. The kernel validates consent, live capability,
+owner, credential audience, pin and employee/org binding.
+
+Entries are memory-only and isolated by agent identity, acting context,
+scope and exact grant binding. Concurrent mint calls coalesce; renewal begins
+60 seconds before expiry. The earlier of JWT expiry and response TTL bounds
+reuse. `forget(agentId)` / `clear()` invalidate pending mints as well as cached
+tokens; identity rotation invalidates reuse automatically. A late rejected
+token does not evict a newer one. Refresh refusals fail closed with value-free
+diagnostics; response bodies and underlying signer/transport errors are not
+exposed. The cache does not renew grants or consent.
+
+This is a cache API, not ordinary-turn command delivery. No tool, exec hook,
+environment variable, gh/git configuration, file or credential helper is
+populated. The private invocation-bound wrapper is a separate kernel/plugin
+integration; do not place returned credentials in model-visible parameters.
+
 Call `imajin_whoami` with `{}` to read the authenticated agent DID and its live
 grants in one tool call. Pass `{ "scope": "corpus:" }` to return only matching
 capabilities (prefix match, not a separate grant). Results are available as both
