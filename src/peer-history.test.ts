@@ -105,7 +105,7 @@ describe("kernel peer history", () => {
     const newestOnly = fixture([row(3)]);
     const budget = (await newestOnly.run()).length;
     const text = await f.run({ historyMaxChars: budget });
-    expect(text.length).toBe(budget);
+    expect(text).toHaveLength(budget);
     expect(records(text).map((record) => record.text)).toEqual(["message 3"]);
     expect(await f.run({ historyMaxChars: budget - 1 })).toBe("");
   });
