@@ -65,7 +65,7 @@ function graphqlApiMutation(args: string[]): Mutation | undefined {
   return graphqlMutation(query);
 }
 
-/** Protected curl endpoints require understood options before a read can pass. */
+/** Protected raw-HTTP endpoints require understood options before a read can pass. */
 function curlMutation(args: string[]): Mutation | undefined {
   const merge = args.some((arg) => /\/pulls\/\d+\/merge(?:[?#]|$)/.test(arg));
   const graph = args.some(isGraphqlEndpoint);
