@@ -211,6 +211,12 @@ describe("curl/raw HTTP wake merge gate (#149)", () => {
     it.each([
       { url: merge, method: "PUT" },
       { url: `${api}/graphql`, method: "POST", body: JSON.stringify({ query: query() }) },
+      { url: merge },
+      { url: merge, method: "GET", headers: { "X-HTTP-Method-Override": "PUT" } },
+      { url: `${api}/graphql`, method: "POST", body: { query: query() } },
+      { url: `${api}/graphql`, method: "POST", body: "query=mut%61tion{x}" },
+      { url: merge, method: "PUT", timeout: 10 },
+      { code: `fetch("${merge}", {method: "PUT"})` },
     ])("refuses generic HTTP tool mutations: $url", async (params) => {
       const { source, block } = await fixture();
       source.pullRequest.mockClear();
@@ -362,6 +368,18 @@ describe("curl/raw HTTP wake merge gate (#149)", () => {
     const gate = (command: string) => gateDecisionMutation(exec(command), undefined, source, "/usr/bin/gh");
     expect(await gate(gh)).toBeUndefined();
     expect(await gate(curl)).toBeUndefined();
+    expect(source.pullRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { url: merge, method: "GET" },
+    { url: merge, method: "HEAD" },
+    { url: `${api}/graphql`, method: "POST", body: '{"query":"query { viewer { login } }"}' },
+    { url: `${api}/repos/fixture/repo/pulls/101`, method: "GET" },
+  ])("leaves literal read-only HTTP tools alone: $url", async (params) => {
+    const { source } = gradingFixture();
+    expect(await gateDecisionMutation({ toolName: "http_request", params }, undefined, source, "/usr/bin/gh"))
+      .toBeUndefined();
     expect(source.pullRequest).not.toHaveBeenCalled();
   });
 
