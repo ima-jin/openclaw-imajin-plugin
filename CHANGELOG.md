@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Peer-session kernel history hydration (#233) is in progress.
 - **Owner admission recovery (#237).** Gateway-token and paired TUI operators
   are admitted on webchat as the configured acting owner without the browser-only
   Control UI marker or a kernel membership call. Channel senders remain fail-closed;
