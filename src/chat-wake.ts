@@ -9,6 +9,7 @@ import { validateDid } from "./client.js";
 import { NotificationDedupStore } from "./notification-state-store.js";
 import type { WsNotificationsConfig } from "./notification-injector.js";
 import type { NotificationFrame } from "./ws-service.js";
+import { PeerBudgets, PeerToolGate, PEER_PAUSE_NOTE, peerSessionKey, peerSettings, untrustedPeerText } from "./peer-boundaries.js";
 
 interface ReplyPayload { text?: string; mediaUrl?: string; mediaUrls?: string[] }
 interface DispatchParams {
@@ -32,7 +33,7 @@ interface ChatWakeApi {
 interface InboundAddress {
   messageId?: string; senderId?: string; sessionKey?: string; channelId?: string;
 }
-interface DmAddress { sender: string; conversation: string; name: string }
+interface DmAddress { sender: string; conversation: string; name: string; group: boolean }
 
 function textOf(message: ChatMessage): string | undefined {
   if (message.contentType !== "text") return undefined;
@@ -44,11 +45,13 @@ function notificationAddress(frame: NotificationFrame, agentDid: string): DmAddr
   const data = frame.data;
   const sender = data?.senderDid;
   const conversation = data?.conversationDid;
-  if (frame.scope !== "chat:message" || !frame.id || data?.type !== "dm" ||
+  if (frame.scope !== "chat:message" || !frame.id || !["dm", "group"].includes(String(data?.type)) ||
       typeof sender !== "string" || !validateDid(sender) ||
-      typeof conversation !== "string" || conversation !== dmDid(agentDid, sender) ||
+      typeof conversation !== "string" || !validateDid(conversation) ||
+      (data?.type === "dm" && conversation !== dmDid(agentDid, sender)) ||
       !Number.isFinite(Date.parse(frame.createdAt)) || typeof frame.body !== "string") return;
-  return { sender, conversation, name: typeof data?.senderName === "string" ? data.senderName.slice(0, 256) : sender };
+  return { sender, conversation, name: typeof data?.senderName === "string" ? data.senderName.slice(0, 256) : sender,
+    group: data?.type === "group" };
 }
 
 export function createChatWakeHandler(
@@ -57,24 +60,36 @@ export function createChatWakeHandler(
   deps: {
     agentId: string; agentDid: string;
     isController: (agentDid: string, did: string) => Promise<boolean>;
+    senderType: (did: string) => Promise<"agent" | "human">;
     chat: Pick<ImajinChat, "getMessages" | "sendMessage">;
     sendFrame: (frame: unknown) => void;
-    withPromptingMessage?: (messageId: string, dispatch: () => Promise<unknown>) => Promise<unknown>;
+    withPromptingMessage?: (messageId: string, dispatch: () => Promise<unknown>, sessionKey: string) => Promise<unknown>;
   },
 ) {
   const sessionKey = `agent:${deps.agentId}:main`;
   const dedup = new NotificationDedupStore(config.stateDir ? join(config.stateDir, "chat-wake-dedup.json") : undefined);
-  const ready = dedup.load();
+  const budgets = new PeerBudgets(config.peer ?? {}, config.stateDir ? join(config.stateDir, "peer-budgets.json") : undefined);
+  const ready = Promise.all([dedup.load(), budgets.load()]);
+  // Attach a handler immediately; a corrupt counter file must fail closed,
+  // not become an unhandled rejection before the first peer message.
+  void ready.catch(() => {});
+  const limits = peerSettings(config.peer);
   let disposed = false;
   let queue = Promise.resolve();
   let admitted: InboundAddress | undefined;
+  const peerGate = new PeerToolGate(deps.agentId, async (turn, text) => {
+    if (disposed) return;
+    await deps.chat.sendMessage(turn.conversation, text, {
+      recipientDid: turn.sender, replyToMessageId: turn.messageId, onBehalfOf: "self",
+    });
+  });
 
   // The payload is only a preview. Match a persisted message, not notification
   // text supplied as instructions. Paginate past messages newer than this push.
   async function resolveMessage(frame: NotificationFrame, sender: string, conversation: string) {
     let before: string | undefined;
     for (let page = 0; page < 5 && !disposed; page++) {
-      const result = await deps.chat.getMessages(conversation, { limit: 20, before });
+      const result = await deps.chat.getMessages(conversation, { limit: 20, before, onBehalfOf: "self" });
       const candidates = result.messages.filter((message) =>
         message.conversationDid === conversation && message.fromDid === sender &&
         !!message.id && Number.isFinite(Date.parse(message.createdAt)) &&
@@ -98,40 +113,84 @@ export function createChatWakeHandler(
     });
   }
 
+  async function admitPeer(message: ChatMessage, address: DmAddress, current: Record<string, unknown>): Promise<boolean> {
+    const hooks = current.hooks as { allowedSessionKeyPrefixes?: unknown } | undefined;
+    const prefixes = hooks?.allowedSessionKeyPrefixes;
+    const key = peerSessionKey(deps.agentId, address.conversation);
+    if (!Array.isArray(prefixes) || !prefixes.some((prefix) =>
+      typeof prefix === "string" && prefix.length > 0 && key.startsWith(prefix))) {
+      throw new Error("Peer session prefix not admitted by hooks configuration");
+    }
+    const result = await budgets.admit(address.conversation);
+    if (result === "allow") return true;
+    console.info("[imajin-chat] peer wake dropped: conversation exchange cap");
+    if (result === "note") await deliver(message, address, { text: PEER_PAUSE_NOTE }, { kind: "final" });
+    return false;
+  }
+
+  async function prepareTurn(message: ChatMessage, address: DmAddress) {
+    // Delegated composition carries only chat authority, even when fromDid is
+    // a controller. Use persisted attribution, never notification owner claims.
+    const directComposition = message.composedBy == null || message.composedBy === message.fromDid;
+    const commandAuthorized = directComposition && await deps.isController(deps.agentDid, message.fromDid);
+    // A delegated bot cannot launder its text through a controller's DID.
+    const author = directComposition ? message.fromDid : message.composedBy!;
+    const peer = !commandAuthorized && await deps.senderType(author) === "agent";
+    if (disposed) throw new Error("DM adapter retired");
+    const current = api.runtime?.config?.current?.() ?? api.config ?? {};
+    if (peer) {
+      if (!await admitPeer(message, address, current)) return;
+    } else {
+      await budgets.human(address.conversation);
+    }
+    if (disposed) throw new Error("DM adapter retired");
+    const selectedKey = peer ? peerSessionKey(deps.agentId, address.conversation) : sessionKey;
+    const text = peer ? untrustedPeerText(author, textOf(message)!) : textOf(message)!;
+    return { peer, author, selectedKey, text, commandAuthorized, current };
+  }
+
   async function dispatch(message: ChatMessage, address: DmAddress) {
     const reply = api.runtime?.channel?.reply;
     if (!reply?.finalizeInboundContext || !reply.dispatchReplyWithBufferedBlockDispatcher) {
       throw new Error("OpenClaw inbound reply runtime unavailable");
     }
-    const text = textOf(message)!;
-    // Delegated composition carries only chat authority, even when fromDid is
-    // a controller. Use persisted attribution, never notification owner claims.
-    const directComposition = message.composedBy == null || message.composedBy === message.fromDid;
-    const commandAuthorized = directComposition && await deps.isController(deps.agentDid, message.fromDid);
-    if (disposed) throw new Error("DM adapter retired");
+    const turn = await prepareTurn(message, address);
+    if (!turn) return;
+    const { peer, author, selectedKey, text, commandAuthorized, current } = turn;
     const ctx = reply.finalizeInboundContext({
-      Body: text, BodyForAgent: text, RawBody: text, CommandBody: text, BodyForCommands: text,
-      SessionKey: sessionKey, AgentId: deps.agentId,
+      Body: text, BodyForAgent: text, RawBody: text,
+      CommandBody: peer ? "" : text, BodyForCommands: peer ? "" : text,
+      SessionKey: selectedKey, AgentId: deps.agentId,
       From: address.sender, To: address.conversation,
-      SenderId: message.fromDid, SenderName: address.name, ConversationLabel: address.conversation,
+      SenderId: message.fromDid, SenderName: peer ? author : address.name, ConversationLabel: address.conversation,
       Provider: "imajin", Surface: "imajin", OriginatingChannel: "imajin",
       OriginatingTo: address.conversation, AccountId: deps.agentId,
-      ChatType: "direct", MessageSid: message.id, Timestamp: Date.parse(message.createdAt),
+      ChatType: address.group ? "group" : "direct", MessageSid: message.id, Timestamp: Date.parse(message.createdAt),
       CommandSource: "text", CommandAuthorized: commandAuthorized,
     });
-    admitted = { channelId: "imajin", sessionKey, senderId: message.fromDid, messageId: message.id };
+    admitted = { channelId: "imajin", sessionKey: selectedKey, senderId: message.fromDid, messageId: message.id };
     let deliveryFailed = false;
     try {
+      if (peer) peerGate.bind(address.conversation, address.sender, message.id);
+      // Core resetByType only accepts direct/group/thread, not arbitrary
+      // prefixes. Pass a peer-only config snapshot to its normal dispatcher:
+      // idle resets archive prior history without mutating operator/main config.
+      const session = (current.session ?? {}) as Record<string, unknown>;
+      const cfg = peer ? { ...current, session: { ...session,
+        resetByChannel: { ...(session.resetByChannel as Record<string, unknown>),
+          imajin: { mode: "idle", idleMinutes: limits.idleMinutes } },
+      } } : current;
       const invoke = () => reply.dispatchReplyWithBufferedBlockDispatcher({
-        ctx, cfg: api.runtime?.config?.current?.() ?? api.config ?? {},
+        ctx, cfg,
         dispatcherOptions: {
           deliver: (payload, info) => deliver(message, address, payload, info),
           onError() { deliveryFailed = true; },
         },
       });
-      await (deps.withPromptingMessage ? deps.withPromptingMessage(message.id, invoke) : invoke());
+      await (deps.withPromptingMessage ? deps.withPromptingMessage(message.id, invoke, selectedKey) : invoke());
     } finally {
       admitted = undefined;
+      if (peer) peerGate.release(selectedKey);
     }
     if (disposed || deliveryFailed) throw new Error("DM dispatch did not complete");
   }
@@ -158,6 +217,7 @@ export function createChatWakeHandler(
   }
 
   return {
+    beforeToolCall: peerGate.beforeToolCall.bind(peerGate),
     /** Only an actively verified DM may pass the org channel admission hook. */
     admits(ctx: InboundAddress): boolean {
       return !disposed && !!admitted && Object.entries(admitted).every(([key, value]) =>
@@ -168,6 +228,6 @@ export function createChatWakeHandler(
       queue = next.catch(() => { console.warn("[imajin-chat] DM delivery unavailable"); });
       return queue;
     },
-    dispose() { disposed = true; admitted = undefined; },
+    dispose() { disposed = true; admitted = undefined; peerGate.dispose(); },
   };
 }

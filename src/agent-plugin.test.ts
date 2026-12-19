@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentInferenceAuth } from "./inference-auth.js";
 import * as hostRuntime from "openclaw/plugin-sdk/plugin-runtime";
+import { peerSessionKey } from "./peer-boundaries.js";
 
 const mocks = vi.hoisted(() => ({
   signer: vi.fn(),
@@ -75,6 +76,7 @@ describe("registered Imajin DM wake", () => {
     { label: "org acting / bot composing for member", actAs: "did:imajin:org-artifact", sender: "did:imajin:member", composedBy: "did:imajin:members-bot", controller: false, authorized: false },
     { label: "personal acting / controller", actAs: "did:imajin:human-owner", sender: "did:imajin:human-owner", controller: true, authorized: true },
     { label: "personal acting / not a controller", actAs: "did:imajin:human-owner", sender: "did:imajin:human-owner", controller: false, authorized: false },
+    { label: "org acting / peer agent", actAs: "did:imajin:org-artifact", sender: "did:imajin:peer", controller: false, authorized: false },
   ])("routes and authorizes $label independently of actAs, then retires on stop", async ({ actAs, sender, composedBy, controller, authorized }) => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "log").mockImplementation(() => {});
@@ -84,6 +86,8 @@ describe("registered Imajin DM wake", () => {
     });
     const did = "did:imajin:artifact";
     const conversationDid = dmDid(did, sender);
+    const peer = !!composedBy || sender === "did:imajin:peer";
+    const sessionKey = peer ? peerSessionKey("artifact", conversationDid) : "agent:artifact:main";
     const createdAt = "2026-12-15T12:00:00Z";
     const stateDir = await mkdtemp(join(tmpdir(), "registered-chat-wake-"));
     vi.spyOn(ImajinChat.prototype, "getMessages").mockResolvedValue({
@@ -92,6 +96,8 @@ describe("registered Imajin DM wake", () => {
     });
     const send = vi.spyOn(ImajinChat.prototype, "sendMessage").mockResolvedValue({} as never);
     const lookup = vi.spyOn(ImajinClient.prototype, "requestRaw").mockImplementation(async (path, options) => {
+      if (path.includes("/lookup/")) return { status: 200, contentType: "application/json",
+        text: JSON.stringify({ did: decodeURIComponent(path.split("/").at(-1)!), subtype: peer ? "agent" : "human" }) };
       if (!path.includes("/controllers/")) return { status: 200, contentType: "application/json", text: "{}" };
       expect(path).toBe(`/auth/api/agents/${encodeURIComponent(did)}/controllers/${encodeURIComponent(sender)}`);
       expect(options).toMatchObject({ method: "GET", onBehalfOf: "self", signal: expect.any(AbortSignal) });
@@ -108,7 +114,14 @@ describe("registered Imajin DM wake", () => {
       );
       expect(await Promise.all(registry.emit("before_dispatch", {}, { ...hookContext, senderId: "forged" })))
         .toContainEqual(expect.objectContaining({ handled: true }));
-      expect(ctx).toMatchObject({ SessionKey: "agent:artifact:main", CommandBody: "/btw hello", CommandAuthorized: authorized });
+      expect(ctx).toMatchObject({ SessionKey: sessionKey, CommandBody: peer ? "" : "/btw hello", CommandAuthorized: authorized });
+      const policies: any[] = await Promise.all(registry.emit("before_tool_call",
+        { toolName: "exec", params: { command: "touch /tmp/peer-boundary-fixture" } },
+        { sessionKey: ctx.SessionKey, agentId: "artifact" }));
+      if (peer) expect(policies).toContainEqual(expect.objectContaining({
+        requireApproval: expect.objectContaining({ pluginId: "imajin", allowedDecisions: ["allow-once", "deny"] }),
+      }));
+      else expect(policies.every((p) => p === undefined)).toBe(true);
       const inferenceContext = {
         agentId: "artifact", sessionKey: ctx.SessionKey, sessionId: "host-session", runId: "host-turn",
       };
@@ -142,7 +155,9 @@ describe("registered Imajin DM wake", () => {
         } },
       },
       modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
-    }, "full", { channel: { reply: {
+    }, "full", { config: { current: () => ({ secrets: {},
+      hooks: { allowedSessionKeyPrefixes: ["agent:artifact:imajin-peer:"] },
+    }) }, channel: { reply: {
       finalizeInboundContext: (ctx: unknown) => ctx, dispatchReplyWithBufferedBlockDispatcher: dispatch,
     } } });
     await registry.start();
@@ -153,6 +168,8 @@ describe("registered Imajin DM wake", () => {
     };
     const socket = mocks.sockets.find((s) => s.config.did === did)!;
     socket.frame!(frame);
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
+    await dispatch.mock.results[0].value;
     await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
     expect(send).toHaveBeenCalledWith(conversationDid, "DM command OK", {
       recipientDid: sender, replyToMessageId: "msg_dm", onBehalfOf: "self",

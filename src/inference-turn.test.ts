@@ -10,6 +10,18 @@ const expected = { "X-Imajin-Session": ctx.sessionKey, "X-Imajin-Turn": event.ru
 afterEach(() => vi.useRealTimers());
 
 describe("inference turn attribution", () => {
+  it("binds a verified peer message only to its exact session, never main or another conversation", async () => {
+    const turns = new InferenceTurns();
+    const peer = "agent:artifact:imajin-peer:did:imajin:dm:one";
+    await turns.withMessage("artifact", "msg_peer", async () => {
+      turns.input(event, { ...ctx, sessionKey: peer });
+      expect(turns.headers("artifact", event.sessionId)["X-Imajin-Speaker-Reference"]).toBe("msg_peer");
+      for (const sessionKey of [ctx.sessionKey, "agent:artifact:imajin-peer:did:imajin:dm:two"]) {
+        turns.input({ ...event, runId: sessionKey }, { ...ctx, sessionKey });
+        expect(turns.headers("artifact", event.sessionId)["X-Imajin-Speaker-Reference"]).toBeUndefined();
+      }
+    }, peer);
+  });
   it("joins only the same calling agent and host session, never guessing missing context", () => {
     const turns = new InferenceTurns();
     turns.input(event, ctx);

@@ -36,6 +36,7 @@ import { registerImajinMemory, type MemoryEmbeddingChoice } from "./memory-embed
 import { registerWakeSealCli } from "./wake-seal.js";
 import { AgentGithubAuth } from "./github-auth.js";
 import { createGithubChannel, type GithubLocalChannelConfig } from "./github-channel.js";
+import { createPeerSenderLookup } from "./peer-sender.js";
 
 interface AgentToolContext extends CardContext {
   runId?: string;
@@ -225,12 +226,16 @@ export function registerAgentPlugin(api: any, config: {
       senders.set(agentId, injector.reportWake);
       const chat = createChatWakeHandler(api, notifications, {
         agentId, agentDid: identity.config.did,
-        withPromptingMessage: (messageId, dispatch) => runtime.inferenceTurns.withMessage(agentId, messageId, dispatch),
+        withPromptingMessage: (messageId, dispatch, sessionKey) =>
+          runtime.inferenceTurns.withMessage(agentId, messageId, dispatch, sessionKey),
         isController: createControllerLookup(identity.client),
+        senderType: createPeerSenderLookup(identity.client),
         chat: new ImajinChat(identity.client, identity.config.did),
         sendFrame: (frame) => ws.send(frame),
       });
       chatHandlers.set(agentId, chat);
+      agentOn("before_tool_call", (event, ctx) => chat.beforeToolCall(event, ctx),
+        { name: `imajin-peer:${agentId}:tools` });
       agentLifecycle.add(() => { chat.dispose(); chatHandlers.delete(agentId); });
       const requests = createConnectionRequestService({
         client: identity.client, agentDid: identity.config.did,
@@ -398,6 +403,7 @@ export function registerAgentPlugin(api: any, config: {
   api.registerTool((ctx: AgentToolContext) => PluginServiceRuntime.owner()?.agentTools?.(ctx) ?? null,
     { names: [...AGENT_TOOL_NAMES] });
   for (const agentId of Object.keys(config.agents ?? {})) {
+    runtime.registerHook(api, "before_tool_call", `imajin-peer:${agentId}:tools`, 100);
     for (const hook of [...WAKE_RUNTIME_HOOKS, "agent_end"]) {
       runtime.registerHook(api, hook, `imajin-agent:${agentId}:${hook}`);
     }
