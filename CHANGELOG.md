@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Owner admission recovery tracked in #237.
 - **Control UI operator admission (#219).** Tailscale and trusted-proxy sessions bind to the gateway-validated device or verified policy identity without a device token; synthetic/runtime/tool callers and stale authority remain refused.
 - **Stable identity refresh (#202).** Revalidating unchanged sealed keys keeps
   the existing identity generation, bound tools, catalog, session and socket
