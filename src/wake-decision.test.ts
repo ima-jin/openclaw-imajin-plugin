@@ -118,6 +118,26 @@ describe("decision ticket grading authority (#101)", () => {
     expect(await approve()).toMatchObject({ block: true });
   });
 
+  it.each([false, true])("refuses raw HTTP through the delegated hook with resolved grading=%s", async (resolved) => {
+    const { router, spawn, source } = gradingRouter();
+    if (resolved) router.beforeModelResolve({ prompt: await spawn() }, child);
+    else router.onSubagentSpawned({ childSessionKey: child.sessionKey }, { requesterSessionKey: parent.sessionKey });
+    source.pullRequest.mockClear();
+    for (const command of [
+      "curl -X PUT https://api.github.com/repos/fixture/repo/pulls/101/merge",
+      "wget --method=PUT https://api.github.com/repos/fixture/repo/pulls/101/merge",
+      `curl https://api.github.com/graphql --json '{"query":"mutation { a: enqueuePullRequest(input: {pullRequestId: \\"PR_fixture101\\"}) {clientMutationId} }"}'`,
+      `gh pr merge ${GRADING_PR_URL} --squash`,
+    ]) {
+      expect(await router.beforeToolCall({ toolName: "exec", params: { command } }, child))
+        .toMatchObject({ block: true });
+    }
+    expect(await router.beforeToolCall({ toolName: "exec", params: {
+      command: "curl -X GET https://api.github.com/repos/fixture/repo/pulls/101/merge",
+    } }, child)).toBeUndefined();
+    expect(source.pullRequest).not.toHaveBeenCalled();
+  });
+
   it("blocks a stripped ticket prompt and refuses replay into a second child", async () => {
     const { router, spawn, approve } = gradingRouter();
     const task = await spawn();

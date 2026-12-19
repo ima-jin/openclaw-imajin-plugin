@@ -65,35 +65,66 @@ function graphqlApiMutation(args: string[]): Mutation | undefined {
   return graphqlMutation(query);
 }
 
-/** Protected curl endpoints require understood options before a read can pass. */
-function curlMutation(args: string[]): Mutation | undefined {
-  const merge = args.some((arg) => /\/pulls\/\d+\/merge(?:[?#]|$)/.test(arg));
-  const graph = args.some(isGraphqlEndpoint);
+/** Protected raw-HTTP endpoints require understood options before a read can pass. */
+function rawHttpMutation(args: string[]): Mutation | undefined {
+  const endpoints = args.map(httpText);
+  const merge = endpoints.some(isHttpMergeEndpoint);
+  const graph = endpoints.some(isGraphqlEndpoint);
   if (!merge && !graph) return;
-  const options = curlOptions(args);
-  if (!options || (merge && options.method === "PUT") || (graph && options.unsafeBody)) {
+  const options = rawHttpOptions(args);
+  const unsafeQuery = endpoints.some((arg) => isGraphqlEndpoint(arg) && /\b(?:mutation|subscription)\b/i.test(arg));
+  if (!options || (merge && options.method === "PUT") || (graph && (options.unsafeBody || unsafeQuery))) {
     return { approve: false, body: "" };
   }
 }
 
-function curlOptions(args: string[]): { method?: string; unsafeBody: boolean } | undefined {
+/** Normalize literal URL encoding only; never execute scripts or inspect body files. */
+function httpText(text: string): string {
+  try {
+    return decodeURIComponent(text.replaceAll("+", " "));
+  } catch {
+    return text;
+  }
+}
+
+function isHttpMergeEndpoint(text: string): boolean {
+  return /\/repos\/[^/\s]+\/[^/\s]+\/pulls\/\d+\/merge(?:[?#"'\\\s)]|$)/.test(text);
+}
+
+function rawHttpTarget(text: string): boolean {
+  const decoded = httpText(text);
+  return isHttpMergeEndpoint(decoded) || /\/graphql(?:[?#"'\\\s)]|$)/.test(decoded)
+    || /\b(?:mergePullRequest|enqueuePullRequest)\b/.test(decoded);
+}
+
+function rawHttpOptions(args: string[]): { method?: string; unsafeBody: boolean } | undefined {
   const options: { method?: string; unsafeBody: boolean } = { unsafeBody: false };
-  const booleans = new Set(["-s", "--silent", "-S", "--show-error", "-f", "--fail"]);
+  const wget = /(?:^|\/)wget$/.test(args[0]);
+  const booleans = new Set(wget ? ["-q", "--quiet", "--no-verbose"]
+    : ["-s", "--silent", "-S", "--show-error", "-f", "--fail"]);
   for (let i = 1; i < args.length; i++) {
     const arg = args[i];
     if (!arg.startsWith("-") || booleans.has(arg)) continue;
-    const option = curlOption(arg);
+    const option = wget ? wgetOption(arg) : curlOption(arg);
     // No clustering, abbreviations, configs, uploads or future flags on protected endpoints.
     if (!option) return;
     const value = option.value ?? args[++i];
     if (value === undefined) return;
-    if (["--request", "-X"].includes(option.name)) options.method = value;
+    if (["--request", "-X", "--method"].includes(option.name)) options.method = value;
     else {
       const payload = curlBody(option.name, value);
       options.unsafeBody ||= payload === null || /\b(?:mutation|subscription)\b/i.test(curlDocument(payload));
     }
   }
   return options;
+}
+
+function wgetOption(arg: string): { name: string; value?: string } | undefined {
+  const [name, ...value] = arg.split("=");
+  if (["--method", "--body-data", "--post-data"].includes(name)) {
+    return { name, value: value.length ? value.join("=") : undefined };
+  }
+  // File bodies and every other option are opaque, just as for curl.
 }
 
 function curlOption(arg: string): { name: string; value?: string } | undefined {
@@ -112,7 +143,8 @@ function curlBody(option: string, payload: string | undefined): string | null {
   // Never read local files to decide authority. Literal-only options do not expand @.
   if (option !== "--data-raw" && option !== "--form-string"
     && (payload.startsWith("@") || curlFileField(option, payload))) return null;
-  if (!["-d", "--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode"].includes(option)) return payload;
+  if (!["-d", "--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode",
+    "--body-data", "--post-data"].includes(option)) return payload;
   try {
     return decodeURIComponent(payload.replaceAll("+", " "));
   } catch {
@@ -141,7 +173,7 @@ function cliMutation(event: WakeToolEvent, cliPath: string): Mutation | undefine
   const args = mutationWords(event, cliPath);
   if (args === undefined) return;
   if (args === null) return unparseable();
-  if (/(?:^|\/)curl$/.test(args[0])) return curlMutation(args);
+  if (/(?:^|\/)(?:curl|wget)$/.test(args[0])) return rawHttpMutation(args);
   if ((args[1] === "pr" && ["view", "diff", "checks"].includes(args[2]))
     || (args[1] === "issue" && args[2] === "view")) return;
   if (args[1] !== "api" && !(args[1] === "pr" && ["merge", "review"].includes(args[2]))) return unparseable();
@@ -155,11 +187,11 @@ function cliMutation(event: WakeToolEvent, cliPath: string): Mutation | undefine
 function mutationWords(event: WakeToolEvent, cliPath: string): string[] | null | undefined {
   const command = event.params.command;
   if (typeof command !== "string") return;
-  const sensitive = /\bcurl\b/.test(command)
+  const sensitive = /\b(?:curl|wget)\b/.test(command) || rawHttpTarget(command)
     || ((/\bgh\b/.test(command) || command.includes(cliPath)) && /\b(?:merge|review|api)\b/.test(command));
   if (!sensitive) return;
   const args = words(command);
-  if (!args || (!["gh", cliPath].includes(args[0]) && !/(?:^|\/)curl$/.test(args[0])) || event.params.env !== undefined) {
+  if (!args || (!["gh", cliPath].includes(args[0]) && !/(?:^|\/)(?:curl|wget)$/.test(args[0])) || event.params.env !== undefined) {
     return null;
   }
   return args;
@@ -252,6 +284,16 @@ function directMutation(event: WakeToolEvent, args: string[], approve: boolean):
   };
 }
 
+function httpToolMutation(params: Record<string, unknown>, serialized: string): Mutation | undefined {
+  if (!rawHttpTarget(serialized)) return;
+  // Only literal requests with understood fields can establish read-only parity.
+  if (typeof params.url !== "string" || typeof params.method !== "string" || !rawHttpTarget(params.url)
+    || Object.keys(params).some((key) => !["url", "method", "body"].includes(key))
+    || Object.values(params).some((value) => typeof value !== "string")) return unparseable();
+  return rawHttpMutation(["curl", params.url, "--request", params.method,
+    ...(typeof params.body === "string" ? ["--data", params.body] : [])]);
+}
+
 function mcpMutation(event: WakeToolEvent): Mutation | undefined {
   const name = event.toolName.toLowerCase();
   const params = event.params;
@@ -261,7 +303,7 @@ function mcpMutation(event: WakeToolEvent): Mutation | undefined {
   const merge = /merge.*pull.?request|enqueue/.test(name)
     || (/pull.?request/.test(name) && /^(?:merge|enqueue)$/i.test(String(params.method ?? params.action)));
   const graph = /enqueuePullRequest|mergePullRequest|addPullRequestReview/.test(serialized);
-  if (!approve && !merge && !graph) return;
+  if (!approve && !merge && !graph) return httpToolMutation(params, serialized);
   if (merge) return { approve: false, body: "" };
   if (graph) return graphqlMutation(params.query);
   const target = validatedWakePrUrl(params.pullRequestUrl ?? params.url)
