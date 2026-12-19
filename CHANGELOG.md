@@ -1,7 +1,10 @@
 # Changelog
 
 ## Unreleased
-- Peer-session kernel history hydration (#233) is in progress.
+- **Peer-session kernel history (#233).** Each admitted peer wake rebuilds bounded,
+  provenance-labeled untrusted context from only its conversation, as the agent.
+  Fresh/idle-reset sessions retain continuity without transcript reads; failed
+  hydration adds a short unavailable note without blocking the verified wake.
 - **Control UI operator admission (#219).** Tailscale and trusted-proxy sessions bind to the gateway-validated device or verified policy identity without a device token; synthetic/runtime/tool callers and stale authority remain refused.
 - **Stable identity refresh (#202).** Revalidating unchanged sealed keys keeps
   the existing identity generation, bound tools, catalog, session and socket

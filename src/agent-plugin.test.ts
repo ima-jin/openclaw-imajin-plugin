@@ -77,6 +77,7 @@ describe("registered Imajin DM wake", () => {
     { label: "personal acting / controller", actAs: "did:imajin:human-owner", sender: "did:imajin:human-owner", controller: true, authorized: true },
     { label: "personal acting / not a controller", actAs: "did:imajin:human-owner", sender: "did:imajin:human-owner", controller: false, authorized: false },
     { label: "org acting / peer agent", actAs: "did:imajin:org-artifact", sender: "did:imajin:peer", controller: false, authorized: false },
+    { label: "personal acting / peer agent", actAs: "did:imajin:human-owner", sender: "did:imajin:peer", controller: false, authorized: false },
   ])("routes and authorizes $label independently of actAs, then retires on stop", async ({ actAs, sender, composedBy, controller, authorized }) => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "log").mockImplementation(() => {});
@@ -92,7 +93,12 @@ describe("registered Imajin DM wake", () => {
     const stateDir = await mkdtemp(join(tmpdir(), "registered-chat-wake-"));
     vi.spyOn(ImajinChat.prototype, "getMessages").mockResolvedValue({
       messages: [{ id: "msg_dm", conversationDid, fromDid: sender, composedBy, contentType: "text",
-        content: { type: "text", text: "/btw hello" }, createdAt }], hasMore: false,
+        content: { type: "text", text: "/btw hello" }, createdAt }, ...(peer ? [
+        { id: "history-owner", conversationDid, fromDid: actAs, contentType: "text",
+          content: "earlier acting-principal message", createdAt: "2026-12-14T12:00:00Z" },
+        { id: "history-self", conversationDid, fromDid: did, contentType: "text",
+          content: "earlier self reply", createdAt: "2026-12-14T12:01:00Z" },
+      ] : [])], hasMore: false,
     });
     const send = vi.spyOn(ImajinChat.prototype, "sendMessage").mockResolvedValue({} as never);
     const lookup = vi.spyOn(ImajinClient.prototype, "requestRaw").mockImplementation(async (path, options) => {
@@ -115,6 +121,14 @@ describe("registered Imajin DM wake", () => {
       expect(await Promise.all(registry.emit("before_dispatch", {}, { ...hookContext, senderId: "forged" })))
         .toContainEqual(expect.objectContaining({ handled: true }));
       expect(ctx).toMatchObject({ SessionKey: sessionKey, CommandBody: peer ? "" : "/btw hello", CommandAuthorized: authorized });
+      if (peer) {
+        const history = ctx.Body.split("\n").filter((line: string) => line.startsWith("{"))
+          .map((line: string) => JSON.parse(line)).slice(1);
+        expect(history).toMatchObject([
+          { senderDid: actAs, senderKind: "owner", timestamp: "2026-12-14T12:00:00Z" },
+          { senderDid: did, senderKind: "self", timestamp: "2026-12-14T12:01:00Z" },
+        ]);
+      } else expect(ctx.Body).toBe("/btw hello");
       const policies: any[] = await Promise.all(registry.emit("before_tool_call",
         { toolName: "exec", params: { command: "touch /tmp/peer-boundary-fixture" } },
         { sessionKey: ctx.SessionKey, agentId: "artifact" }));
