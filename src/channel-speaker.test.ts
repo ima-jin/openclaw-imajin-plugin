@@ -66,6 +66,47 @@ afterEach(() => vi.useRealTimers());
 describe("org channel admission before dispatch", () => {
   const refusal = { handled: true, text: expect.stringContaining("could not admit") };
 
+  it.each(["did:imajin:owner", "did:imajin:business"])(
+    "recovers token-auth TUI as %s after upgrade, even while kernel calls fail", async (actAs) => {
+      const context = { channelId: "webchat", sessionKey: "agent:bot:main", messageId: "tui-message" };
+      const scope = {
+        hasCurrentClientAuthority: vi.fn(() => true),
+        client: {
+          connect: { role: "operator", client: { id: "openclaw-tui", mode: "ui" } },
+          authPolicy: { authMethod: "token" },
+          internal: { authenticatedOperator: true },
+        },
+      };
+      const f = fixture(actAs, () => readGatewayOperator(() => scope));
+      f.lookup.mockRejectedValue(new Error("kernel unavailable"));
+      f.post.mockRejectedValue(new Error("receipt unavailable"));
+      expect(await f.admission({ senderId: "not-owner-evidence" }, context)).toBeUndefined();
+      await vi.waitFor(() => expect(f.post).toHaveBeenCalledOnce());
+      expect(f.records).toEqual([]);
+      expect(f.lookup).not.toHaveBeenCalled();
+      expect(f.auth.credential).not.toHaveBeenCalled();
+      scope.hasCurrentClientAuthority.mockReturnValue(false);
+      expect(await f.admission({}, context)).toEqual(refusal);
+    },
+  );
+
+  it.each(["did:imajin:owner", "did:imajin:business"])(
+    "keeps unlinked Telegram refused under operator authority for %s and names the real approval page", async (actAs) => {
+      const f = fixture(actAs, () => ({ assertCurrent: () => {} }));
+      f.lookup.mockResolvedValue(Response.json({ did: null, admitted: false, reason: "unknown_sender" }));
+      const decision = await f.admission({
+        channel: "telegram", ...{ senderIsOwner: true, commandAuthorized: true },
+      }, f.context);
+      expect(decision).toEqual(refusal);
+      expect(decision!.text).toContain("/auth/channel-link/<token>");
+      expect(decision!.text).toContain("private");
+      expect(decision!.text).toContain("TUI/Control UI");
+      expect(decision!.text).not.toContain("/auth/settings");
+      expect(f.lookup).toHaveBeenCalledOnce();
+      expect(f.recordSpeakerReceipt).not.toHaveBeenCalled();
+    },
+  );
+
   it("records only a kernel-issued receipt for the admitted sender and exact session", async () => {
     const f = fixture();
     f.lookup.mockResolvedValue(Response.json({ ...linked, receiptId: "att_123" }));

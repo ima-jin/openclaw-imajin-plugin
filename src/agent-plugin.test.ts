@@ -298,7 +298,7 @@ describe("registered org channel admission", () => {
 });
 
 describe("registered Control UI webchat admission", () => {
-  function setup(actAs: string, authenticated: boolean, device = true) {
+  function setup(actAs: string, authenticated: boolean, device = true, tui = false) {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "info").mockImplementation(() => {});
@@ -312,10 +312,14 @@ describe("registered Control UI webchat admission", () => {
     vi.spyOn(hostRuntime, "getPluginRuntimeGatewayRequestScope").mockImplementation(() => ({
       hasCurrentClientAuthority: current,
       client: {
-        connect: { role: "operator", ...device ? { device: { id: "control-device" } } : {} },
+        connect: {
+          role: "operator", ...device ? { device: { id: "control-device" } } : {},
+          ...tui ? { client: { id: "openclaw-tui", mode: "ui" } } : {},
+        },
         authPolicy: { authMethod: device ? "device-token" : "token" },
         internal: {
-          authenticatedControlUi: authenticated, authenticatedOperator: authenticated,
+          ...tui ? {} : { authenticatedControlUi: authenticated },
+          authenticatedOperator: authenticated,
           ...device ? { operatorDeviceTokenIdentity: { deviceId: "control-device" } } : {},
         },
       },
@@ -377,6 +381,29 @@ describe("registered Control UI webchat admission", () => {
     expect(f.wire.find((r) => r.path === "/api/loops")!.body.payload.speaker).not.toHaveProperty("deviceId");
     await f.registry.stop();
   });
+
+  it.each(["did:imajin:ryan", "did:imajin:business"])(
+    "admits the published gateway-token TUI shape as acting owner %s, not the profile", async (actAs) => {
+      const f = setup(actAs, true, false, true);
+      await f.registry.start();
+      f.wire.length = 0;
+      const results = await Promise.all(f.registry.emit("before_dispatch", {
+        channel: "webchat", ...{ did: "did:imajin:profile", actingAs: "did:imajin:claimed" },
+      }, f.context));
+      expect(results).toEqual([undefined]);
+      await vi.waitFor(() => expect(f.wire.filter((row) => row.path === "/api/loops")).toHaveLength(1));
+      const record = f.wire.find((row) => row.path === "/api/loops")!.body;
+      expect(record.payload).toMatchObject({
+        principal: actAs, speaker: { did: actAs, basis: "gateway_operator", admitted: true },
+      });
+      expect(record.payload.speaker).not.toHaveProperty("deviceId");
+      expect(f.wire.some((row) => row.path.endsWith("/speaker"))).toBe(false);
+      f.current.mockReturnValue(false);
+      expect(await Promise.all(f.registry.emit("before_dispatch", {}, f.context)))
+        .toContainEqual({ handled: true, text: expect.stringContaining("could not admit") });
+      await f.registry.stop();
+    },
+  );
 
   it.each(["unauthenticated", "missing-scope", "revoked"])("refuses %s webchat despite spoofed auth fields", async (failure) => {
     const f = setup("did:imajin:business", failure !== "unauthenticated");

@@ -26,10 +26,10 @@ The kernel's `not_member`, `removed`, `unknown_sender`, `presence_refused` and
 There is no admission cache, including for a shared group session. Adding or
 removing a member changes the next message's answer without any OpenClaw
 sender-list edit. Presence and agent identities are never admitted as speakers.
-Personal agents without an org `actAs` (or acting as their own DID) are unchanged.
+Agents without a distinct `actAs` (or acting as their own DID) are unchanged.
 Cron, heartbeat and wake runs do not enter this channel hook.
 
-### Control UI webchat: the authenticated operator is the box owner
+### TUI/Control UI webchat: the authenticated operator is the box owner
 
 For a box agent whose `actAs` differs from its own `did`, a webchat turn is
 admitted as that configured **acting owner** (personal or org DID), not the
@@ -39,16 +39,20 @@ channel-link resolver. Other channels still require its per-message answer.
 Authentication comes only from the host's in-process
 `getPluginRuntimeGatewayRequestScope` export in
 `openclaw/plugin-sdk/plugin-runtime`, not the inbound event or hook context.
-The reader requires the server-stamped `internal.authenticatedControlUi` and
-`internal.authenticatedOperator` markers, operator role, and a live
-`hasCurrentClientAuthority()` guard. A gateway-token-authenticated connection
-qualifies directly. Device-token and password authentication require the handshake-verified
+The reader requires the server-stamped `internal.authenticatedOperator` marker,
+operator role, and a live `hasCurrentClientAuthority()` guard. Control UI also
+requires `internal.authenticatedControlUi`. The TUI does **not** receive that
+browser-only marker: its handshake client must be `openclaw-tui`, mode `ui`,
+with gateway-token or paired authentication. A gateway-token-authenticated
+TUI/Control UI connection qualifies directly, over loopback or tailnet alike;
+network location alone never qualifies a caller.
+Device-token and password authentication require the handshake-verified
 `internal.operatorDeviceTokenIdentity`, matching the connection's device ID.
 Tailscale and trusted-proxy operators do not need a device token: they bind to
 the handshake's signature-validated `connect.device.id`, or, without a device,
 the server-owned `authPolicy.verifiedIdentity`. A session exposing neither is
 refused. The exact request client, auth method and available device/identity
-binding are captured and rechecked with live authority; the verified user is
+binding, client ID and mode are captured and rechecked with live authority; the verified user is
 not published as a speaker identity or substituted for the configured `actAs`.
 Synthetic/plugin/tool callers, missing evidence, unknown auth methods, revoked
 authority, invalidated connections and aborted transports do not qualify.
@@ -67,6 +71,12 @@ In the 2026.12.10 distribution, `message-handler-CA45iEQu.mjs` contains
 `captureGatewayAuthPolicy` with `verifiedIdentity: authResult.user`) and the
 authenticated session markers. `server-methods-Dn21MEqW.mjs` passes that exact
 client and live authority guard into the plugin request scope.
+The same distribution's `gateway-chat-CXv5bKk_.mjs` constructs the TUI with
+`clientName: GATEWAY_CLIENT_NAMES.TUI` and `mode: GATEWAY_CLIENT_MODES.UI`;
+`client-info-gybjKClt.mjs` defines those as `openclaw-tui` and `ui`.
+`connect-session.ts` in `message-handler-CA45iEQu.mjs` stamps
+`authenticatedOperator` for an authenticated operator but restricts
+`authenticatedControlUi` to `GATEWAY_CLIENT_IDS.CONTROL_UI`.
 In the 2026.10.9 distribution, the handshake markers and paired source are in
 `message-handler-a7VR9SDC.mjs` around lines 3141–3180; the request scope is in
 `server-methods-BgKN9CSB.mjs` around lines 189–199.
@@ -82,6 +92,53 @@ The targeted ingress hook uses `refs.runId` when the host supplies one.
 Authority and runtime identity are rechecked before publication. Receipt I/O
 does not delay admission or risk a host hook timeout; failures remain safely
 logged, as for other loop publishing.
+
+### Upgrade recovery (#237)
+
+Before moving a box pinned to `c8ef995` to this version, keep SSH available and
+confirm the host exposes `getPluginRuntimeGatewayRequestScope` with
+`hasCurrentClientAuthority()`. Hosts lacking this seam still refuse webchat:
+do not pull the admission gate onto such a host without upgrading the host
+first. The plugin never infers authority from `gateway.auth` configuration.
+
+On a supported host, an authenticated gateway-token TUI or paired operator
+can reach the configured `actAs` over webchat without a kernel speaker lookup.
+Kernel unavailability or failed receipt publication cannot lock out this
+authenticated operator surface. This is **not** a general fail-open:
+missing/revoked host authority, missing agent identity, and all unresolved
+Telegram/WhatsApp/Signal senders still refuse.
+
+After a clean pull and gateway restart, connect with `openclaw tui` using the
+existing configured gateway credential (never paste it into a transcript).
+Select the main agent and send `Reply with admission-owner-ok`; retain the
+redacted TUI transcript showing the response rather than an admission refusal.
+Repeat from the configured tailnet gateway connection if used. These are
+post-merge owner-box checks, not claims of live verification from unit tests.
+
+### Personal main-bot Telegram: kernel gap, not an owner bypass
+
+A main bot with `actAs` set to its personal owner's DID still needs a
+bot-scoped channel link and a kernel admission decision. The current
+`POST /auth/api/channel-link/agent` and speaker routes require an assigned
+**org** acting identity; a personal acting owner gets **403** even if the
+Telegram sender really owns the box. Reusing an Artifact link, changing the
+bot to act as an org, or trusting `senderIsOwner` is not a recovery path.
+
+The real approval page is **`/auth/channel-link/<token>` on the configured
+Imajin kernel**, reached through the private `url` returned by a supported
+link-token mint. It is not `/auth/settings`, and the literal `<token>` is
+not a usable URL. Refusals name this page and direct the owner to authenticated
+TUI/Control UI recovery instead of promising that org membership will repair
+a personal bot. Do not invent a link-start endpoint or put a one-time token
+in shared logs.
+
+Personal-owner link mint and owner-only channel admission are blocked on
+[ima-jin/imajin-ai#3676](https://github.com/ima-jin/imajin-ai/issues/3676),
+a native sub-issue of plugin #237. Until that kernel work lands, personal
+main-bot Telegram remains refused; the owner uses the authenticated operator
+surface. For an **org-assigned** main bot, the existing flow below applies:
+substitute that main bot's own credential/namespace and configured org
+acting identity for Artifact, never a raw personal session DID.
 
 The Telegram `dmPolicy`, group ID allowlist and mention requirement still apply
 first. They may silently drop spam/unknown chats before any kernel call, but

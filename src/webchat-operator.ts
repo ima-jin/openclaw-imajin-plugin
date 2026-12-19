@@ -18,8 +18,12 @@ function validIdentity(value: unknown): value is string {
 
 function isOperatorClient(client: GatewayClient): boolean {
   const internal = client.internal;
+  // The host stamps authenticatedControlUi only for the browser Control UI,
+  // not openclaw-tui. Client id/mode alone are never authentication evidence.
+  const tui = client.connect.client?.id === "openclaw-tui" && client.connect.client.mode === "ui"
+    && (client.authPolicy?.authMethod === "token" || PAIRED_AUTH_METHODS.has(client.authPolicy?.authMethod ?? ""));
   return client.connect.role === "operator"
-    && internal?.authenticatedControlUi === true && internal.authenticatedOperator === true
+    && (internal?.authenticatedControlUi === true || tui) && internal?.authenticatedOperator === true
     && !internal.syntheticClient && !internal.agentRuntimeIdentity && !internal.agentToolCaller;
 }
 
@@ -45,7 +49,9 @@ function operatorBinding(client: GatewayClient) {
 /**
  * Verified against openclaw@2026.10.9 and 2026.12.10:
  * plugin-sdk/plugin-runtime exports the request-scoped reader. The handshake
- * stamps internal.authenticatedControlUi/authenticatedOperator and
+ * stamps internal.authenticatedOperator for authenticated operators, but
+ * internal.authenticatedControlUi only for openclaw-control-ui, not the TUI.
+ * gateway-chat constructs openclaw-tui with mode "ui". The host also stamps
  * operatorDeviceTokenIdentity; authPolicy.authMethod is server-owned too.
  * 2026.12.10 also validates connect.device and captures the authenticated
  * Tailscale/proxy user as authPolicy.verifiedIdentity, without a device token.
@@ -57,6 +63,8 @@ export function readGatewayOperator(readScope: ScopeReader): GatewayOperator | u
     const client = scope?.client;
     if (!client || !isOperatorClient(client) || !scope?.hasCurrentClientAuthority) return;
     const method = client.authPolicy?.authMethod;
+    const clientId = client.connect.client?.id;
+    const clientMode = client.connect.client?.mode;
     const binding = operatorBinding(client);
     if (!binding) return;
     const { deviceId, verifiedIdentity } = binding;
@@ -64,6 +72,7 @@ export function readGatewayOperator(readScope: ScopeReader): GatewayOperator | u
       const current = operatorBinding(client);
       if (scope.signal?.aborted || client.connectionSignal?.aborted || client.invalidated
         || scope.client !== client || !isOperatorClient(client)
+        || client.connect.client?.id !== clientId || client.connect.client?.mode !== clientMode
         || client.authPolicy?.authMethod !== method || !current
         || current.deviceId !== deviceId || current.verifiedIdentity !== verifiedIdentity
         || !scope.hasCurrentClientAuthority!()) throw new Error("Gateway operator authority unavailable");

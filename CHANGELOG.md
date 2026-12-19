@@ -1,7 +1,11 @@
 # Changelog
 
 ## Unreleased
-- Owner admission recovery tracked in #237.
+- **Owner admission recovery (#237).** Gateway-token and paired TUI operators
+  are admitted on webchat as the configured acting owner without the browser-only
+  Control UI marker or a kernel membership call. Channel senders remain fail-closed;
+  refusals name the existing private approval page. Personal-owner Telegram linking
+  is blocked on ima-jin/imajin-ai#3676; use authenticated TUI/Control UI for recovery.
 - **Control UI operator admission (#219).** Tailscale and trusted-proxy sessions bind to the gateway-validated device or verified policy identity without a device token; synthetic/runtime/tool callers and stale authority remain refused.
 - **Stable identity refresh (#202).** Revalidating unchanged sealed keys keeps
   the existing identity generation, bound tools, catalog, session and socket

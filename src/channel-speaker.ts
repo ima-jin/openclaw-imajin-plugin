@@ -176,7 +176,12 @@ export interface ChannelIngressRefusal {
 }
 
 function refuseChannelTurn(): ChannelIngressRefusal {
-  return { handled: true, text: "This bot could not admit your message. Link your channel account and check your org membership, or contact the org operator." };
+  return {
+    handled: true,
+    text: "This bot could not admit your message. Ask the operator for this bot's private approval link "
+      + "on its Imajin kernel at /auth/channel-link/<token>, then check admission for this bot. "
+      + "Personal-owner Telegram linking needs kernel support; use authenticated TUI/Control UI for recovery.",
+  };
 }
 
 type AdmissionDeps = Pick<ChannelIngressDeps, "getIdentity" | "requiresAdmission" | "resolveSpeaker" | "signal" | "getGatewayOperator"> & {

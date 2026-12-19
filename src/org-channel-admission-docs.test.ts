@@ -4,6 +4,24 @@ import { describe, expect, it } from "vitest";
 const guide = readFileSync(new URL("../docs/org-channel-admission.md", import.meta.url), "utf8");
 
 describe("Artifact org channel setup documentation", () => {
+  it("documents token TUI recovery and warns unsupported hosts before a pull", () => {
+    for (const text of [
+      "### Upgrade recovery (#237)", "`c8ef995`", "`openclaw-tui`, mode `ui`",
+      "over loopback or tailnet alike", "Hosts lacking this seam still refuse webchat",
+      "without a kernel speaker lookup", "not** a general fail-open",
+      "Reply with admission-owner-ok", "post-merge owner-box checks",
+    ]) expect(guide).toContain(text);
+  });
+
+  it("names the real private approval page without inventing personal-owner kernel support", () => {
+    for (const text of [
+      "### Personal main-bot Telegram", "/auth/channel-link/<token>", "private `url`",
+      "personal acting owner gets **403**", "literal `<token>` is",
+      "not a usable URL", "ima-jin/imajin-ai#3676", "personal\nmain-bot Telegram remains refused",
+      "substitute that main bot's own credential/namespace",
+    ]) expect(guide).toContain(text);
+  });
+
   it("binds only the Artifact account's team group with no per-member sender allowlist", () => {
     const config = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(guide)![1]);
     const account = config.channels.telegram.accounts.artifact;
