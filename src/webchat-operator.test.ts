@@ -21,6 +21,26 @@ function fixture() {
   return scope;
 }
 
+function tuiFixture(authMethod = "token", device = false) {
+  const scope = fixture();
+  return {
+    ...scope,
+    client: {
+      ...scope.client,
+      connect: {
+        role: "operator", client: { id: "openclaw-tui", mode: "ui" },
+        ...device ? { device: { id: "paired-device" } } : {},
+      },
+      authPolicy: { authMethod },
+      // Unlike Control UI, the host does not stamp authenticatedControlUi.
+      internal: {
+        authenticatedOperator: true,
+        ...device ? { operatorDeviceTokenIdentity: { deviceId: "paired-device" } } : {},
+      },
+    },
+  };
+}
+
 function identityFixture(authMethod: string, deviceId?: string) {
   const scope = fixture();
   return {
@@ -35,6 +55,64 @@ function identityFixture(authMethod: string, deviceId?: string) {
 }
 
 afterEach(() => vi.restoreAllMocks());
+
+describe("server-authenticated TUI operator evidence (#237)", () => {
+  it.each(["token", "device-token", "password"])("admits %s without the Control UI marker", (method) => {
+    const scope = tuiFixture(method, method !== "token");
+    const operator = readGatewayOperator(() => scope)!;
+    expect(operator).toBeDefined();
+    expect(operator.deviceId).toBe(method === "token" ? undefined : "paired-device");
+    operator.assertCurrent();
+    scope.hasCurrentClientAuthority.mockReturnValue(false);
+    expect(() => operator.assertCurrent()).toThrow("authority unavailable");
+  });
+
+  it.each(["backend", "cli", "node", "", undefined])("refuses TUI with non-UI mode %s", (mode) => {
+    const scope = tuiFixture();
+    const client = { ...scope.client, connect: { ...scope.client.connect, client: { id: "openclaw-tui", mode } } };
+    expect(readGatewayOperator(() => ({ ...scope, client }))).toBeUndefined();
+  });
+
+  it.each(["gateway-client", "cli", "webchat", "", undefined])("refuses non-Control UI client id %s", (id) => {
+    const scope = tuiFixture();
+    const client = { ...scope.client, connect: { ...scope.client.connect, client: { id, mode: "ui" } } };
+    expect(readGatewayOperator(() => ({ ...scope, client }))).toBeUndefined();
+  });
+
+  it.each([
+    { authenticatedOperator: false }, { syntheticClient: true },
+    { agentRuntimeIdentity: {} }, { agentToolCaller: {} },
+  ])("refuses unauthenticated or synthetic TUI %#", (change) => {
+    const scope = tuiFixture();
+    Object.assign(scope.client.internal, change);
+    expect(readGatewayOperator(() => scope)).toBeUndefined();
+  });
+
+  it.each(["none", "unknown", "tailscale", "trusted-proxy", "device-token", "password"])(
+    "does not expand non-Control UI authentication to %s without paired evidence", (method) => {
+      expect(readGatewayOperator(() => tuiFixture(method))).toBeUndefined();
+    },
+  );
+
+  it.each(["client-id", "mode", "role", "method", "marker", "client", "signal", "connection", "invalidated"])(
+    "rechecks TUI request authority after %s changes", (change) => {
+      const scope = tuiFixture();
+      const operator = readGatewayOperator(() => scope)!;
+      expect(operator).toBeDefined();
+      if (change === "client-id") scope.client.connect.client.id = "gateway-client";
+      if (change === "mode") scope.client.connect.client.mode = "backend";
+      if (change === "role") scope.client.connect.role = "node";
+      if (change === "method") scope.client.authPolicy.authMethod = "none";
+      if (change === "marker") scope.client.internal.authenticatedOperator = false;
+      if (change === "client") scope.client = { ...scope.client };
+      const stopped = AbortSignal.abort();
+      if (change === "signal") scope.signal = stopped;
+      if (change === "connection") scope.client.connectionSignal = stopped;
+      if (change === "invalidated") scope.client.invalidated = true;
+      expect(() => operator.assertCurrent()).toThrow("authority unavailable");
+    },
+  );
+});
 
 describe("server-owned Control UI operator evidence", () => {
   it("reads a paired device and rechecks the exact live authority", () => {

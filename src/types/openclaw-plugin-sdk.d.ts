@@ -163,7 +163,7 @@ declare module "openclaw/plugin-sdk/plugin-runtime" {
     signal?: AbortSignal;
     hasCurrentClientAuthority?: () => boolean;
     client?: {
-      connect: { role?: string; device?: { id: string } };
+      connect: { role?: string; device?: { id: string }; client?: { id?: string; mode?: string } };
       authPolicy?: { authMethod?: string; verifiedIdentity?: string };
       internal?: {
         authenticatedControlUi?: boolean;
