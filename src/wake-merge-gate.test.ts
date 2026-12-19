@@ -181,6 +181,44 @@ describe("curl/raw HTTP wake merge gate (#149)", () => {
       expect(await curlGate(command)).toMatchObject({ block: true });
     });
 
+    it.each([
+      `wget --method=PUT ${merge}`,
+      `/usr/bin/wget --method PUT ${merge}`,
+      `wget --post-data='${JSON.stringify({ query: query("mergePullRequest") })}' ${api}/graphql`,
+      `wget --body-data='${JSON.stringify({ query: query("enqueuePullRequest") })}' ${api}/graphql`,
+      `wget --post-data='query=mut%61tion{mergePullRequest}' ${api}/graphql`,
+      `wget --body-data='query=%73ubscription{viewer}' ${api}/graphql`,
+      `wget --body-file=/tmp/body ${api}/graphql`,
+      `wget --post-file=/tmp/body ${api}/graphql`,
+      `wget --future-option=opaque ${merge}`,
+      `curl -X POST '${api}/graphql?query=${encodeURIComponent(query())}'`,
+      `curl -X PUT ${api}/repos/fixture/repo/pulls/101/%6Derge`,
+      `node -e 'fetch("${merge}", {method: "PUT"})'`,
+      `python3 -c 'requests.put("${merge}")'`,
+      `http PUT ${merge}`,
+      `sh -c 'wget --method=PUT ${merge}'`,
+    ])("refuses alternate raw-HTTP merge routes: %s", async (command) => {
+      expect(await curlGate(command)).toMatchObject({ block: true });
+    });
+
+    it.each(["mergePullRequest", "enqueuePullRequest"])("refuses GraphQL aliases for %s", async (verb) => {
+      const document = `mutation { alias: ${verb}(input: {pullRequestId: "PR_fixture101"}) {clientMutationId} }`;
+      expect(await curlGate(curlGraph(document))).toMatchObject({ block: true });
+      expect(await curlGate(`wget --post-data='${JSON.stringify({ query: document })}' ${api}/graphql`))
+        .toMatchObject({ block: true });
+    });
+
+    it.each([
+      { url: merge, method: "PUT" },
+      { url: `${api}/graphql`, method: "POST", body: JSON.stringify({ query: query() }) },
+    ])("refuses generic HTTP tool mutations: $url", async (params) => {
+      const { source, block } = await fixture();
+      source.pullRequest.mockClear();
+      expect(await gateDecisionMutation({ toolName: "http_request", params }, resolved ? [block] : undefined,
+        source, "/usr/bin/gh")).toMatchObject({ block: true });
+      expect(source.pullRequest).not.toHaveBeenCalled();
+    });
+
     it.each(endpointSuffixes)("protects GraphQL endpoints with suffix %s", async (suffix) => {
       for (const options of [
         `-d '{"query":"mutation{x}"}'`,
@@ -328,6 +366,11 @@ describe("curl/raw HTTP wake merge gate (#149)", () => {
   });
 
   it.each([
+    `wget ${merge}`,
+    `wget --method=GET ${merge}`,
+    `wget --quiet --method GET ${merge}`,
+    `wget --post-data='{"query":"query { viewer { login } }"}' ${api}/graphql`,
+    `curl -X POST '${api}/graphql?query=query%7Bviewer%7Blogin%7D%7D'`,
     `curl -s -S --silent --show-error -f --fail ${merge}`,
     `curl -X PUT -X GET ${merge}`,
     `curl -XPUT --request=GET ${merge}`,
