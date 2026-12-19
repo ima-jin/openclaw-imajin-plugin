@@ -226,7 +226,7 @@ export function registerAgentPlugin(api: any, config: {
       agentLifecycle.add(injector.dispose);
       senders.set(agentId, injector.reportWake);
       const chat = createChatWakeHandler(api, notifications, {
-        agentId, agentDid: identity.config.did,
+        agentId, agentDid: identity.config.did, actingDid: identity.config.actAs,
         withPromptingMessage: (messageId, dispatch, sessionKey) =>
           runtime.inferenceTurns.withMessage(agentId, messageId, dispatch, sessionKey),
         isController: createControllerLookup(identity.client),

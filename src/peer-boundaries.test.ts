@@ -10,10 +10,11 @@ afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("peer conversation budgets", () => {
   it("defaults to ten wakes/hour, six consecutive exchanges, and fifteen-minute idle reset", () => {
-    expect(peerSettings()).toEqual({ maxWakesPerHour: 10, maxConsecutiveExchanges: 6, idleMinutes: 15 });
+    expect(peerSettings()).toEqual({ maxWakesPerHour: 10, maxConsecutiveExchanges: 6, idleMinutes: 15,
+      historyMessages: 20, historyMaxChars: 16_000 });
   });
   it.each([0, -1, 0.5, NaN, Infinity])("rejects disabling limits with %s", (n) => {
-    for (const key of ["maxWakesPerHour", "maxConsecutiveExchanges", "idleMinutes"]) {
+    for (const key of ["maxWakesPerHour", "maxConsecutiveExchanges", "idleMinutes", "historyMessages", "historyMaxChars"]) {
       expect(() => peerSettings({ [key]: n })).toThrow("positive safe integers");
     }
   });

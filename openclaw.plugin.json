@@ -414,11 +414,13 @@
           "peer": {
             "type": "object",
             "additionalProperties": false,
-            "description": "Peer-agent chat sessions are always isolated and approval-gated; these settings only tune conversation budgets and peer-only idle resets.",
+            "description": "Isolated, approval-gated peer chat: conversation budgets, peer-only idle resets and bounded kernel history hydration.",
             "properties": {
               "maxWakesPerHour": { "type": "integer", "minimum": 1, "default": 10 },
               "maxConsecutiveExchanges": { "type": "integer", "minimum": 1, "default": 6 },
-              "idleMinutes": { "type": "integer", "minimum": 1, "default": 15 }
+              "idleMinutes": { "type": "integer", "minimum": 1, "default": 15 },
+              "historyMessages": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 },
+              "historyMaxChars": { "type": "integer", "minimum": 1, "maximum": 64000, "default": 16000 }
             }
           },
           "reach": {

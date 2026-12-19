@@ -10,6 +10,7 @@ import { NotificationDedupStore } from "./notification-state-store.js";
 import type { WsNotificationsConfig } from "./notification-injector.js";
 import type { NotificationFrame } from "./ws-service.js";
 import { PeerBudgets, PeerToolGate, PEER_PAUSE_NOTE, peerSessionKey, peerSettings, untrustedPeerText } from "./peer-boundaries.js";
+import { hydratePeerHistory } from "./peer-history.js";
 
 interface ReplyPayload { text?: string; mediaUrl?: string; mediaUrls?: string[] }
 interface DispatchParams {
@@ -59,6 +60,7 @@ export function createChatWakeHandler(
   config: WsNotificationsConfig,
   deps: {
     agentId: string; agentDid: string;
+    actingDid?: string;
     isController: (agentDid: string, did: string) => Promise<boolean>;
     senderType: (did: string) => Promise<"agent" | "human">;
     chat: Pick<ImajinChat, "getMessages" | "sendMessage">;
@@ -145,7 +147,10 @@ export function createChatWakeHandler(
     }
     if (disposed) throw new Error("DM adapter retired");
     const selectedKey = peer ? peerSessionKey(deps.agentId, address.conversation) : sessionKey;
-    const text = peer ? untrustedPeerText(author, textOf(message)!) : textOf(message)!;
+    const history = peer ? await hydratePeerHistory(deps.chat, message, deps, config.peer) : "";
+    if (disposed) throw new Error("DM adapter retired");
+    const incoming = peer ? untrustedPeerText(author, textOf(message)!) : textOf(message)!;
+    const text = history ? `${incoming}\n\n${history}` : incoming;
     return { peer, author, selectedKey, text, commandAuthorized, current };
   }
 
