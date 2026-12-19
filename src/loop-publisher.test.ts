@@ -294,9 +294,9 @@ describe("createLoopSender", () => {
       expect(logger.warn.mock.calls[0]![0]).toContain("loop.started failed");
     });
 
-    it("kernel rejection (400/403/500): dropped, not retried, status logged without payload", async () => {
+    it.each([400, 500])("kernel rejection (%s): dropped, not retried, status logged without payload", async (status) => {
       const logger = { info: vi.fn(), warn: vi.fn() };
-      const fetchMock = vi.fn(async () => new Response("nope", { status: 403 }));
+      const fetchMock = vi.fn(async () => new Response("nope", { status }));
       const sender = createLoopSender({
         nodeUrl: NODE_URL,
         did: DID,
@@ -308,8 +308,69 @@ describe("createLoopSender", () => {
       await sender.idle();
       expect(fetchMock).toHaveBeenCalledTimes(1); // no retry
       const logged = logger.warn.mock.calls.map((c) => String(c[0])).join("\n");
-      expect(logged).toContain("HTTP 403");
+      expect(logged).toContain(`HTTP ${status}`);
       expect(logged).not.toContain("super secret summary");
+    });
+
+    it.each([401, 403])("dedupes HTTP %s across senders and time, independently per principal and status", async (status) => {
+      const logger = { info: vi.fn(), warn: vi.fn() };
+      const personalDid = `did:imajin:auth-log-personal-${status}`;
+      const orgDid = `did:imajin:auth-log-org-${status}`;
+      let clock = 0;
+      let responseStatus = 500;
+      const fetchImpl = vi.fn(async () => new Response("private response body", { status: responseStatus }));
+      const senderFor = (did: string, principal?: string) => createLoopSender({
+        nodeUrl: NODE_URL, did, principal, keypairPath: "/k.json", fetchImpl, logger,
+        now: () => clock,
+      });
+      const publish = async (sender: ReturnType<typeof createLoopSender>) => {
+        sender.publish(transition());
+        await expect(sender.idle()).resolves.toBeUndefined();
+      };
+      const sender = senderFor(personalDid);
+      clock = 1_000_000;
+      await publish(sender); // A recent non-auth failure must not suppress auth diagnostics.
+      logger.warn.mockClear();
+      responseStatus = status;
+      await publish(sender);
+      await publish(sender);
+      clock += 61_000;
+      await publish(sender);
+      await publish(senderFor(personalDid)); // New sender, same process.
+      await publish(senderFor(personalDid, orgDid)); // Acting org, not personal DID.
+      await publish(senderFor("did:imajin:another-publisher", orgDid)); // Publisher is not part of the key.
+      responseStatus = status === 401 ? 403 : 401;
+      await publish(sender);
+      expect(logger.warn.mock.calls).toEqual([
+        [`[imajin-loops] publish rejected: HTTP ${status} principal="${personalDid}"`],
+        [`[imajin-loops] publish rejected: HTTP ${status} principal="${orgDid}"`],
+        [`[imajin-loops] publish rejected: HTTP ${responseStatus} principal="${personalDid}"`],
+      ]);
+      expect(fetchImpl).toHaveBeenCalledTimes(8); // One POST per publish, no retry.
+    });
+
+    it.each([401, 403])("logs only HTTP %s and the principal, never credentials, bodies or event content", async (status) => {
+      const logger = { info: vi.fn(), warn: vi.fn() };
+      const principal = `did:imajin:safe-log-org-${status}`;
+      const response = new Response("private response content", { status, statusText: "private status detail" });
+      const readBody = vi.spyOn(response, "text");
+      const fetchImpl = vi.fn(async () => response);
+      const sender = createLoopSender({
+        nodeUrl: NODE_URL, did: DID, principal, keypairPath: "/k.json", logger, fetchImpl,
+        client: { authenticatedCookie: async () => "session=test-only-cookie" },
+        now: () => 0, // The first auth failure must log even at the clock origin.
+      });
+      expect(() => sender.publish(transition({
+        summary: "private event summary", output: { kind: "text", text: "private event output" },
+      }))).not.toThrow();
+      await expect(sender.idle()).resolves.toBeUndefined();
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      expect(logger.warn.mock.calls).toEqual([
+        [`[imajin-loops] publish rejected: HTTP ${status} principal="${principal}"`],
+      ]);
+      expect(logger.info).not.toHaveBeenCalled();
+      expect(readBody).not.toHaveBeenCalled();
+      expect(response.bodyUsed).toBe(false);
     });
 
     it("unreadable keypair: dropped quietly, and a later publish retries loading it", async () => {
