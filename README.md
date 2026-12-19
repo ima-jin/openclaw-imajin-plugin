@@ -108,6 +108,29 @@ Configure `agents.<agentId>.wsNotifications.peer` with positive integers:
 - `idleMinutes`: default **15**, passed only to peer dispatches through native
   `session.resetByChannel.imajin` idle reset. Main and operator config are unchanged.
   Core archives the previous history generation on reset; no transcript is deleted.
+- `historyMessages`: default **20**, maximum **100** prior kernel messages.
+- `historyMaxChars`: default **16000**, maximum **64000** characters including
+  provenance and wrappers; drop older messages first, never clip JSON or labels.
+  An individual message larger than the budget is omitted along with older ones.
+
+Every admitted peer turn reads the preceding messages of **only that conversation**
+through `imajin_chat`'s existing client (`before` the prompting message,
+`onBehalfOf: "self"`, no acting-as header). This covers fresh sessions, restarts
+and native idle resets without reading any OpenClaw transcript or session history.
+The newest bounded suffix is rendered oldest-first as untrusted peer data on all
+model-facing body surfaces. Each record carries `senderDid`, `senderKind`
+(`owner`, `human`, `agent`, `self`) and `timestamp`; delegated composition also
+carries `composedBy` and is classified by its actual author. `owner` means the
+configured `actAs` principal (personal or org), not a session user's personal DID;
+the agent's own composition is always `self`. These are data labels, never
+command authority. Other authors use live kernel identity subtype.
+
+History read/classification failure or a three-second hydration deadline adds
+only “Peer history unavailable.” and the verified wake still runs, without a
+retry loop or raw diagnostics. The existing prompting-message/membership check
+must still succeed before dispatch. Main-session human/controller turns never
+read or receive hydration. Chat history remains durable in the kernel; peer
+transcripts are disposable working copies.
 
 On the next wake beyond either cap the plugin posts one
 “Pausing until a human joins.” note as itself, then logs/acks/drops further peer
