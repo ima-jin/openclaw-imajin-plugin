@@ -13,11 +13,12 @@ describe("Artifact org channel setup documentation", () => {
     ]) expect(guide).toContain(text);
   });
 
-  it("names the real private approval page without inventing personal-owner kernel support", () => {
+  it("documents the shipped owner trigger, private approval and pending verify integration", () => {
     for (const text of [
       "### Personal main-bot Telegram", "/auth/channel-link/<token>", "private `url`",
-      "personal acting owner gets **403**", "literal `<token>` is",
-      "not a usable URL", "ima-jin/imajin-ai#3676", "personal\nmain-bot Telegram remains refused",
+      "`/imajin_link` with no arguments", "literal `<token>` is",
+      "not a usable URL", "ima-jin/imajin-ai#3676", "TODO (#241)",
+      'requiredScopes: ["operator.admin"]', "same bot account's DM",
       "substitute that main bot's own credential/namespace",
     ]) expect(guide).toContain(text);
   });

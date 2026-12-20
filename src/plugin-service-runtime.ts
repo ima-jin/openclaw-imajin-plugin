@@ -3,6 +3,7 @@ import type { WakeDisclosureSender } from "./wake-report-tool.js";
 import type { ImajinDefaultRoutingStatus } from "./imajin-default-routing.js";
 import type { StatusIdentity } from "./status-identity.js";
 import { InferenceTurns } from "./inference-turn.js";
+import type { ChannelLinkContext, ChannelLinkReply } from "./channel-link.js";
 
 type HookHandler = (...args: any[]) => unknown;
 export type RuntimeHookRegister = (
@@ -42,6 +43,7 @@ function alreadyDispatched(event: unknown, name: string): boolean {
 
 /** Registry construction is metadata only; only a full service start owns IO. */
 export class PluginServiceRuntime {
+  channelLink?: (ctx: ChannelLinkContext) => Promise<ChannelLinkReply>;
   readonly inferenceTurns = new InferenceTurns();
   agentTools?: (ctx: { agentId?: string; sessionKey?: string; runId?: string }) => unknown;
   defaultRoutingStatus?: () => ImajinDefaultRoutingStatus;
