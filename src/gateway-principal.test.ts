@@ -40,6 +40,7 @@ vi.mock("./session-command-gateway.js", async (original) => ({
 vi.mock("./imajin-provider.js", async (original) => ({
   ...await original<object>(),
   registerImajinProvider: () => ({
+    channelLinkHandler: () => vi.fn(),
     clearAuth: vi.fn(),
     peekAgentCache: () => ({}),
     baseUrl: "http://proxy.invalid", cache: {}, discovery: {},

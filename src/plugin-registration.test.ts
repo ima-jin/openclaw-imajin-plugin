@@ -62,6 +62,7 @@ vi.mock("./imajin-provider.js", () => ({
   IMAJIN_PROVIDER_ID: "imajin",
   isImajinCatalogInvalidationScope: () => false,
   registerImajinProvider: () => ({
+    channelLinkHandler: () => vi.fn(),
     clearAuth: vi.fn(),
     baseUrl: "http://localhost:8000", cache: { peek: () => undefined },
     startDiscovery: () => {
