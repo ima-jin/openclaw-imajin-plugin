@@ -6,7 +6,7 @@ import {
   type CardContext, type ConnectorRow, type ConfigScope,
 } from "./identity-card-facts.js";
 
-// Live observations must not keep an identity-card turn pending indefinitely.
+// Live observations (including delegated discovery) must not keep an identity-card turn pending indefinitely.
 interface CardOptions {
   context: CardContext;
   getIdentity: () => AgentIdentity | undefined;
