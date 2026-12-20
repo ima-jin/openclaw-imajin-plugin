@@ -12,6 +12,7 @@ import type { SessionInventory } from "./session-inventory.js";
 import { ApprovalExecutionRegistry } from "./approval-execution.js";
 import type { RegistrationLifecycle } from "./registration-lifecycle.js";
 import { createSessionResetApprovals, executeApprovedSessionReset, type SessionResetApprovals } from "./session-reset-approval.js";
+import type { ApprovalSource } from "./sources/types.js";
 
 /** `plugins.entries.imajin.config.approvalBridge` (openclaw.json, #1816). */
 export interface ApprovalBridgeSettings {
@@ -178,6 +179,7 @@ export function registerGatewayFeatures(
     sessionGateway?: LoopbackSessionGateway;
     inventory?: SessionInventory;
     imajinCatalog?: NonNullable<StartGatewayApprovalsBridgeDeps["imajinCatalog"]>;
+    connectionSendSource?: ApprovalSource;
   } = {},
 ): { approvalBridge?: ApprovalBridge; handleFrame: (frame: unknown) => boolean } {
   const { loopLifecycle, inventory, imajinCatalog } = options;
@@ -224,6 +226,7 @@ export function registerGatewayFeatures(
   const approvalsBridgeReady = startGatewayApprovalsBridge(api, config.approvals, {
     signal: lifecycle.signal,
     sessionResetSource: resetApprovals?.source,
+    connectionSendSource: options.connectionSendSource,
     did: config.did,
     keypairPath: config.keypairPath,
     signer: config.signer,

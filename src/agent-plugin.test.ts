@@ -14,6 +14,8 @@ import { AgentInferenceAuth } from "./inference-auth.js";
 import * as hostRuntime from "openclaw/plugin-sdk/plugin-runtime";
 import { peerSessionKey } from "./peer-boundaries.js";
 import { CHANNEL_LINK_FAILURE } from "./channel-link.js";
+import * as approvalsBridge from "./gateway-approvals-bridge.js";
+import type { ApprovalSource, ApprovalSourceRequest } from "./sources/types.js";
 
 const mocks = vi.hoisted(() => ({
   signer: vi.fn(),
@@ -130,13 +132,17 @@ describe("registered Imajin DM wake", () => {
           { senderDid: did, senderKind: "self", timestamp: "2026-12-14T12:01:00Z" },
         ]);
       } else expect(ctx.Body).toBe("/btw hello");
-      const policies: any[] = await Promise.all(registry.emit("before_tool_call",
+      for (const event of [
         { toolName: "exec", params: { command: "touch /tmp/peer-boundary-fixture" } },
-        { sessionKey: ctx.SessionKey, agentId: "artifact" }));
-      if (peer) expect(policies).toContainEqual(expect.objectContaining({
-        requireApproval: expect.objectContaining({ pluginId: "imajin", allowedDecisions: ["allow-once", "deny"] }),
-      }));
-      else expect(policies.every((p) => p === undefined)).toBe(true);
+        { toolName: "imajin_identity", params: { action: "request_connection", recipient: "ryan-artifact-jin" } },
+      ]) {
+        const policies: any[] = await Promise.all(registry.emit("before_tool_call",
+          event, { sessionKey: ctx.SessionKey, agentId: "artifact" }));
+        if (peer) expect(policies).toContainEqual(expect.objectContaining({
+          requireApproval: expect.objectContaining({ pluginId: "imajin", allowedDecisions: ["allow-once", "deny"] }),
+        }));
+        else expect(policies.every((p) => p === undefined)).toBe(true);
+      }
       const inferenceContext = {
         agentId: "artifact", sessionKey: ctx.SessionKey, sessionId: "host-session", runId: "host-turn",
       };
@@ -883,6 +889,53 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("registered connection sends", () => {
+  it.each(["did:imajin:person", "did:imajin:business"])(
+    "routes tenant approval through the gateway but sends only as the tenant under %s", async (actAs) => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.spyOn(console, "log").mockImplementation(() => {});
+      const cards: ApprovalSourceRequest[] = [];
+      let source!: ApprovalSource;
+      vi.spyOn(approvalsBridge, "startGatewayApprovalsBridge").mockImplementation(async (_api, _config, deps) => {
+        source = deps.connectionSendSource!;
+        const unsubscribe = source.subscribe((card) => cards.push(card));
+        return { onKernelFrame: vi.fn(), onKernelConnected: async () => {}, isDegraded: () => false, dispose: unsubscribe };
+      });
+      let senderDid: string | undefined;
+      const io = vi.spyOn(ImajinClient.prototype, "requestRaw").mockImplementation(async function (this: ImajinClient) {
+        senderDid = this.identityStatus().did;
+        return { status: 201, contentType: "application/json", text: '{"invite":{"id":"inv_fixture"}}' };
+      });
+      const registry = register({
+        nodeUrl: "https://kernel.invalid", gatewayAgent: "main",
+        approvals: { enabled: true, operatorDid: actAs },
+        agents: {
+          main: agent("main"),
+          artifact: { ...agent("artifact"), actAs, connectionRequests: { perHour: 1 } },
+        },
+        modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
+      });
+      await registry.start();
+      const tool = () => registry.agentTools({ agentId: "artifact", sessionKey: "agent:artifact:main" })
+        .find((tool) => tool.name === "imajin_identity");
+      const params = { action: "request_connection", recipient: "ryan-artifact-jin", note: "Connect our agents" };
+      const first = tool().execute("send", params);
+      expect(io).not.toHaveBeenCalled();
+      expect(cards[0].detail).toMatchObject({ agentDid: "did:imajin:artifact", recipient: params.recipient, note: params.note });
+      await source.resolve(cards[0].proposalId, "approve", cards[0].sourceRevision);
+      expect((await first).details).toEqual({ invite: { id: "inv_fixture" } });
+      expect(io).toHaveBeenCalledOnce();
+      expect(senderDid).toBe("did:imajin:artifact");
+      expect(io.mock.calls[0]).toEqual(["/connections/api/invites", expect.objectContaining({ onBehalfOf: "self" })]);
+      const second = await tool().execute("different-session", params);
+      expect(second.details).toMatchObject({ error: true, message: "Connection request refused by local rate limit" });
+      expect(cards).toHaveLength(1);
+      expect(io).toHaveBeenCalledOnce();
+      await registry.stop();
+    },
+  );
 });
 
 describe("registered connection request reconciliation", () => {

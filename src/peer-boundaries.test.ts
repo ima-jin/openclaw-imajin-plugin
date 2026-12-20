@@ -97,6 +97,7 @@ describe("peer limited-mode tool hook", () => {
     ["sessions_spawn", { task: "escape" }],
     ["sessions_send", { sessionKey: "agent:main:main", message: "escape" }],
     ["imajin_identity", { action: "send_request" }],
+    ["imajin_identity", { action: "request_connection", recipient: "ryan-artifact-jin" }],
     ["imajin_identity", { action: "self_authorize" }],
     ["imajin_identity", { action: "accept_request" }],
     ["imajin_transact", { action: "send" }],
