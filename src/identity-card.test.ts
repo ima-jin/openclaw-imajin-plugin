@@ -6,6 +6,7 @@ import { ImajinClient } from "./client.js";
 import { publicKeyDid, type AgentIdentity } from "./agent-identities.js";
 import { verifyMessage } from "./approval-bridge.js";
 import { AgentInferenceAuth, InferenceAuthError } from "./inference-auth.js";
+import { delegatedConnectorFixture, delegatedUnavailableFixture } from "./test-fixtures/delegated-connectors.js";
 
 const proxy = "http://127.0.0.1:8787/openai/v1";
 function agent(actAs?: string): AgentIdentity {
@@ -426,6 +427,193 @@ describe("imajin_identity_card", () => {
     expect(rows.map((entry: any) => [entry.configScope, entry.owner])).toEqual([
       ["org", identity.config.actAs], ["org", "did:imajin:second-org"], ["user", "did:imajin:personal-owner"],
     ]);
+  });
+});
+
+describe("delegated connector discovery", () => {
+  it.each([undefined, "did:imajin:artifact-org"])("appends grants from two grantors without changing own rows in context %s", async (actAs) => {
+    const { identity, options, call } = setup(agent(actAs));
+    const body = discovery(identity);
+    body.connectors.push({ ...body.connectors[1], provider: "github" });
+    options.discoverSelf.mockResolvedValue(body);
+    const own = (await call()).payload;
+    const grants = [
+      delegatedConnectorFixture(),
+      delegatedConnectorFixture({ grantId: "grant-org-github", grantorDid: "did:imajin:other-org",
+        ownerDid: "did:imajin:other-org", slot: "primary", label: "Org GitHub", accountEmail: null }),
+    ];
+    options.discoverSelf.mockResolvedValue({ ...body, delegatedConnectors: grants,
+      delegatedConnectorsStatus: { status: "available" } });
+    const card = await call();
+    expect(card.payload.delegatedConnectorsStatus).toEqual({ status: "available" });
+    expect(card.payload.rows.slice(0, own.rows.length)).toEqual(own.rows);
+    expect(card.payload.identity).toEqual(own.identity);
+    expect(card.payload.rows.filter((entry: any) => entry.connector.toLowerCase() === "github")).toHaveLength(3);
+    const delegated = card.payload.rows.slice(own.rows.length);
+    expect(delegated).toHaveLength(2);
+    grants.forEach((grant, index) => {
+      expect(delegated[index]).toMatchObject({
+        connector: "github", provider: "github", owner: grant.ownerDid,
+        outboundIdentity: null, effective: null, selectedScope: null, configScope: null, route: null,
+        grade: "Unverified", flagged: false,
+        details: {
+          kind: "delegated", grantId: grant.grantId, grantorDid: grant.grantorDid, ownerDid: grant.ownerDid,
+          slot: grant.slot, family: "http", grantedScopes: ["github:read", "github:write"],
+          authorizedScopes: ["github:read"], grantStatus: "granted", usable: true, status: "usable",
+          configurationStatus: "configured", credentialStatus: "not-probed",
+          label: grant.label, accountEmail: grant.accountEmail,
+          evidence: { kernel: "Observed live", outboundIdentity: "Unverified" },
+        },
+      });
+    });
+    expect(options.discoverSelf).toHaveBeenLastCalledWith("artifact");
+    expect(await verifyMessage(card, identity.signer.publicKey!)).toBe(true);
+  });
+
+  it.each(["connection_pin_unavailable", "connection_suspended", "connection_pin_conflict",
+    "grant_audience_required", "tool_scope_required", "future_unknown_reason"])(
+    "preserves denied pinned metadata for %s without a primary fallback", async (code) => {
+      const { identity, options, call } = setup();
+      const reason = { code, message: "Pinned connection is removed/suspended." };
+      const fix = { control: "Members → External connections → Resume service/connection",
+        href: "/auth/connectors?provider=github#grants", actingDid: "did:imajin:ryan" };
+      options.discoverSelf.mockResolvedValue({ ...discovery(identity),
+        delegatedConnectors: [delegatedConnectorFixture({ usable: false, configured: false,
+          grantStatus: "denied", configurationStatus: "not-disclosed", authorizedScopes: [], reason, fix })],
+        delegatedConnectorsStatus: { status: "available" },
+      });
+      const delegated = (await call()).payload.rows.filter((entry: any) => entry.details?.kind === "delegated");
+      expect(delegated).toHaveLength(1);
+      expect(delegated[0]).toMatchObject({
+        owner: "did:imajin:ryan", flagged: true, grade: "Unverified", outboundIdentity: null,
+        effective: null, reason: reason.message,
+        details: { usable: false, status: "denied", slot: "artifact", authorizedScopes: [], reason, fix },
+      });
+      expect(JSON.stringify(delegated)).not.toContain("primary");
+    },
+  );
+
+  it.each([undefined, "did:imajin:artifact-org"])("distinguishes unavailable from an empty successful grant list in context %s", async (actAs) => {
+    const { identity, options, call } = setup(agent(actAs));
+    const body = discovery(identity);
+    const own = (await call()).payload.rows;
+    for (const status of [{ status: "available" }, delegatedUnavailableFixture]) {
+      options.discoverSelf.mockResolvedValue({ ...body, delegatedConnectors: [], delegatedConnectorsStatus: status });
+      const card = await call();
+      expect(card.payload.delegatedConnectorsStatus).toEqual(status);
+      expect(card.payload.rows).toEqual(own);
+      expect(card.payload.identity.grade).toBe("Observed live");
+      expect(await verifyMessage(card, identity.signer.publicKey!)).toBe(true);
+    }
+  });
+
+  it("does not retain a grant removed by the kernel on the next card", async () => {
+    const { identity, options, call } = setup();
+    const body = { ...discovery(identity), delegatedConnectorsStatus: { status: "available" } };
+    options.discoverSelf.mockResolvedValue({ ...body, delegatedConnectors: [delegatedConnectorFixture()] });
+    expect((await call()).payload.rows.some((entry: any) => entry.details?.grantId === "grant-ryan-github")).toBe(true);
+    options.discoverSelf.mockResolvedValue({ ...body, delegatedConnectors: [] });
+    const card = await call();
+    expect(card.payload.delegatedConnectorsStatus).toEqual({ status: "available" });
+    expect(JSON.stringify(card)).not.toContain("grant-ryan-github");
+    expect(card.payload.rows.find((entry: any) => entry.connector === "GitHub")).toBeDefined();
+  });
+
+  it.each(["did", "actAs"])("discards delegated metadata on a kernel %s context mismatch", async (field) => {
+    const { identity, options, call } = setup();
+    const body = discovery(identity);
+    options.discoverSelf.mockResolvedValue({ ...body, identity: { ...body.identity, [field]: "did:imajin:other" },
+      delegatedConnectors: [delegatedConnectorFixture()], delegatedConnectorsStatus: { status: "available" } });
+    const card = await call();
+    expect(card.payload.identity.grade).toBe("Unverified");
+    expect(card.payload).not.toHaveProperty("delegatedConnectorsStatus");
+    expect(JSON.stringify(card)).not.toContain("grant-ryan-github");
+  });
+
+  it.each([undefined, "did:imajin:artifact-org"])("keeps the older absent-field response unchanged in context %s", async (actAs) => {
+    const { call } = setup(agent(actAs));
+    const card = await call();
+    expect(card.payload).not.toHaveProperty("delegatedConnectorsStatus");
+    expect(card.payload.rows.every((entry: any) => entry.details?.kind !== "delegated")).toBe(true);
+    expect(card.payload.rows.map((entry: any) => entry.connector)).toEqual([
+      "Imajin kernel", "inference", "MCP", "GitHub", "channels", "anthropic", "warp",
+    ]);
+  });
+
+  it.each([
+    { delegatedConnectors: null },
+    { delegatedConnectors: {} },
+    { delegatedConnectorsStatus: { status: "available" } },
+    { delegatedConnectors: [], delegatedConnectorsStatus: null },
+    { delegatedConnectors: [], delegatedConnectorsStatus: {} },
+    { delegatedConnectors: [delegatedConnectorFixture()], delegatedConnectorsStatus: delegatedUnavailableFixture },
+    { delegatedConnectors: [delegatedConnectorFixture()], delegatedConnectorsStatus: { status: "future-status" } },
+  ])("never treats malformed or unavailable optional sections as usable %#", async (section) => {
+    const { identity, options, call } = setup();
+    const own = (await call()).payload.rows;
+    options.discoverSelf.mockResolvedValue({ ...discovery(identity), ...section });
+    const card = await call();
+    expect(card.payload.delegatedConnectorsStatus.status).toBe("unavailable");
+    expect(card.payload.rows).toEqual(own);
+  });
+
+  it("accepts an array-only section without inventing slots or treating truthy usability as success", async () => {
+    const { identity, options, call } = setup();
+    options.discoverSelf.mockResolvedValue({ ...discovery(identity), delegatedConnectors: [
+      delegatedConnectorFixture({ slot: undefined, usable: "true", grantedScopes: null, authorizedScopes: [null, "github:read"] }),
+      null,
+    ] });
+    const delegated = (await call()).payload.rows.filter((entry: any) => entry.details?.kind === "delegated");
+    expect(delegated[0]).toMatchObject({ flagged: true,
+      details: { slot: null, usable: null, status: "unknown", grantedScopes: [], authorizedScopes: ["github:read"] } });
+    expect(delegated[1]).toMatchObject({ connector: "unknown connector", owner: null, flagged: true,
+      details: { usable: null, status: "unknown" } });
+  });
+
+  it.each(["javascript:alert(1)", "//untrusted.invalid/auth", "/auth/\\bad", "/auth/\ninvalid", "x".repeat(2049), null])(
+    "omits unsafe fixing links %# while retaining denied evidence", async (href) => {
+      const { identity, options, call } = setup();
+      options.discoverSelf.mockResolvedValue({ ...discovery(identity), delegatedConnectors: [
+        delegatedConnectorFixture({ usable: false, fix: { control: "Grants", href, actingDid: "did:imajin:ryan" } }),
+      ] });
+      expect((await call()).payload.rows.at(-1).details.fix).toEqual({
+        control: "Grants", href: null, actingDid: "did:imajin:ryan",
+      });
+    },
+  );
+
+  it.each([null, 42, "", "x".repeat(2049), "bad\ntext"])("omits malformed public prose %# without upgrading denied rows", async (value) => {
+    const { identity, options, call } = setup();
+    options.discoverSelf.mockResolvedValue({ ...discovery(identity), delegatedConnectors: [
+      delegatedConnectorFixture({ usable: false, label: value, reason: { code: "unknown", message: value },
+        fix: { control: value, href: "/auth/agents", actingDid: "did:imajin:ryan" } }),
+    ] });
+    expect((await call()).payload.rows.at(-1)).toMatchObject({
+      flagged: true, details: { usable: false, status: "denied", label: null,
+        reason: { code: "unknown", message: null }, fix: { control: null, href: "/auth/agents" } },
+    });
+  });
+
+  it("projects only public grant fields, including nested reason/fix fields", async () => {
+    const { identity, options, call } = setup();
+    const privateMarker = randomUUID();
+    const privatePath = `/private/${randomUUID()}/credentials.json`;
+    const extra = { token: privateMarker, credentialPath: privatePath, vault: { ciphertext: privateMarker } };
+    options.discoverSelf.mockResolvedValue({ ...discovery(identity), delegatedConnectors: [
+      delegatedConnectorFixture({ ...extra, reason: { code: "unknown", message: "Denied", ...extra },
+        fix: { control: "Grants", href: "/auth/agents", actingDid: "did:imajin:ryan", ...extra } }),
+    ], delegatedConnectorsStatus: { status: "available", ...extra } });
+    const text = JSON.stringify(await call());
+    expect(text).not.toContain(privateMarker);
+    expect(text).not.toContain(privatePath);
+    expect(text).not.toContain("ciphertext");
+  });
+
+  it.each(["ownerDid", "agentDid", "actingAs", "provider", "slot"])("rejects a %s selector before discovery", async (field) => {
+    const { options, call } = setup();
+    expect(createIdentityCardTool(options).parameters).toEqual({ type: "object", properties: {}, additionalProperties: false });
+    expect(await call({ [field]: "other" })).toEqual({ error: "This tool accepts no arguments" });
+    expect(options.discoverSelf).not.toHaveBeenCalled();
   });
 });
 
