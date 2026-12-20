@@ -124,7 +124,7 @@ export function createChannelLinkHandler(nodeUrl: string, deps: ChannelLinkDeps)
         channelData: { telegram: { linkPreview: false, buttons: [[{ text: "Approve Telegram link", url }]] } },
       };
     } catch {
-      // Transport, auth and server exceptions may contain credentials or URLs.
+      // Failure diagnostics must remain value-free: exceptions may contain credentials or URLs.
       return { text: CHANNEL_LINK_FAILURE };
     }
   };
