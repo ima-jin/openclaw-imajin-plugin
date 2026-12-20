@@ -53,7 +53,7 @@ function privateOwner(ctx: ChannelLinkContext): boolean {
 function approvalUrl(body: unknown, nodeUrl: string, now: number): string | undefined {
   if (!body || typeof body !== "object" || Array.isArray(body)) return;
   const { url, expiresAt } = body as Record<string, unknown>;
-  if (typeof url !== "string" || typeof expiresAt !== "string") return;
+  if (typeof url !== "string" || typeof expiresAt !== "string" || !URL.canParse(url)) return;
   const parsed = new URL(url);
   const expiry = Date.parse(expiresAt);
   if (url !== parsed.href || parsed.protocol !== "https:" || parsed.origin !== new URL(nodeUrl).origin
@@ -61,6 +61,13 @@ function approvalUrl(body: unknown, nodeUrl: string, now: number): string | unde
     || !/^\/auth\/channel-link\/[A-Za-z0-9_-]{32}$/.test(parsed.pathname)
     || !Number.isFinite(expiry) || expiry <= now || expiry > now + TTL_MS) return;
   return url;
+}
+
+function exceptionName(error: unknown): string {
+  const name = error instanceof Error ? error.name : "";
+  // Error names are mutable too; only fixed, known classes may enter diagnostics.
+  return ["Error", "TypeError", "SyntaxError", "RangeError", "ReferenceError",
+    "URIError", "EvalError", "AggregateError", "AbortError", "TimeoutError"].includes(name) ? name : "Error";
 }
 
 /**
@@ -111,20 +118,27 @@ export function createChannelLinkHandler(nodeUrl: string, deps: ChannelLinkDeps)
         signal: AbortSignal.timeout(5_000),
       });
       if (response.status !== 201) {
-        await response.body?.cancel();
+        await response.body?.cancel().catch(() => {
+          // Body cleanup must not replace the kernel's failure reason.
+        });
+        console.warn(`kernel_status=${response.status}`);
         return { text: CHANNEL_LINK_FAILURE };
       }
       const url = approvalUrl(await response.json(), nodeUrl, now());
       checkIdentity();
-      if (!url) return { text: CHANNEL_LINK_FAILURE };
+      if (!url) {
+        console.warn("invalid_url");
+        return { text: CHANNEL_LINK_FAILURE };
+      }
       return {
         text: "Approve your Telegram account for this bot using your personal owner identity (not an org identity). "
           + "The private approval button expires in 15 minutes. After approval, send your next message here.",
         // Native command history and message-sent hooks record text, not buttons.
         channelData: { telegram: { linkPreview: false, buttons: [[{ text: "Approve Telegram link", url }]] } },
       };
-    } catch {
-      // Transport, auth and server exceptions may contain credentials or URLs.
+    } catch (error) {
+      // Failure diagnostics must remain value-free: exceptions may contain credentials or URLs.
+      console.warn(`exception=${exceptionName(error)}`);
       return { text: CHANNEL_LINK_FAILURE };
     }
   };
