@@ -7,6 +7,62 @@ Licensed under [Apache-2.0](LICENSE).
 OpenClaw plugin for [Imajin](https://imajin.ai), the trust layer for AI agents.
 Imajin is in alpha.
 
+## Post-deploy verification (#241)
+
+Deploy in this order: **checkout the intended revision → `npm ci --omit=peer
+--ignore-scripts` → `npm run build` → `plugins reloadAndResume`** using the
+host's plugin reload/resume operation. The package entry is `dist/index.js`;
+checking out source without rebuilding and reloading does not deploy that code.
+Never disarm rollback because checkout or a build succeeded.
+
+Run `openclaw imajin verify --expect <deployed-sha> --json` on the box.
+`--agent <id>` selects an exact mapped identity (default `main`);
+`--service <unit>` selects its **user systemd** gateway unit (default
+`openclaw-gateway.service`). SHA prefixes must have at least seven hex digits;
+an explicit package version (optionally prefixed with `v`) is also supported.
+Omitting `--expect` fails the plugin check, never compares HEAD with itself.
+The loaded module snapshots its entry, revision, version and load time;
+verification reports that evidence, requires a matching install record, and
+fails dirty SHA loads, changed dist or source newer than dist. Source trees
+must remain available for freshness evidence; unsupported layouts fail honestly.
+
+The JSON shape is `{schemaVersion:1, ok:boolean, checks:[{id,name,status,
+reason,evidence?}]}`, with exactly ten checks in stable order. Without `--json`,
+the command prints one PASS/FAIL line per check. Exit **0 only when all ten pass**;
+any failure, unavailable host API, refused authorization, malformed response
+or timeout exits **1**, with `not automatable: <why>` for unavailable evidence.
+There is no skip-as-success mode. The command does not disarm or arm rollback,
+change config, accept connections, or remediate failures.
+
+Checks cover service + health RPC; loaded artifact + install; a fresh kernel
+challenge-response and connected channel; owner/config/admission; live host
+plugin-tool catalog; a small real Imajin model response with context matching
+live kernel limits (not #208's conservative fallback); the started router's
+**same** follows-default `beforeModelResolve` + admission path; a real
+`POST /hooks/agent` to a derived `agent:<id>:warp-events:<hash>` session followed
+through completion and session inventory; invocation-scoped journal errors
+since restart; and the configured owner's live Telegram speaker admission.
+
+Owner evidence is explicit: `approvals.operatorDid` is the expected owner DID,
+and the selected agent's `wsNotifications.directSend.target` is its numeric
+Telegram channelUid (optional `telegram:` prefix). Verification requires
+Telegram `dmPolicy: "allowlist"` with that owner in `allowFrom`, supported
+`autoAcceptOwnerConnections` true (including the implementation's true default),
+and enabled request-session hooks admitting the **derived** wake prefix.
+The principal is the selected agent's `actAs` when configured, never a raw
+signed-in user's DID. Unsupported Telegram account-specific layouts fail rather
+than guessing which account owns the box.
+
+The gateway probe is `imajin.verify`, restricted by the host to
+`operator.admin`; it is not a model tool. Probes use only the started runtime's
+selected identity and existing auth, routing, speaker and wake code. The model
+and wake checks can incur two small turns and retain their session history;
+they use fresh sessions and `deliver:false`, not outbound Telegram messages.
+Secrets, raw journal lines, model response bodies and transport errors are
+never included in the report. An inaccessible/non-systemd journal is FAIL,
+not an empty healthy log. Personal-owner speaker support remains #242: until
+the real path supports it, check 10 fails honestly. No bypass is introduced.
+
 ## Delegated WebSocket registration
 
 If the kernel refuses an agent's configured `actAs` registration, its primary

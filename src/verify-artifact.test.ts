@@ -1,0 +1,62 @@
+import { mkdtempSync, mkdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { describe, expect, it } from "vitest";
+import { captureLoadedArtifact, verifyArtifact, type LoadedArtifact } from "./verify-artifact.js";
+
+function fixture() {
+  const root = mkdtempSync(join(tmpdir(), "verify-artifact-"));
+  mkdirSync(join(root, "dist")); mkdirSync(join(root, "src"));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ version: "1.2.3" }));
+  writeFileSync(join(root, "index.ts"), "source");
+  writeFileSync(join(root, "src/runtime.ts"), "source");
+  writeFileSync(join(root, "dist/index.js"), "compiled");
+  const time = Date.now() / 1000;
+  utimesSync(join(root, "index.ts"), time - 10, time - 10);
+  utimesSync(join(root, "src/runtime.ts"), time - 10, time - 10);
+  const loaded: LoadedArtifact = { root, entry: join(root, "dist/index.js"), version: "1.2.3",
+    commit: "abcdef1234567890", clean: true, loadedAt: Date.now(), entryMtime: statSync(join(root, "dist/index.js")).mtimeMs };
+  return { root, loaded, install: { source: "path", installPath: root } };
+}
+describe("loaded plugin evidence", () => {
+  it("captures the real entry, version and load time at entry evaluation", () => {
+    const f = fixture();
+    const loaded = captureLoadedArtifact(pathToFileURL(f.loaded.entry).href);
+    expect(loaded).toMatchObject({ root: f.root, entry: f.loaded.entry, version: "1.2.3" });
+  });
+  it.each(["abcdef1", "1.2.3", "v1.2.3"])("matches explicit expected commit/version %s", (expectation) => {
+    const f = fixture();
+    expect(verifyArtifact(f.loaded, expectation, f.install).status).toBe("PASS");
+  });
+  it.each([undefined, "", " ", "1234567", "1.2.4"])("fails missing/mismatched expectation %s", (expectation) => {
+    const f = fixture();
+    expect(verifyArtifact(f.loaded, expectation, f.install).status).toBe("FAIL");
+  });
+  it.each([undefined, {}, { source: "path", installPath: "/other" }])("requires a matching install record %j", (install) => {
+    const f = fixture();
+    expect(verifyArtifact(f.loaded, "abcdef1", install).status).toBe("FAIL");
+  });
+  it("does not mistake a dirty module load for expected HEAD", () => {
+    const f = fixture(); f.loaded.clean = false;
+    expect(verifyArtifact(f.loaded, "abcdef1", f.install).status).toBe("FAIL");
+  });
+  it("flags source newer than dist and reports the loaded entry", () => {
+    const f = fixture();
+    const future = Date.now() / 1000 + 10;
+    utimesSync(join(f.root, "src/runtime.ts"), future, future);
+    expect(verifyArtifact(f.loaded, "abcdef1", f.install)).toMatchObject({
+      status: "FAIL", reason: expect.stringContaining("older than source"), evidence: { loadedEntry: f.loaded.entry },
+    });
+  });
+  it("requires reload after dist changes on disk", () => {
+    const f = fixture();
+    const future = Date.now() / 1000 + 10;
+    utimesSync(f.loaded.entry, future, future);
+    expect(verifyArtifact(f.loaded, "abcdef1", f.install).status).toBe("FAIL");
+  });
+  it("does not claim a source entry is the deployed dist artifact", () => {
+    const f = fixture(); f.loaded.entry = join(f.root, "index.ts");
+    expect(verifyArtifact(f.loaded, "abcdef1", f.install).status).toBe("FAIL");
+  });
+});

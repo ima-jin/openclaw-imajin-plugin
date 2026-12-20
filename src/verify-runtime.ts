@@ -1,0 +1,157 @@
+import { randomUUID } from "node:crypto";
+import { agentNotifications, AGENT_TOOL_NAMES, type AgentIdentity } from "./agent-identities.js";
+import { validateDid } from "./client.js";
+import { deriveWakeSessionKey } from "./wake-supervisor.js";
+import { postWakeHook, resolveHookToken } from "./notification-injector.js";
+import type { createImajinDefaultRouter } from "./imajin-default-routing.js";
+import type { SpeakerResolution } from "./channel-speaker.js";
+import type { WsServiceStatus } from "./ws-service.js";
+import { fail, pass, type Verdict } from "./verify.js";
+import { verifyArtifact, type LoadedArtifact } from "./verify-artifact.js";
+import { PluginServiceRuntime } from "./plugin-service-runtime.js";
+
+export interface VerifyRuntimeDeps {
+  api: any;
+  artifact?: LoadedArtifact;
+  getConfig(): any;
+  getIdentity(id: string): AgentIdentity | undefined;
+  socket(id: string): WsServiceStatus | undefined;
+  tools(id: string): any;
+  router: ReturnType<typeof createImajinDefaultRouter>;
+  catalog(id: string): Promise<unknown>;
+  resolveSpeaker(id: string, account: { channel: string; channelUid: string }): Promise<SpeakerResolution>;
+}
+function ownerFacts(host: any, identity: AgentIdentity) {
+  const ownerDid = host?.plugins?.entries?.imajin?.config?.approvals?.operatorDid;
+  const direct = identity.config.wsNotifications?.directSend;
+  const target = direct?.target;
+  return { ownerDid, channelUid: typeof target === "string" ? target.replace(/^telegram:/, "") : undefined,
+    channel: direct?.channel ?? "telegram" };
+}
+export function verifyConfiguration(host: any, identity: AgentIdentity, agentId: string): Verdict {
+  const { ownerDid, channelUid, channel } = ownerFacts(host, identity);
+  const principal = identity.config.actAs ?? identity.config.did;
+  if (!validateDid(principal) || typeof ownerDid !== "string" || !validateDid(ownerDid)) {
+    return fail("Configured owner DID or acting principal missing/invalid");
+  }
+  // The implementation's default is true; false and non-booleans must not pass.
+  if ((identity.config.autoAcceptOwnerConnections ?? true) !== true) {
+    return fail("autoAcceptOwnerConnections must be true (explicitly or by supported default)");
+  }
+  if (channel !== "telegram" || !channelUid || !/^\d+$/.test(channelUid)) {
+    return fail("Telegram owner channelUid must be an explicit numeric directSend target");
+  }
+  const telegram = host?.channels?.telegram;
+  if (telegram?.enabled === false || telegram?.dmPolicy !== "allowlist"
+    || !Array.isArray(telegram.allowFrom) || !telegram.allowFrom.map(String).includes(channelUid)) {
+    return fail("Telegram owner missing from explicit allowlist admission settings");
+  }
+  const derived = deriveWakeSessionKey(`agent:${agentId}:warp-events`, "verify", []);
+  if (host?.hooks?.enabled !== true || host?.hooks?.allowRequestSessionKey !== true
+    || !Array.isArray(host?.hooks?.allowedSessionKeyPrefixes)
+    || !host.hooks.allowedSessionKeyPrefixes.some((prefix: unknown) =>
+      typeof prefix === "string" && prefix.length > 0 && derived.startsWith(prefix))) {
+    return fail("Hook admission does not allow a derived warp-events session");
+  }
+  return pass("Owner, Telegram allowlist, auto-accept and derived wake admission configured", { principal, ownerDid });
+}
+
+export function createVerifyRuntime(deps: VerifyRuntimeDeps) {
+  return async (input: any): Promise<Verdict> => {
+    const agentId = input?.agentId;
+    if (typeof agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(agentId)) {
+      return fail("Unknown or invalid agent");
+    }
+    const host = deps.getConfig();
+    if (input.check === "plugin") {
+      return deps.artifact ? verifyArtifact(deps.artifact, input.expect, host?.plugins?.installs?.imajin)
+        : fail("not automatable: loaded entry evidence unavailable");
+    }
+    const identity = deps.getIdentity(agentId);
+    if (!identity) return fail("Selected agent identity unresolved; no fallback identity");
+    switch (input.check) {
+      case "channel": {
+        identity.client.invalidateAuthentication();
+        await identity.client.authenticatedCookie();
+        const socket = deps.socket(agentId);
+        return socket?.state === "open"
+          && (!identity.config.actAs || identity.config.actAs === identity.config.did || socket.actAs?.state === "registered")
+          ? pass("Fresh kernel challenge-response succeeded and channel socket connected")
+          : fail("Authenticated channel socket or acting registration unavailable");
+      }
+      case "config": return verifyConfiguration(host, identity, agentId);
+      case "tools": {
+        const tools = deps.tools(agentId);
+        const names = tools?.map((tool: any) => tool.name);
+        const expected = AGENT_TOOL_NAMES.filter((name) =>
+          identity.config.tools === undefined || identity.config.tools.includes(name));
+        return !expected.includes("imajin_warp") || !Array.isArray(names)
+          || expected.some((name) => !names.includes(name))
+          ? fail("Expected plugin tools (including imajin_warp) unavailable for agent")
+          : pass("Started runtime supplies all configured plugin tools", { names: [...expected] });
+      }
+      case "limits": {
+        const raw = await deps.catalog(agentId) as any;
+        const model = raw?.data?.find((entry: any) => entry.id === input.model);
+        const contextWindow = model?.imajin?.contextWindow;
+        const maxOutputTokens = model?.imajin?.maxOutputTokens;
+        return Number.isSafeInteger(contextWindow) && contextWindow > 0
+          && Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0 && maxOutputTokens <= contextWindow
+          ? pass("Live kernel publishes real model limits", { contextWindow, maxOutputTokens })
+          : fail("Kernel model limits absent/invalid; conservative fallback is not verification (#208)");
+      }
+      case "default-admission": {
+        const ctx = { agentId, runId: `imajin-verify:${randomUUID()}`,
+          modelProviderId: "imajin", modelId: "default" };
+        try {
+          const resolved = await deps.router.beforeModelResolve({}, ctx);
+          const admission = await deps.router.beforeAgentRun({}, ctx);
+          return resolved?.providerOverride === "imajin" && !!resolved.modelOverride && !admission
+            ? pass("Live follows-default beforeModelResolve and admission accepted", { model: resolved.modelOverride })
+            : fail("Kernel default model unavailable or denied by live policy");
+        } finally { deps.router.onAgentEnd({}, ctx); }
+      }
+      case "wake": {
+        const notifications = agentNotifications(agentId, identity.config);
+        const base = notifications.wakeSessionKey!;
+        if (base !== `agent:${agentId}:warp-events`) {
+          return fail("not automatable: configured wake base is not agent:<id>:warp-events");
+        }
+        const idempotencyKey = `imajin-verify:${randomUUID()}`;
+        const sessionKey = deriveWakeSessionKey(base, idempotencyKey, [idempotencyKey]);
+        const { token } = await resolveHookToken(deps.api, notifications.hookToken);
+        if (!token) return fail("Wake hook credential unavailable");
+        const result = await postWakeHook({
+          gatewayPort: host?.gateway?.port ?? 18789, hooksPath: notifications.hooksPath ?? "/hooks",
+          hookToken: token, agentId, sessionKey, idempotencyKey, deliver: false,
+          name: "imajin-verify", message: "Post-deploy wake verification. Reply OK only. Do not use tools.",
+        });
+        return result.ok && result.runId ? pass("Derived wake admitted by real hooks/agent path", { runId: result.runId, sessionKey })
+          : fail("Derived wake not admitted with a correlated run ID");
+      }
+      case "owner-telegram": {
+        const { ownerDid, channelUid, channel } = ownerFacts(host, identity);
+        if (!channelUid || channel !== "telegram" || typeof ownerDid !== "string" || !validateDid(ownerDid)) {
+          return fail("Configured Telegram owner identity missing");
+        }
+        const speaker = await deps.resolveSpeaker(agentId, { channel: "telegram", channelUid });
+        return speaker.status === "resolved" && speaker.admitted === true && speaker.did === ownerDid
+          ? pass("Configured owner's Telegram resolves and is admitted by live channel-speaker path")
+          : fail("Owner Telegram not admitted by live channel-speaker path; personal-owner support tracked in #242");
+      }
+      default: return fail("Unknown verification check");
+    }
+  };
+}
+
+/** Operator-only: probes may mint auth and perform a bounded test wake. No tool surface. */
+export function registerVerifyGateway(api: any): void {
+  api.registerGatewayMethod?.("imajin.verify", async ({ params, respond }: any) => {
+    try {
+      const probe = PluginServiceRuntime.owner()?.verifyProbe;
+      respond(true, probe ? await probe(params) : fail("not automatable: plugin service not started"));
+    } catch {
+      respond(true, fail("not automatable: live probe unavailable, refused or malformed"));
+    }
+  }, { scope: "operator.admin" });
+}
