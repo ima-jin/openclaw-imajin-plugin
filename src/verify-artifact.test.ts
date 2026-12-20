@@ -2,8 +2,8 @@ import { mkdtempSync, mkdirSync, statSync, utimesSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
-import { captureLoadedArtifact, verifyArtifact, type LoadedArtifact } from "./verify-artifact.js";
+import { describe, expect, it, vi } from "vitest";
+import { captureLoadedArtifact, resolveArtifactGit, verifyArtifact, type LoadedArtifact } from "./verify-artifact.js";
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "verify-artifact-"));
@@ -20,10 +20,22 @@ function fixture() {
   return { root, loaded, install: { source: "path", installPath: root } };
 }
 describe("loaded plugin evidence", () => {
-  it("captures the real entry, version and load time at entry evaluation", () => {
+  it("captures the real entry, version and registration time asynchronously", async () => {
     const f = fixture();
-    const loaded = captureLoadedArtifact(pathToFileURL(f.loaded.entry).href);
+    const loaded = await captureLoadedArtifact(pathToFileURL(f.loaded.entry).href);
     expect(loaded).toMatchObject({ root: f.root, entry: f.loaded.entry, version: "1.2.3" });
+  });
+  it("selects an executable fallback only from the fixed absolute allowlist", async () => {
+    const available = vi.fn(async (path: string) => path === "/usr/local/bin/git");
+    expect(await resolveArtifactGit(available)).toBe("/usr/local/bin/git");
+    expect(available.mock.calls.map(([path]) => path)).toEqual(["/usr/bin/git", "/bin/git", "/usr/local/bin/git"]);
+  });
+  it("fails SHA verification closed when no allowlisted git is available", async () => {
+    expect(await resolveArtifactGit(async () => false)).toBeUndefined();
+    const f = fixture();
+    const loaded = await captureLoadedArtifact(pathToFileURL(f.loaded.entry).href, async () => undefined);
+    expect(loaded).toMatchObject({ commit: null, clean: false });
+    expect(verifyArtifact(loaded, "abcdef1", f.install).status).toBe("FAIL");
   });
   it.each(["abcdef1", "1.2.3", "v1.2.3"])("matches explicit expected commit/version %s", (expectation) => {
     const f = fixture();

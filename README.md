@@ -21,7 +21,7 @@ Run `openclaw imajin verify --expect <deployed-sha> --json` on the box.
 `openclaw-gateway.service`). SHA prefixes must have at least seven hex digits;
 an explicit package version (optionally prefixed with `v`) is also supported.
 Omitting `--expect` fails the plugin check, never compares HEAD with itself.
-The loaded module snapshots its entry, revision, version and load time;
+The first registration asynchronously snapshots its entry, revision, version and registration time;
 verification reports that evidence, requires a matching install record, and
 fails dirty SHA loads, changed dist or source newer than dist. Source trees
 must remain available for freshness evidence; unsupported layouts fail honestly.
@@ -60,8 +60,10 @@ and wake checks can incur two small turns and retain their session history;
 they use fresh sessions and `deliver:false`, not outbound Telegram messages.
 Secrets, raw journal lines, model response bodies and transport errors are
 never included in the report. An inaccessible/non-systemd journal is FAIL,
-not an empty healthy log. Personal-owner speaker support remains #242: until
-the real path supports it, check 10 fails honestly. No bypass is introduced.
+not an empty healthy log. Personal owners use the merged `/imajin_link`
+command in this bot's private Telegram DM and approve its private link;
+check 10 probes the same live speaker path afterwards. Minting a link alone
+does not pass, and an unapproved or revoked link still fails. No bypass is introduced.
 
 ## Delegated WebSocket registration
 

@@ -1,5 +1,7 @@
-import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { constants, readdirSync, statSync } from "node:fs";
+import { access, readFile, stat } from "node:fs/promises";
+import { promisify } from "node:util";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fail, pass } from "./verify.js";
@@ -13,19 +15,47 @@ export interface LoadedArtifact {
   loadedAt: number;
   entryMtime: number;
 }
-/** Snapshot at entry-module evaluation, never infer a loaded revision at verify time. */
-export function captureLoadedArtifact(entryUrl: string): LoadedArtifact {
+const execute = promisify(execFile);
+const GIT_PATHS = ["/usr/bin/git", "/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"] as const;
+async function executable(path: string): Promise<boolean> {
+  try {
+    await access(path, constants.X_OK);
+    const info = await stat(path);
+    return info.isFile() && (info.mode & 0o022) === 0;
+  } catch { return false; }
+}
+/** Never search an inherited PATH or execute a relative/missing candidate. */
+export async function resolveArtifactGit(available = executable): Promise<string | undefined> {
+  for (const path of GIT_PATHS) {
+    if (await available(path)) return path;
+  }
+}
+
+/** Snapshot at first registration, never infer a loaded revision at verify time. */
+export async function captureLoadedArtifact(
+  entryUrl: string, findGit = resolveArtifactGit,
+): Promise<LoadedArtifact> {
+  const loadedAt = Date.now();
   const entry = fileURLToPath(entryUrl);
   const root = dirname(entry).endsWith("/dist") ? dirname(dirname(entry)) : dirname(entry);
+  const [info, manifest] = await Promise.all([stat(entry), readFile(join(root, "package.json"), "utf8")]);
   let commit: string | null = null;
   let clean = false;
   try {
-    commit = execFileSync("/usr/bin/git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    clean = !execFileSync("/usr/bin/git", ["-C", root, "status", "--porcelain", "--untracked-files=normal"],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-  } catch { /* Non-git installs must match an explicit package version instead. */ }
-  return { entry, root, commit, clean, loadedAt: Date.now(),
-    entryMtime: statSync(entry).mtimeMs, version: JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version };
+    const git = await findGit();
+    if (git) {
+      const options = { encoding: "utf8" as const, timeout: 5_000, maxBuffer: 1024 * 1024 };
+      const head = await execute(git, ["-C", root, "rev-parse", "HEAD"], options);
+      const status = await execute(git, ["-C", root, "status", "--porcelain", "--untracked-files=normal"], options);
+      const after = await execute(git, ["-C", root, "rev-parse", "HEAD"], options);
+      if (head.stdout.trim() === after.stdout.trim()) {
+        commit = head.stdout.trim();
+        clean = !status.stdout.trim();
+      }
+    }
+  } catch { /* Missing git or failed evidence never authorizes a SHA match. */ }
+  return { entry, root, commit, clean, loadedAt,
+    entryMtime: info.mtimeMs, version: JSON.parse(manifest).version };
 }
 
 function newestSource(root: string): number {

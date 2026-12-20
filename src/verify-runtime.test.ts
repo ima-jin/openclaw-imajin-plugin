@@ -5,6 +5,7 @@ import { createImajinDefaultRouter } from "./imajin-default-routing.js";
 import { ImajinCatalogCache } from "./imajin-provider.js";
 import { PluginServiceRuntime } from "./plugin-service-runtime.js";
 import { createChannelSpeakerResolver } from "./channel-speaker.js";
+import { createChannelLinkHandler } from "./channel-link.js";
 
 function fixture(actAs?: string) {
   const identity = { config: {
@@ -135,18 +136,37 @@ describe("gateway runtime probes", () => {
     const f = fixture();
     vi.mocked(f.deps.resolveSpeaker).mockResolvedValue(resolution as any);
     expect(await f.probe({ agentId: "main", check: "owner-telegram" })).toMatchObject({
-      status: "FAIL", reason: expect.stringContaining("#242"),
+      status: "FAIL", reason: expect.stringContaining("/imajin_link"),
     });
   });
-  it("the real speaker resolver fails personal-owner boxes honestly until #242", async () => {
-    const f = fixture();
-    const credential = vi.fn();
-    f.deps.resolveSpeaker = createChannelSpeakerResolver("https://kernel.invalid", {
-      identity: () => f.identity, credential,
+  it("verifies personal-owner admission after /imajin_link approval and refuses again on revocation", async () => {
+    const f = fixture("did:imajin:owner");
+    const now = Date.now();
+    let approved = false;
+    const auth = { identity: () => f.identity, credential: vi.fn(async () => ({ token: "inert-bot-session", expiresAt: now + 600_000 })) };
+    const fetcher = vi.fn(async (url: any) => String(url).endsWith("/agent")
+      ? Response.json({ url: `https://kernel.invalid/auth/channel-link/${"a".repeat(32)}`,
+        expiresAt: new Date(now + 900_000).toISOString() }, { status: 201 })
+      : Response.json(approved ? { did: "did:imajin:owner", admitted: true, reason: null }
+        : { did: null, admitted: false, reason: "unknown_sender" }));
+    f.deps.resolveSpeaker = createChannelSpeakerResolver("https://kernel.invalid", auth, fetcher);
+    const verify = () => createVerifyRuntime(f.deps)({ agentId: "main", check: "owner-telegram" });
+    expect(await verify()).toMatchObject({ status: "FAIL", reason: expect.stringContaining("/imajin_link") });
+    const link = createChannelLinkHandler("https://kernel.invalid", {
+      auth, fetcher, prepareIdentities: async () => {}, isActive: () => true, now: () => now,
     });
-    expect(await createVerifyRuntime(f.deps)({ agentId: "main", check: "owner-telegram" }))
-      .toMatchObject({ status: "FAIL", reason: expect.stringContaining("#242") });
-    expect(credential).not.toHaveBeenCalled();
+    const reply = await link({ channel: "telegram", senderId: "12345", from: "telegram:12345",
+      agentId: "main", sessionKey: "agent:main:telegram:direct:12345",
+      isAuthorizedSender: true, senderIsOwner: true, assertOwnerCurrent: () => {} });
+    expect(reply.channelData?.telegram?.buttons).toHaveLength(1);
+    expect((await verify()).status).toBe("FAIL"); // Minting is not approval.
+    approved = true;
+    expect((await verify()).status).toBe("PASS");
+    approved = false;
+    expect((await verify()).status).toBe("FAIL");
+    expect(fetcher).toHaveBeenCalledWith("https://kernel.invalid/auth/api/channel-link/speaker",
+      expect.objectContaining({ body: JSON.stringify({ channel: "telegram", channelUid: "12345" }),
+        headers: expect.objectContaining({ "x-acting-as": "did:imajin:owner" }) }));
   });
   it("protects the RPC with operator.admin and sanitizes failures", async () => {
     const api = { registerGatewayMethod: vi.fn() };

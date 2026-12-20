@@ -84,7 +84,7 @@ export function registerAgentPlugin(api: any, config: {
   horizon?: HorizonConfig;
   attestation?: TurnUsageAttestationConfig;
   githubLocalChannel?: GithubLocalChannelConfig;
-}, artifact?: LoadedArtifact): AgentPluginRegistration {
+}, artifact?: LoadedArtifact | Promise<LoadedArtifact | undefined>): AgentPluginRegistration {
   registerWakeSealCli(api, config, addVerifyCommand);
   registerVerifyGateway(api);
   const identities = new AgentIdentities();

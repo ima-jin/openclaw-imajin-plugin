@@ -12,7 +12,7 @@ import { PluginServiceRuntime } from "./plugin-service-runtime.js";
 
 export interface VerifyRuntimeDeps {
   api: any;
-  artifact?: LoadedArtifact;
+  artifact?: LoadedArtifact | Promise<LoadedArtifact | undefined>;
   getConfig(): any;
   getIdentity(id: string): AgentIdentity | undefined;
   socket(id: string): WsServiceStatus | undefined;
@@ -125,7 +125,7 @@ export function createVerifyRuntime(deps: VerifyRuntimeDeps) {
         const speaker = await deps.resolveSpeaker(agentId, { channel: "telegram", channelUid });
         return speaker.status === "resolved" && speaker.admitted === true && speaker.did === ownerDid
           ? pass("Configured owner's Telegram resolves and is admitted by live channel-speaker path")
-          : fail("Owner Telegram not admitted by live channel-speaker path; personal-owner support tracked in #242");
+          : fail("Owner Telegram not admitted by live channel-speaker path; the configured owner must use /imajin_link in this bot's private Telegram DM and approve the link");
       },
   };
   return async (input: any): Promise<Verdict> => {
@@ -134,7 +134,8 @@ export function createVerifyRuntime(deps: VerifyRuntimeDeps) {
       return fail("Unknown or invalid agent");
     }
     if (input.check === "plugin") {
-      return deps.artifact ? verifyArtifact(deps.artifact, input.expect, input.install)
+      const artifact = await deps.artifact;
+      return artifact ? verifyArtifact(artifact, input.expect, input.install)
         : fail("not automatable: loaded entry evidence unavailable");
     }
     const identity = deps.getIdentity(agentId);
