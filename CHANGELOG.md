@@ -6,6 +6,7 @@
   Control UI marker or a kernel membership call. Channel senders remain fail-closed;
   refusals name the existing private approval page. Personal-owner Telegram linking
   is blocked on ima-jin/imajin-ai#3676; use authenticated TUI/Control UI for recovery.
+- Loop-event publish 401/403 warnings log status and principal once per process per pair, independently of the transient-failure throttle; no credentials or event/response bodies are logged (#132).
 - **Control UI operator admission (#219).** Tailscale and trusted-proxy sessions bind to the gateway-validated device or verified policy identity without a device token; synthetic/runtime/tool callers and stale authority remain refused.
 - **Stable identity refresh (#202).** Revalidating unchanged sealed keys keeps
   the existing identity generation, bound tools, catalog, session and socket

@@ -121,6 +121,8 @@ const MAX_REF_LENGTH = 512;
 const MAX_QUEUE_LENGTH = 256;
 const POST_TIMEOUT_MS = 10_000;
 const FAILURE_LOG_INTERVAL_MS = 60_000;
+// Identity refreshes recreate senders; auth warnings survive for the process lifetime.
+const warnedAuthFailures = new Set<string>();
 
 // --- Ids ---
 
@@ -375,7 +377,13 @@ export function createLoopSender(options: LoopSenderOptions): LoopSender {
       };
       const request = await transport.sign(transition.type, payload);
       const res = await transport.post(request);
-      if (!res.ok) {
+      if (res.status === 401 || res.status === 403) {
+        const key = JSON.stringify([res.status, principal]);
+        if (!warnedAuthFailures.has(key)) {
+          warnedAuthFailures.add(key);
+          log.warn(`[imajin-loops] publish rejected: HTTP ${res.status} principal=${JSON.stringify(principal)}`);
+        }
+      } else if (!res.ok) {
         logFailure(`${transition.type} rejected by kernel (HTTP ${res.status})`);
       }
     } catch (err: unknown) {
