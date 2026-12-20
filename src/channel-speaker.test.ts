@@ -169,7 +169,7 @@ describe("org channel admission before dispatch", () => {
     expect(f.auth.credential).toHaveBeenCalledWith("bot");
   });
 
-  it.each(["not_member", "removed", "presence_refused", "agent_refused"])(
+  it.each(["not_member", "removed", "presence_refused", "agent_refused", "not_owner"])(
     "refuses linked %s even for an allowlisted/owner group sender before model or billing", async (reason) => {
       const f = fixture();
       f.lookup.mockResolvedValue(Response.json({ ...linked, admitted: false, reason }));
@@ -434,7 +434,7 @@ describe("channel speaker resolution", () => {
     expect(f.lookup).toHaveBeenCalledTimes(3);
   });
 
-  it.each(["not_member", "removed", "presence_refused", "agent_refused"])(
+  it.each(["not_member", "removed", "presence_refused", "agent_refused", "not_owner"])(
     "exposes kernel metadata %s without making a policy decision", async (reason) => {
       const f = fixture();
       f.lookup.mockResolvedValue(Response.json({ ...linked, admitted: false, reason }));

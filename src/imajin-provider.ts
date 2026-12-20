@@ -68,6 +68,7 @@
 
 import { AgentInferenceAuth } from "./inference-auth.js";
 import { createChannelSpeakerResolver } from "./channel-speaker.js";
+import { createChannelLinkHandler } from "./channel-link.js";
 import { createAgentInferenceWrapper } from "./inference-stream.js";
 import type { AgentIdentity } from "./agent-identities.js";
 import { familyBaseUrl, inferenceFamily, type InferenceApi } from "./inference-families.js";
@@ -770,6 +771,7 @@ export async function fetchImajinProxyHealthz(baseUrl: string): Promise<ImajinPr
 }
 
 export interface RegisteredImajinProvider {
+  channelLinkHandler(deps: Omit<Parameters<typeof createChannelLinkHandler>[1], "auth">): ReturnType<typeof createChannelLinkHandler>;
   resolveSpeaker: ReturnType<typeof createChannelSpeakerResolver>;
   clearAuth(): void;
   discoverSelf(agentId: string): Promise<unknown>;
@@ -853,6 +855,7 @@ export function registerImajinProvider(
   });
 
   return {
+    channelLinkHandler: (deps) => createChannelLinkHandler(options.nodeUrl ?? "", { ...deps, auth }),
     resolveSpeaker: createChannelSpeakerResolver(options.nodeUrl ?? "", auth),
     clearAuth: () => { auth.clear(); catalogs.clear(); },
     discoverSelf: (agentId) => auth.discoverSelf(agentId),

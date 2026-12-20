@@ -37,6 +37,7 @@ import { registerWakeSealCli } from "./wake-seal.js";
 import { AgentGithubAuth } from "./github-auth.js";
 import { createGithubChannel, type GithubLocalChannelConfig } from "./github-channel.js";
 import { createPeerSenderLookup } from "./peer-sender.js";
+import { CHANNEL_LINK_FAILURE, registerChannelLinkCommand } from "./channel-link.js";
 
 interface AgentToolContext extends CardContext {
   runId?: string;
@@ -328,6 +329,14 @@ export function registerAgentPlugin(api: any, config: {
     startDiscovery();
     refresh.start();
   });
+  runtime.channelLink = provider.channelLinkHandler({
+    prepareIdentities,
+    isActive: () => !retired && PluginServiceRuntime.owner() === runtime,
+  });
+  if (api.registrationMode === undefined || api.registrationMode === "full") {
+    registerChannelLinkCommand(api, (ctx) => PluginServiceRuntime.owner()?.channelLink?.(ctx)
+      ?? Promise.resolve({ text: CHANNEL_LINK_FAILURE }));
+  }
   const memory = registerImajinMemory(api, config, {
     getIdentity: (agentId) => identities.get(agentId), prepareIdentities,
     isActive: () => !retired && PluginServiceRuntime.owner() === runtime,

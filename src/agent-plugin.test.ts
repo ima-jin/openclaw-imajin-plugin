@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { AgentInferenceAuth } from "./inference-auth.js";
 import * as hostRuntime from "openclaw/plugin-sdk/plugin-runtime";
 import { peerSessionKey } from "./peer-boundaries.js";
+import { CHANNEL_LINK_FAILURE } from "./channel-link.js";
 
 const mocks = vi.hoisted(() => ({
   signer: vi.fn(),
@@ -775,6 +776,7 @@ function agent(id: string, tools?: string[]): AgentIdentityConfig {
 }
 
 function register(config: any, registrationMode = "full", runtime?: unknown, apiOverrides: Record<string, unknown> = {}) {
+  const commands: any[] = [];
   const tools: any[] = [];
   const services: any[] = [];
   const providers: any[] = [];
@@ -782,6 +784,7 @@ function register(config: any, registrationMode = "full", runtime?: unknown, api
   plugin.register({
     pluginConfig: config, registrationMode, config: { secrets: {} }, runtime,
     registerProvider: (provider: any) => providers.push(provider),
+    registerCommand: (command: any) => commands.push(command),
     registerTool: (tool: any) => tools.push(tool),
     registerService: (service: any) => services.push(service),
     on: (name: string, handler: any) => hooks.push({ name, handler }),
@@ -789,7 +792,7 @@ function register(config: any, registrationMode = "full", runtime?: unknown, api
     ...apiOverrides,
   });
   return {
-    tools, services, providers,
+    tools, services, providers, commands,
     agentTools: (ctx: any) => tools.flatMap((tool) => typeof tool === "function" ? tool(ctx) ?? [] : [tool]),
     emit: (name: string, event: object, ctx?: object) => hooks.filter((hook) => hook.name === name)
       .map((hook) => hook.handler(event, ctx)),
@@ -797,6 +800,61 @@ function register(config: any, registrationMode = "full", runtime?: unknown, api
     stop: async () => { for (const service of services) await service.stop(); },
   };
 }
+
+describe("registered personal-owner Telegram linking", () => {
+  it("routes native private replies through the active runtime's selected bot, then refuses after stop", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const credential = vi.spyOn(AgentInferenceAuth.prototype, "credential").mockImplementation(async (id) => ({
+      token: `fixture-${id}`, expiresAt: Date.now() + 600_000,
+    }));
+    const privateUrl = `https://kernel.invalid/auth/channel-link/${"b".repeat(32)}`;
+    const requests: Array<{ path: string; init?: RequestInit }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+      const path = new URL(input).pathname;
+      requests.push({ path, init });
+      return path.endsWith("/agent")
+        ? Response.json({ url: privateUrl, expiresAt: new Date(Date.now() + 899_000).toISOString() }, { status: 201 })
+        : Response.json({ data: [] });
+    }));
+    const config = {
+      nodeUrl: "https://kernel.invalid", gatewayAgent: "main",
+      agents: { main: agent("main"), bot: { ...agent("bot"), actAs: "did:imajin:personal-owner" } },
+      modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
+    };
+    const registry = register(config);
+    const ctx = {
+      channel: "telegram", senderId: "12345", from: "telegram:12345", agentId: "bot",
+      sessionKey: "agent:bot:telegram:direct:12345", accountId: "personal-bot",
+      isAuthorizedSender: true, senderIsOwner: true, assertOwnerCurrent: vi.fn(),
+    };
+    const command = registry.commands.find((c) => c.name === "imajin_link");
+    expect(await command.handler(ctx)).toEqual({ text: CHANNEL_LINK_FAILURE });
+    expect(register(config, "discovery").commands).toEqual([]);
+    await registry.start();
+    requests.length = 0;
+    credential.mockClear();
+    // A shadow registry must forward to the started runtime, not load another signer.
+    const shadow = register(config);
+    const reply = await shadow.commands[0].handler(ctx);
+    expect(reply.text).not.toContain(privateUrl);
+    expect(reply.channelData.telegram).toEqual({
+      linkPreview: false, buttons: [[{ text: "Approve Telegram link", url: privateUrl }]],
+    });
+    expect(credential).toHaveBeenCalledWith("bot");
+    expect(credential).not.toHaveBeenCalledWith("main");
+    expect(requests).toHaveLength(1);
+    expect(requests[0].init?.headers).toMatchObject({
+      Authorization: "Bearer fixture-bot", "X-Acting-As": "did:imajin:personal-owner",
+    });
+    expect(JSON.parse(String(requests[0].init?.body))).toEqual({ channel: "telegram", channelUid: "12345" });
+    expect(mocks.injectors.every((injector) => injector.inject.mock.calls.length === 0)).toBe(true);
+    expect(vi.mocked(console.log).mock.calls.flat().join(" ")).not.toContain(privateUrl);
+    await registry.stop();
+    expect(await command.handler(ctx)).toEqual({ text: CHANNEL_LINK_FAILURE });
+    expect(requests).toHaveLength(1);
+  });
+});
 
 beforeEach(() => {
   mocks.sockets.length = mocks.injectors.length = 0;

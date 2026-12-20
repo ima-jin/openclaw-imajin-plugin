@@ -8,7 +8,7 @@ import { speakerReference } from "./inference-turn.js";
 export const CHANNEL_SPEAKER_PATH = "/auth/api/channel-link/speaker";
 const CHANNELS = new Set(["telegram", "whatsapp", "signal"]);
 const DENIAL_REASONS = new Set([
-  "not_member", "removed", "presence_refused", "agent_refused",
+  "not_member", "removed", "presence_refused", "agent_refused", "not_owner",
 ]);
 
 export interface ChannelAccount {
@@ -178,9 +178,9 @@ export interface ChannelIngressRefusal {
 function refuseChannelTurn(): ChannelIngressRefusal {
   return {
     handled: true,
-    text: "This bot could not admit your message. Ask the operator for this bot's private approval link "
-      + "on its Imajin kernel at /auth/channel-link/<token>, then check admission for this bot. "
-      + "Personal-owner Telegram linking needs kernel support; use authenticated TUI/Control UI for recovery.",
+    text: "This bot could not admit your message. The configured owner can send /imajin_link "
+      + "without arguments in this bot's private Telegram DM to receive its /auth/channel-link/<token> approval link. "
+      + "Use authenticated TUI/Control UI for recovery.",
   };
 }
 

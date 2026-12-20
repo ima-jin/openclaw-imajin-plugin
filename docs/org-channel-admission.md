@@ -115,28 +115,58 @@ redacted TUI transcript showing the response rather than an admission refusal.
 Repeat from the configured tailnet gateway connection if used. These are
 post-merge owner-box checks, not claims of live verification from unit tests.
 
-### Personal main-bot Telegram: kernel gap, not an owner bypass
+### Personal main-bot Telegram: private owner link, not an owner bypass
 
 A main bot with `actAs` set to its personal owner's DID still needs a
-bot-scoped channel link and a kernel admission decision. The current
-`POST /auth/api/channel-link/agent` and speaker routes require an assigned
-**org** acting identity; a personal acting owner gets **403** even if the
-Telegram sender really owns the box. Reusing an Artifact link, changing the
-bot to act as an org, or trusting `senderIsOwner` is not a recovery path.
+bot-scoped channel link and a kernel admission decision. Kernel v0.9.5
+(ima-jin/imajin-ai#3676, PR #3677) supports verified personal owners.
+Reusing an Artifact link or changing the bot to act as an org is not recovery.
+
+In a **private Telegram DM with that bot**, the host-authenticated owner sends
+**`/imajin_link` with no arguments**. The native command runs without a model
+turn and before ordinary message admission. It posts
+`{"channel":"telegram","channelUid":"<verified sender ID>"}` to
+`POST /auth/api/channel-link/agent` using **that bot's own** short-lived
+`app+jwt` (`sub = azp = bot DID`, audience `imajin:apps`, scope
+`infer:completions`) and `X-Acting-As: <configured actAs owner DID>`.
+No service credential, session cookie, copied token or typed sender ID is used.
+
+The native command reply stays in the same bot account's DM. The private `url`
+is delivered only in the **Approve Telegram link** button, not in reply text,
+so native command transcript text and message-sent content do not contain it.
+Link previews are disabled. The owner opens the button and selects their
+**personal owner acting identity**, not an
+org/business identity, and presses **Approve**. The next ordinary message
+rechecks the kernel speaker endpoint; minting alone never admits a turn.
+The kernel validates the stored bot/owner binding and requires the approver
+to be that owner. Links expire in 15 minutes. The plugin never logs them.
+
+The command requires the host's `requiredScopes: ["operator.admin"]` native
+command contract, which exposes verified `senderIsOwner` and
+`assertOwnerCurrent` to scoped commands. It additionally checks the verified
+numeric sender against the private `from` address, refuses groups/topics,
+typed arguments, missing ownership, ambiguous agent routing and retired
+authority, and rechecks after asynchronous work. These are **native command**
+facts, not admission-hook payload flags. An unsupported host fails closed:
+upgrade the host rather than weakening the owner check. The published
+`openclaw@2026.12.10` command-registration and plugin-command-execution modules
+were inspected for this contract. Existing Telegram DM/command policies must
+already allow the owner to reach the command; this feature never edits them.
 
 The real approval page is **`/auth/channel-link/<token>` on the configured
 Imajin kernel**, reached through the private `url` returned by a supported
 link-token mint. It is not `/auth/settings`, and the literal `<token>` is
-not a usable URL. Refusals name this page and direct the owner to authenticated
-TUI/Control UI recovery instead of promising that org membership will repair
-a personal bot. Do not invent a link-start endpoint or put a one-time token
-in shared logs.
+not a usable URL. Refusals name `/imajin_link` and retain authenticated
+TUI/Control UI recovery. The handler accepts only a 201 response with an
+unexpired, at-most-15-minute HTTPS link on the configured kernel origin and
+the exact approval path, with no query, fragment or embedded credentials.
+Do not put a one-time token in shared logs.
 
-Personal-owner link mint and owner-only channel admission are blocked on
-[ima-jin/imajin-ai#3676](https://github.com/ima-jin/imajin-ai/issues/3676),
-a native sub-issue of plugin #237. Until that kernel work lands, personal
-main-bot Telegram remains refused; the owner uses the authenticated operator
-surface. For an **org-assigned** main bot, the existing flow below applies:
+TODO (#241): once `openclaw imajin verify` merges to main, add a check using
+the configured owner's verified Telegram sender and this bot's speaker
+endpoint; pass only for `did === configured actAs` and `admitted === true`.
+The verify command is not on main at this change's baseline.
+For an **org-assigned** main bot, the existing flow below applies:
 substitute that main bot's own credential/namespace and configured org
 acting identity for Artifact, never a raw personal session DID.
 
