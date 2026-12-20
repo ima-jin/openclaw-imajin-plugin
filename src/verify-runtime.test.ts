@@ -4,6 +4,7 @@ import { AGENT_TOOL_NAMES, type AgentIdentity } from "./agent-identities.js";
 import { createImajinDefaultRouter } from "./imajin-default-routing.js";
 import { ImajinCatalogCache } from "./imajin-provider.js";
 import { PluginServiceRuntime } from "./plugin-service-runtime.js";
+import { createChannelSpeakerResolver } from "./channel-speaker.js";
 
 function fixture(actAs?: string) {
   const identity = { config: {
@@ -136,6 +137,16 @@ describe("gateway runtime probes", () => {
     expect(await f.probe({ agentId: "main", check: "owner-telegram" })).toMatchObject({
       status: "FAIL", reason: expect.stringContaining("#242"),
     });
+  });
+  it("the real speaker resolver fails personal-owner boxes honestly until #242", async () => {
+    const f = fixture();
+    const credential = vi.fn();
+    f.deps.resolveSpeaker = createChannelSpeakerResolver("https://kernel.invalid", {
+      identity: () => f.identity, credential,
+    });
+    expect(await createVerifyRuntime(f.deps)({ agentId: "main", check: "owner-telegram" }))
+      .toMatchObject({ status: "FAIL", reason: expect.stringContaining("#242") });
+    expect(credential).not.toHaveBeenCalled();
   });
   it("protects the RPC with operator.admin and sanitizes failures", async () => {
     const api = { registerGatewayMethod: vi.fn() };

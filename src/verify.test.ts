@@ -14,6 +14,7 @@ function fixture() {
   });
   const cli = vi.fn(async (args: string[]): Promise<any> => {
     if (args[1] === "status") return { service: { runtime: { status: "running" } }, rpc: { ok: true } };
+    if (args[0] === "plugins") return { install: { source: "path", installPath: "/plugin" } };
     const params = JSON.parse(args[args.indexOf("--params") + 1]);
     switch (args[2]) {
       case "health": return { ok: true };

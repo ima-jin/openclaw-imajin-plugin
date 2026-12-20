@@ -8,8 +8,9 @@ export function addVerifyCommand(imajin: any): void {
     .option("--service <unit>", "User systemd gateway service", "openclaw-gateway.service")
     .action(async (options: any) => {
       const report = await runVerify(options, createVerifyDeps());
-      console.log(options.json ? JSON.stringify(report, null, 2)
-        : report.checks.map((check) => `${check.status} ${check.id}. ${check.name}: ${check.reason}`).join("\n"));
+      // The host redirects plugin console output to stderr; stdout is the deploy contract.
+      process.stdout.write((options.json ? JSON.stringify(report, null, 2)
+        : report.checks.map((check) => `${check.status} ${check.id}. ${check.name}: ${check.reason}`).join("\n")) + "\n");
       process.exitCode = report.ok ? 0 : 1;
     });
 }

@@ -59,7 +59,10 @@ export async function runVerify(options: VerifyOptions, deps: VerifyDeps): Promi
       ? pass("Gateway service running and health RPC healthy")
       : fail("Gateway service not running or health probe unhealthy");
   });
-  await record("plugin", () => probe("plugin", { expect: options.expect }));
+  await record("plugin", async () => {
+    const inspected = await deps.cli(["plugins", "inspect", "imajin", "--json"]);
+    return probe("plugin", { expect: options.expect, install: inspected?.install });
+  });
   await record("channel", () => probe("channel"));
   await record("config", () => probe("config"));
   await record("tools", async () => {
@@ -72,8 +75,9 @@ export async function runVerify(options: VerifyOptions, deps: VerifyDeps): Promi
       : pass("Plugin tools registered in live host catalog", { names: expected.evidence.names });
   });
   await record("model", async () => {
+    const sessionKey = `agent:${options.agent}:imajin-verify:${randomUUID()}`;
     const turn = await rpc("agent", {
-      agentId: options.agent, sessionKey: `agent:${options.agent}:imajin-verify:${randomUUID()}`,
+      agentId: options.agent, sessionKey, createSessionIfMissing: true,
       message: "Post-deploy verification. Reply with OK only. Do not use tools.",
       deliver: false, idempotencyKey: randomUUID(),
     }, true);
@@ -87,11 +91,15 @@ export async function runVerify(options: VerifyOptions, deps: VerifyDeps): Promi
     }
     const limits = await probe("limits", { model: meta.model });
     if (limits.status !== "PASS") return limits;
-    if (!Number.isSafeInteger(meta.contextTokens) || meta.contextTokens !== limits.evidence.contextWindow) {
+    const inventory = Number.isSafeInteger(meta.contextTokens) ? undefined
+      : await rpc("sessions.list", { agentId: options.agent, search: sessionKey });
+    const session = inventory?.sessions?.find((entry: any) => entry.key === sessionKey);
+    const contextTokens = meta.contextTokens ?? session?.contextTokens;
+    if (!Number.isSafeInteger(contextTokens) || contextTokens !== limits.evidence.contextWindow) {
       return fail("not automatable: turn context limit missing or differs from live kernel catalog");
     }
     return pass("Model responded with context limit matching live kernel metadata", {
-      provider: meta.provider, model: meta.model, contextTokens: meta.contextTokens,
+      provider: meta.provider, model: meta.model, contextTokens,
       maxOutputTokens: limits.evidence.maxOutputTokens,
     });
   });
@@ -106,7 +114,7 @@ export async function runVerify(options: VerifyOptions, deps: VerifyDeps): Promi
     }
     const completed = await rpc("agent.wait", { runId, timeoutMs: 60_000 });
     if (completed?.status !== "ok") return fail("Derived wake did not complete successfully");
-    const sessions = await rpc("sessions.list", { agentId: options.agent });
+    const sessions = await rpc("sessions.list", { agentId: options.agent, search: sessionKey });
     return sessions?.sessions?.some((session: any) => session.key === sessionKey)
       ? pass("Test wake completed in derived warp-events session", { runId, sessionKey })
       : fail("not automatable: completed wake session absent from live session inventory");
@@ -123,13 +131,14 @@ export async function runVerify(options: VerifyOptions, deps: VerifyDeps): Promi
 }
 
 const execute = promisify(execFile);
-export function createVerifyDeps(): VerifyDeps {
-  const command = async (file: string, args: string[]) => {
-    const { stdout, stderr } = await execute(file, args, {
-      timeout: 100_000, maxBuffer: 4 * 1024 * 1024, encoding: "utf8",
-    });
-    return { stdout, stderr };
-  };
+type VerifyCommand = (file: string, args: string[]) => Promise<{ stdout: string; stderr: string }>;
+const executeVerifyCommand: VerifyCommand = async (file, args) => {
+  const { stdout, stderr } = await execute(file, args, {
+    timeout: 100_000, maxBuffer: 4 * 1024 * 1024, encoding: "utf8",
+  });
+  return { stdout, stderr };
+};
+export function createVerifyDeps(command: VerifyCommand = executeVerifyCommand): VerifyDeps {
   return {
     cli: async (args) => {
       const entry = process.argv[1];
@@ -140,7 +149,7 @@ export function createVerifyDeps(): VerifyDeps {
       if (!/^[a-zA-Z0-9@_.-]+\.service$/.test(service) || service.startsWith("-")) {
         throw new Error("Invalid systemd unit");
       }
-      const show = await command("systemctl", ["--user", "show", service,
+      const show = await command("/usr/bin/systemctl", ["--user", "show", service,
         "--property=ActiveEnterTimestamp", "--property=InvocationID"]);
       const values = Object.fromEntries(show.stdout.trim().split("\n").map((line) => {
         const index = line.indexOf("=");
@@ -149,12 +158,12 @@ export function createVerifyDeps(): VerifyDeps {
       if (!values.ActiveEnterTimestamp || !/^[a-f0-9]{32}$/.test(values.InvocationID)) {
         throw new Error("Service restart boundary unavailable");
       }
-      const journal = await command("journalctl", ["--user", "--unit", service,
+      const journal = await command("/usr/bin/journalctl", ["--user", "--unit", service,
         "--since", values.ActiveEnterTimestamp, `_SYSTEMD_INVOCATION_ID=${values.InvocationID}`,
         "--output=json", "--no-pager"]);
       // Access errors can otherwise look exactly like an empty, healthy journal.
       if (journal.stderr.trim()) throw new Error("Journal completeness unavailable");
-      const after = await command("systemctl", ["--user", "show", service, "--property=InvocationID", "--value"]);
+      const after = await command("/usr/bin/systemctl", ["--user", "show", service, "--property=InvocationID", "--value"]);
       if (after.stdout.trim() !== values.InvocationID) throw new Error("Gateway restarted during journal read");
       return { restart: values.ActiveEnterTimestamp,
         entries: journal.stdout.trim() ? journal.stdout.trim().split("\n").map((line) => JSON.parse(line)) : [] };

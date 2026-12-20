@@ -20,8 +20,8 @@ export function captureLoadedArtifact(entryUrl: string): LoadedArtifact {
   let commit: string | null = null;
   let clean = false;
   try {
-    commit = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    clean = !execFileSync("git", ["-C", root, "status", "--porcelain", "--untracked-files=normal"],
+    commit = execFileSync("/usr/bin/git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    clean = !execFileSync("/usr/bin/git", ["-C", root, "status", "--porcelain", "--untracked-files=normal"],
       { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch { /* Non-git installs must match an explicit package version instead. */ }
   return { entry, root, commit, clean, loadedAt: Date.now(),

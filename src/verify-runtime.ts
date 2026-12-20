@@ -57,20 +57,8 @@ export function verifyConfiguration(host: any, identity: AgentIdentity, agentId:
 }
 
 export function createVerifyRuntime(deps: VerifyRuntimeDeps) {
-  return async (input: any): Promise<Verdict> => {
-    const agentId = input?.agentId;
-    if (typeof agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(agentId)) {
-      return fail("Unknown or invalid agent");
-    }
-    const host = deps.getConfig();
-    if (input.check === "plugin") {
-      return deps.artifact ? verifyArtifact(deps.artifact, input.expect, host?.plugins?.installs?.imajin)
-        : fail("not automatable: loaded entry evidence unavailable");
-    }
-    const identity = deps.getIdentity(agentId);
-    if (!identity) return fail("Selected agent identity unresolved; no fallback identity");
-    switch (input.check) {
-      case "channel": {
+  const probes: Record<string, (agentId: string, identity: AgentIdentity, host: any, input: any) => Promise<Verdict> | Verdict> = {
+      channel: async (agentId, identity) => {
         identity.client.invalidateAuthentication();
         await identity.client.authenticatedCookie();
         const socket = deps.socket(agentId);
@@ -78,9 +66,9 @@ export function createVerifyRuntime(deps: VerifyRuntimeDeps) {
           && (!identity.config.actAs || identity.config.actAs === identity.config.did || socket.actAs?.state === "registered")
           ? pass("Fresh kernel challenge-response succeeded and channel socket connected")
           : fail("Authenticated channel socket or acting registration unavailable");
-      }
-      case "config": return verifyConfiguration(host, identity, agentId);
-      case "tools": {
+      },
+      config: (agentId, identity, host) => verifyConfiguration(host, identity, agentId),
+      tools: (agentId, identity) => {
         const tools = deps.tools(agentId);
         const names = tools?.map((tool: any) => tool.name);
         const expected = AGENT_TOOL_NAMES.filter((name) =>
@@ -89,8 +77,8 @@ export function createVerifyRuntime(deps: VerifyRuntimeDeps) {
           || expected.some((name) => !names.includes(name))
           ? fail("Expected plugin tools (including imajin_warp) unavailable for agent")
           : pass("Started runtime supplies all configured plugin tools", { names: [...expected] });
-      }
-      case "limits": {
+      },
+      limits: async (agentId, _identity, _host, input) => {
         const raw = await deps.catalog(agentId) as any;
         const model = raw?.data?.find((entry: any) => entry.id === input.model);
         const contextWindow = model?.imajin?.contextWindow;
@@ -99,8 +87,8 @@ export function createVerifyRuntime(deps: VerifyRuntimeDeps) {
           && Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0 && maxOutputTokens <= contextWindow
           ? pass("Live kernel publishes real model limits", { contextWindow, maxOutputTokens })
           : fail("Kernel model limits absent/invalid; conservative fallback is not verification (#208)");
-      }
-      case "default-admission": {
+      },
+      "default-admission": async (agentId) => {
         const ctx = { agentId, runId: `imajin-verify:${randomUUID()}`,
           modelProviderId: "imajin", modelId: "default" };
         try {
@@ -110,8 +98,8 @@ export function createVerifyRuntime(deps: VerifyRuntimeDeps) {
             ? pass("Live follows-default beforeModelResolve and admission accepted", { model: resolved.modelOverride })
             : fail("Kernel default model unavailable or denied by live policy");
         } finally { deps.router.onAgentEnd({}, ctx); }
-      }
-      case "wake": {
+      },
+      wake: async (agentId, identity, host) => {
         const notifications = agentNotifications(agentId, identity.config);
         const base = notifications.wakeSessionKey!;
         if (base !== `agent:${agentId}:warp-events`) {
@@ -128,8 +116,8 @@ export function createVerifyRuntime(deps: VerifyRuntimeDeps) {
         });
         return result.ok && result.runId ? pass("Derived wake admitted by real hooks/agent path", { runId: result.runId, sessionKey })
           : fail("Derived wake not admitted with a correlated run ID");
-      }
-      case "owner-telegram": {
+      },
+      "owner-telegram": async (agentId, identity, host) => {
         const { ownerDid, channelUid, channel } = ownerFacts(host, identity);
         if (!channelUid || channel !== "telegram" || typeof ownerDid !== "string" || !validateDid(ownerDid)) {
           return fail("Configured Telegram owner identity missing");
@@ -138,9 +126,21 @@ export function createVerifyRuntime(deps: VerifyRuntimeDeps) {
         return speaker.status === "resolved" && speaker.admitted === true && speaker.did === ownerDid
           ? pass("Configured owner's Telegram resolves and is admitted by live channel-speaker path")
           : fail("Owner Telegram not admitted by live channel-speaker path; personal-owner support tracked in #242");
-      }
-      default: return fail("Unknown verification check");
+      },
+  };
+  return async (input: any): Promise<Verdict> => {
+    const agentId = input?.agentId;
+    if (typeof agentId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(agentId)) {
+      return fail("Unknown or invalid agent");
     }
+    if (input.check === "plugin") {
+      return deps.artifact ? verifyArtifact(deps.artifact, input.expect, input.install)
+        : fail("not automatable: loaded entry evidence unavailable");
+    }
+    const identity = deps.getIdentity(agentId);
+    if (!identity) return fail("Selected agent identity unresolved; no fallback identity");
+    return Object.hasOwn(probes, input.check)
+      ? probes[input.check](agentId, identity, deps.getConfig(), input) : fail("Unknown verification check");
   };
 }
 
