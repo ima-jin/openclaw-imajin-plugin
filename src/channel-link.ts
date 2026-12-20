@@ -70,6 +70,9 @@ function approvalUrl(body: unknown, nodeUrl: string, now: number): string | unde
 export function createChannelLinkHandler(nodeUrl: string, deps: ChannelLinkDeps) {
   const fetcher = deps.fetcher ?? ((...args) => fetch(...args));
   const now = deps.now ?? Date.now;
+  let end = nodeUrl.length;
+  while (end > 0 && nodeUrl[end - 1] === "/") end--;
+  const endpoint = `${nodeUrl.slice(0, end)}/auth/api/channel-link/agent`;
   return async (ctx: ChannelLinkContext): Promise<ChannelLinkReply> => {
     if (!privateOwner(ctx)) return { text: OWNER_ONLY };
     // Snapshot host routing facts before any asynchronous preparation.
@@ -98,7 +101,7 @@ export function createChannelLinkHandler(nodeUrl: string, deps: ChannelLinkDeps)
       };
       const { token } = await deps.auth.credential(agentId);
       checkIdentity();
-      const response = await fetcher(`${nodeUrl.replace(/\/+$/, "")}/auth/api/channel-link/agent`, {
+      const response = await fetcher(endpoint, {
         method: "POST", redirect: "error",
         headers: {
           "Content-Type": "application/json", "Cache-Control": "no-store",
