@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentIdentity } from "./agent-identities.js";
 import { createChannelAdmissionHandler, createChannelSpeakerResolver } from "./channel-speaker.js";
 import {
@@ -8,6 +8,19 @@ import {
 const now = Date.parse("2026-12-20T12:00:00Z");
 const url = `https://kernel.invalid/auth/channel-link/${"a".repeat(32)}`;
 const minted = () => ({ url, expiresAt: new Date(now + 900_000).toISOString() });
+const logMethods = ["log", "warn", "error", "info", "debug"] as const;
+const sensitive = [url, "https://kernel.invalid", "fixture-own-bot", "did:imajin:owner",
+  "did:imajin:business", "did:imajin:bot", "Bearer", "fixture.jwt.material"];
+
+function expectFailureLog(reason: string) {
+  expect(console.warn).toHaveBeenCalledOnce();
+  expect(console.warn).toHaveBeenCalledWith(reason);
+  for (const method of logMethods) {
+    if (method !== "warn") expect(console[method]).not.toHaveBeenCalled();
+    const output = JSON.stringify(vi.mocked(console[method]).mock.calls);
+    for (const value of sensitive) expect(output).not.toContain(value);
+  }
+}
 
 function fixture(actAs: string | undefined = "did:imajin:owner") {
   const identity = { config: { did: "did:imajin:bot", actAs } } as AgentIdentity;
@@ -34,6 +47,9 @@ function fixture(actAs: string | undefined = "did:imajin:owner") {
     retire: () => { active = false; }, replace: () => { current = { ...identity }; } };
 }
 
+beforeEach(() => {
+  for (const method of logMethods) vi.spyOn(console, method).mockImplementation(() => {});
+});
 afterEach(() => vi.restoreAllMocks());
 
 describe("private owner Telegram channel linking", () => {
@@ -61,6 +77,7 @@ describe("private owner Telegram channel linking", () => {
       expect(f.ctx.accountId).toBe("personal-bot");
       expect(f.ctx.from).toBe("telegram:12345");
       expect(Object.keys(reply).sort()).toEqual(["channelData", "text"]); // No model continuation or routing override.
+      for (const method of logMethods) expect(console[method]).not.toHaveBeenCalled();
     },
   );
 
@@ -103,10 +120,27 @@ describe("private owner Telegram channel linking", () => {
 
   it.each([400, 401, 403, 404, 429, 500, 503, 200])("sanitizes HTTP %s without retry or credential fallback", async (status) => {
     const f = fixture();
-    f.fetcher.mockResolvedValue(Response.json({ error: url }, { status }));
+    const response = Response.json({ error: sensitive.join(" ") }, { status });
+    const json = vi.spyOn(response, "json");
+    f.fetcher.mockResolvedValue(response);
     expect(await f.handler(f.ctx)).toEqual({ text: CHANNEL_LINK_FAILURE });
+    expectFailureLog(`kernel_status=${status}`);
+    expect(json).not.toHaveBeenCalled();
     expect(f.fetcher).toHaveBeenCalledOnce();
     expect(f.auth.credential).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the kernel status as the only log even if body cancellation fails", async () => {
+    const f = fixture();
+    const response = new Response("fixture response body", { status: 403 });
+    vi.spyOn(response.body!, "cancel").mockRejectedValue(new Error(sensitive.join(" ")));
+    f.fetcher.mockResolvedValue(response);
+    expect(await f.handler(f.ctx)).toEqual({ text: CHANNEL_LINK_FAILURE });
+    expectFailureLog("kernel_status=403");
+  });
+
+  it("preserves the failure reply byte-for-byte", () => {
+    expect(CHANNEL_LINK_FAILURE).toBe("Could not create your private Telegram approval link. Try /imajin_link again in this bot's DM, or use authenticated TUI/Control UI.");
   });
 
   it.each([
@@ -124,20 +158,42 @@ describe("private owner Telegram channel linking", () => {
     const f = fixture();
     f.fetcher.mockResolvedValue(Response.json(body, { status: 201 }));
     expect(await f.handler(f.ctx)).toEqual({ text: CHANNEL_LINK_FAILURE });
+    expectFailureLog("invalid_url");
   });
 
-  it.each(["prepare", "credential", "fetch", "json", "owner"] as const)("never logs or echoes %s exceptions", async (step) => {
-    const logs = ["log", "warn", "error", "info", "debug"].map((method) =>
-      vi.spyOn(console, method as "log").mockImplementation(() => {}));
+  it.each(["prepare", "credential", "fetch", "json", "owner"] as const)("logs only the %s exception class, never its values", async (step) => {
     const f = fixture();
-    const failure = new Error(`${url} fixture-own-bot`);
+    const failure = new Error(sensitive.join(" "));
     if (step === "prepare") f.prepareIdentities.mockRejectedValue(failure);
     if (step === "credential") f.auth.credential.mockRejectedValue(failure);
     if (step === "fetch") f.fetcher.mockRejectedValue(failure);
     if (step === "json") f.fetcher.mockResolvedValue(new Response("invalid", { status: 201 }));
     if (step === "owner") vi.mocked(f.ctx.assertOwnerCurrent!).mockImplementation(() => { throw failure; });
     expect(await f.handler(f.ctx)).toEqual({ text: CHANNEL_LINK_FAILURE });
-    for (const log of logs) expect(log).not.toHaveBeenCalled();
+    expectFailureLog(`exception=${step === "json" ? "SyntaxError" : "Error"}`);
+  });
+
+  it.each(["did:imajin:owner", "did:imajin:business"])("logs value-free failures for acting identity %s", async (actAs) => {
+    const f = fixture(actAs);
+    f.fetcher.mockResolvedValue(Response.json({ error: sensitive.join(" ") }, { status: 403 }));
+    expect(await f.handler(f.ctx)).toEqual({ text: CHANNEL_LINK_FAILURE });
+    expectFailureLog("kernel_status=403");
+    expect(f.fetcher.mock.calls[0][1]?.headers).toMatchObject({ "X-Acting-As": actAs });
+  });
+
+  it.each([
+    ["TypeError", new TypeError(sensitive.join(" "))],
+    ["AbortError", new DOMException(sensitive.join(" "), "AbortError")],
+    ["TimeoutError", new DOMException(sensitive.join(" "), "TimeoutError")],
+    ["Error", Object.assign(new Error(sensitive.join(" ")), { name: sensitive.join("\n") })],
+    ["Error", sensitive.join(" ")],
+    ["Error", { name: sensitive.join(" "), message: sensitive.join(" ") }],
+    ["Error", null],
+  ])("logs only the safe class %s for thrown value %#", async (name, failure) => {
+    const f = fixture();
+    f.fetcher.mockRejectedValue(failure);
+    expect(await f.handler(f.ctx)).toEqual({ text: CHANNEL_LINK_FAILURE });
+    expectFailureLog(`exception=${name}`);
   });
 
   it.each(["retire", "replace", "revoke", "sender", "account", "agent", "owner", "group"] as const)(
