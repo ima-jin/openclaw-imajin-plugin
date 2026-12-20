@@ -38,6 +38,9 @@ import { AgentGithubAuth } from "./github-auth.js";
 import { createGithubChannel, type GithubLocalChannelConfig } from "./github-channel.js";
 import { createPeerSenderLookup } from "./peer-sender.js";
 import { CHANNEL_LINK_FAILURE, registerChannelLinkCommand } from "./channel-link.js";
+import { addVerifyCommand } from "./verify-cli.js";
+import { createVerifyRuntime, registerVerifyGateway } from "./verify-runtime.js";
+import type { LoadedArtifact } from "./verify-artifact.js";
 
 interface AgentToolContext extends CardContext {
   runId?: string;
@@ -81,8 +84,9 @@ export function registerAgentPlugin(api: any, config: {
   horizon?: HorizonConfig;
   attestation?: TurnUsageAttestationConfig;
   githubLocalChannel?: GithubLocalChannelConfig;
-}): AgentPluginRegistration {
-  registerWakeSealCli(api, config);
+}, artifact?: LoadedArtifact | Promise<LoadedArtifact | undefined>): AgentPluginRegistration {
+  registerWakeSealCli(api, config, addVerifyCommand);
+  registerVerifyGateway(api);
   const identities = new AgentIdentities();
   const mcpAuth = new AgentMcpAuth(config.nodeUrl, (agentId) => identities.get(agentId));
   const githubAuth = new AgentGithubAuth(config.nodeUrl, (agentId) => identities.get(agentId));
@@ -340,6 +344,13 @@ export function registerAgentPlugin(api: any, config: {
   const memory = registerImajinMemory(api, config, {
     getIdentity: (agentId) => identities.get(agentId), prepareIdentities,
     isActive: () => !retired && PluginServiceRuntime.owner() === runtime,
+  });
+  runtime.verifyProbe = createVerifyRuntime({
+    api, artifact, getConfig: currentConfig,
+    getIdentity: (id) => identities.get(id), socket: (id) => sockets.get(id)?.status(),
+    tools: (id) => runtime.agentTools?.({ agentId: id, sessionKey: `agent:${id}:main` }),
+    router: defaultRouter, catalog: (id) => provider.verifyCatalog(id),
+    resolveSpeaker: (id, account) => provider.resolveSpeaker(id, account),
   });
   runtime.agentTools = (ctx: AgentToolContext) => {
     const diagnostic = identities.diagnostic(ctx.agentId);

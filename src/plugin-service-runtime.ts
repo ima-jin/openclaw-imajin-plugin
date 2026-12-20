@@ -45,6 +45,7 @@ function alreadyDispatched(event: unknown, name: string): boolean {
 export class PluginServiceRuntime {
   channelLink?: (ctx: ChannelLinkContext) => Promise<ChannelLinkReply>;
   readonly inferenceTurns = new InferenceTurns();
+  verifyProbe?: (input: unknown) => Promise<import("./verify.js").Verdict>;
   agentTools?: (ctx: { agentId?: string; sessionKey?: string; runId?: string }) => unknown;
   defaultRoutingStatus?: () => ImajinDefaultRoutingStatus;
   statusIdentity?: (agentId?: string) => StatusIdentity;

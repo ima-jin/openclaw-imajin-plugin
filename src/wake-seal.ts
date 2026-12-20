@@ -135,10 +135,12 @@ interface CliCommand {
 export function registerWakeSealCli(api: {
   registerCli?: (registrar: (ctx: { program: CliCommand; config: any }) => void,
     options: { commands: string[]; descriptors: object[] }) => void;
-}, config: { nodeUrl?: string; agents?: Record<string, AgentIdentityConfig> }): void {
+}, config: { nodeUrl?: string; agents?: Record<string, AgentIdentityConfig> },
+registerAdditional?: (imajin: any) => void): void {
   api.registerCli?.(({ program, config: hostConfig }) => {
-    program.command("imajin").description("Imajin agent administration")
-      .command("seal-wake").description("Seal this agent's purpose-bound wake hook grant")
+    const imajin = program.command("imajin").description("Imajin agent administration");
+    registerAdditional?.(imajin);
+    imajin.command("seal-wake").description("Seal this agent's purpose-bound wake hook grant")
       .option("--agent <id>", "Local agent map entry", "main")
       .action(async ({ agent }) => {
         const identities = new AgentIdentities();

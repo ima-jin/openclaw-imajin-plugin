@@ -6,6 +6,9 @@
  */
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { registerAgentPlugin } from "./src/agent-plugin.js";
+import { captureLoadedArtifact } from "./src/verify-artifact.js";
+
+let loadedArtifact: Promise<Awaited<ReturnType<typeof captureLoadedArtifact>> | undefined> | undefined;
 
 export default definePluginEntry({
   id: "imajin",
@@ -26,6 +29,7 @@ export default definePluginEntry({
         "See README.md: Required agent map and migration. Operator config is never rewritten.",
       );
     }
-    registerAgentPlugin(api, config);
+    loadedArtifact ??= captureLoadedArtifact(import.meta.url).catch(() => undefined);
+    registerAgentPlugin(api, config, loadedArtifact);
   },
 });

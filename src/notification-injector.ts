@@ -502,7 +502,7 @@ type HookTokenSource = "secretRef" | "config" | "env" | "none";
  * test that doesn't configure a SecretRef) never need those two specifiers
  * to resolve on disk — see the module doc at the top of this file.
  */
-async function resolveHookToken(
+export async function resolveHookToken(
   api: any,
   raw: SecretInput | undefined,
 ): Promise<{ token: string | undefined; source: HookTokenSource }> {
@@ -568,7 +568,7 @@ interface WakeHookResult {
  * drains. Never logs `hookToken`; it only ever appears in the `Authorization`
  * header of the outgoing request.
  */
-async function postWakeHook(params: {
+export async function postWakeHook(params: {
   gatewayPort: number;
   hooksPath: string;
   hookToken: string;
@@ -579,6 +579,7 @@ async function postWakeHook(params: {
   /** Hook run label; defaults to the wake's `imajin-wake`. */
   name?: string;
   model?: string;
+  deliver?: boolean;
 }): Promise<WakeHookResult> {
   const url = `http://127.0.0.1:${params.gatewayPort}${params.hooksPath}/agent`;
   const controller = new AbortController();
@@ -597,7 +598,7 @@ async function postWakeHook(params: {
         idempotencyKey: params.idempotencyKey,
         sessionMode: "persistent",
         sessionKey: params.sessionKey,
-        deliver: true,
+        deliver: params.deliver ?? true,
         name: params.name ?? "imajin-wake",
         ...(params.model ? { model: params.model } : {}),
       }),
