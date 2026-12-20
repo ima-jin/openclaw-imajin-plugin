@@ -1,6 +1,7 @@
 import type { AgentIdentity } from "./agent-identities.js";
 import { signMessage } from "./approval-bridge.js";
 import { InferenceAuthError } from "./inference-auth.js";
+import { delegatedSection } from "./identity-card-delegated.js";
 import {
   channelRows, githubRow, inferenceRow, mcpRow, publicText, record, row,
   type CardContext, type ConnectorRow, type ConfigScope,
@@ -136,10 +137,13 @@ function buildCard(options: CardOptions, identity: AgentIdentity, config: unknow
   ];
   if (githubReason) rows[3].reason += `; ${githubReason}`;
   mergeKernelRows(rows, snapshot, mapping);
+  const delegated = delegatedSection(snapshot.body);
+  rows.push(...delegated.rows);
   const principal = record(snapshot.body?.identity);
   return {
     kind: "imajin.identity-card",
     agentId: options.context.agentId,
+    ...(delegated.status ? { delegatedConnectorsStatus: delegated.status } : {}),
     identity: {
       did: publicText(principal.did), handle: publicText(principal.handle), kind: publicText(principal.kind),
       tier: publicText(principal.tier), actAs: publicText(principal.actAs),
