@@ -11,6 +11,7 @@ import { ImajinClient } from "./client.js";
 import { createChatTool } from "./tools.js";
 import type { NotificationFrame } from "./ws-service.js";
 import type { WsNotificationsConfig } from "./notification-injector.js";
+import { PEER_HISTORY_UNAVAILABLE } from "./peer-history.js";
 
 const AGENT = "did:imajin:agent";
 const OWNER = "did:imajin:owner";
@@ -442,6 +443,93 @@ describe("peer-agent chat isolation", () => {
     expect(f.sendMessage).toHaveBeenCalledWith(dmDid(AGENT, PEER), PEER_APPROVAL_NOTE,
       expect.objectContaining({ onBehalfOf: "self", replyToMessageId: "approval" }));
     expect(f.handler.beforeToolCall({ toolName: "exec", params: {} }, { sessionKey: key })?.block).toBe(true);
+  });
+});
+
+describe("peer kernel history wake integration", () => {
+  const PEER = "did:imajin:peer";
+  function setup() {
+    const f = fixture();
+    f.api.runtime.config.current = () => ({
+      agents: { defaults: {} }, hooks: { allowedSessionKeyPrefixes: ["agent:staff:imajin-peer:"] },
+    });
+    f.deps.senderType.mockResolvedValue("agent");
+    return f;
+  }
+  function history() {
+    return { ...message(AGENT, "Remember the blue teapot"), id: "old",
+      conversationDid: dmDid(AGENT, PEER), createdAt: "2026-12-14T10:00:00Z" };
+  }
+  function post(f: ReturnType<typeof fixture>, id = "msg-dm") {
+    f.getMessages.mockResolvedValueOnce({ messages: [{ ...message(PEER), id }], hasMore: false })
+      .mockResolvedValueOnce({ messages: [history()], hasMore: false });
+    return f.handler.handle({ ...notification(PEER), id: `ntf-${id}` });
+  }
+
+  it("hydrates the first peer wake and every post-idle-reset turn without reading a transcript", async () => {
+    vi.useFakeTimers();
+    const f = setup();
+    await post(f);
+    await vi.advanceTimersByTimeAsync(16 * 60_000);
+    await post(f, "after-idle-reset");
+    f.handler.dispose();
+    f.handler = createChatWakeHandler(f.api, f.config, f.deps);
+    await post(f, "after-restart");
+    expect(f.dispatch).toHaveBeenCalledTimes(3);
+    for (const [p] of f.dispatch.mock.calls) {
+      expect(p.ctx.SessionKey).toBe(peerSessionKey("staff", dmDid(AGENT, PEER)));
+      expect(p.cfg.session.resetByChannel.imajin).toEqual({ mode: "idle", idleMinutes: 15 });
+      for (const field of ["Body", "BodyForAgent", "RawBody"]) {
+        expect(p.ctx[field]).toContain("Remember the blue teapot");
+        expect(p.ctx[field]).toContain('"senderKind":"self"');
+        expect(p.ctx[field]).toContain('"timestamp":"2026-12-14T10:00:00Z"');
+      }
+      expect(p.ctx.CommandAuthorized).toBe(false);
+      expect(p.ctx.BodyForCommands).toBe("");
+    }
+    expect(f.getMessages).toHaveBeenCalledTimes(6);
+    expect(f.getMessages.mock.calls.every(([conversation, opts]) =>
+      conversation === dmDid(AGENT, PEER) && opts.onBehalfOf === "self")).toBe(true);
+  });
+
+  it("a failed optional history read still dispatches and acknowledges the verified wake, once", async () => {
+    const f = setup();
+    f.getMessages.mockResolvedValueOnce({ messages: [message(PEER)], hasMore: false })
+      .mockRejectedValueOnce(new Error("private kernel failure"));
+    await f.handler.handle(notification(PEER));
+    expect(f.dispatch).toHaveBeenCalledOnce();
+    const ctx = f.dispatch.mock.calls[0][0].ctx;
+    expect(ctx.Body).toContain(PEER_HISTORY_UNAVAILABLE);
+    expect(ctx.Body).not.toContain("private");
+    expect(f.getMessages).toHaveBeenCalledTimes(2);
+    expect(f.deps.sendFrame).toHaveBeenCalledOnce();
+    expect(f.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it("never hydrates owner main and preserves its exact text/config after a peer turn", async () => {
+    const f = setup();
+    const cfg = f.api.runtime.config.current();
+    f.api.runtime.config.current = () => cfg;
+    await post(f);
+    f.getMessages.mockResolvedValueOnce({ messages: [message()], hasMore: false });
+    await f.handler.handle(notification());
+    const main = f.dispatch.mock.calls[1][0];
+    expect(main.ctx).toMatchObject({ SessionKey: "agent:staff:main", Body: "hello", BodyForAgent: "hello", RawBody: "hello" });
+    expect(main.cfg).toBe(cfg);
+    expect(f.getMessages).toHaveBeenCalledTimes(3);
+    expect(cfg).not.toHaveProperty("session");
+  });
+
+  it("does not dispatch after disposal during history hydration", async () => {
+    const f = setup();
+    f.getMessages.mockResolvedValueOnce({ messages: [message(PEER)], hasMore: false })
+      .mockImplementationOnce(async () => {
+        f.handler.dispose();
+        return { messages: [history()], hasMore: false };
+      });
+    await f.handler.handle(notification(PEER));
+    expect(f.dispatch).not.toHaveBeenCalled();
+    expect(f.sendMessage).not.toHaveBeenCalled();
   });
 });
 

@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- **Peer-session kernel history (#233).** Each admitted peer wake rebuilds bounded,
+  provenance-labeled untrusted context from only its conversation, as the agent.
+  Fresh/idle-reset sessions retain continuity without transcript reads; failed
+  hydration adds a short unavailable note without blocking the verified wake.
 - **Owner admission recovery (#237).** Gateway-token and paired TUI operators
   are admitted on webchat as the configured acting owner without the browser-only
   Control UI marker or a kernel membership call. Channel senders remain fail-closed;
