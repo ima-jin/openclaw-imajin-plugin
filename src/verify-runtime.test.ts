@@ -44,6 +44,18 @@ describe("gateway runtime probes", () => {
     f.host.plugins.entries.imajin.config.autoAcceptOwnerConnections = true;
     expect(verifyConfiguration(f.host, f.identity, "main").status).toBe("FAIL");
   });
+  it("uses accounts.default and rejects ambiguous bindings rather than borrowing another agent's account", () => {
+    const f = fixture();
+    f.host.channels.telegram = { accounts: {
+      default: { dmPolicy: "allowlist", allowFrom: [12345] }, other: { dmPolicy: "open" },
+    } };
+    f.host.bindings = [{ agentId: "other-agent", match: { channel: "telegram", accountId: "other" } }];
+    expect(verifyConfiguration(f.host, f.identity, "main").status).toBe("PASS");
+    f.host.bindings = ["default", "other"].map((accountId) => ({ agentId: "main", match: { channel: "telegram", accountId } }));
+    expect(verifyConfiguration(f.host, f.identity, "main")).toMatchObject({
+      status: "FAIL", reason: expect.stringContaining("Telegram account ambiguous"),
+    });
+  });
   it.each([false, null, "true", 1])("rejects non-true per-agent auto-accept %j", (value) => {
     const f = fixture();
     f.identity.config.autoAcceptOwnerConnections = value as any;

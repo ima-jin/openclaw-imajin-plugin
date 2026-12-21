@@ -73,4 +73,11 @@ describe("real host subprocess contracts", () => {
       ? Promise.resolve({ stdout: "b".repeat(32), stderr: "" }) : original(file, args));
     await expect(f.deps.journal("openclaw-gateway.service")).rejects.toThrow("Gateway restarted during journal read");
   });
+  it.each(["private raw log", "null", "[]", "123", "{}\ninvalid"])("names malformed journal output without disclosing it (%s)", async (stdout) => {
+    const f = fixture();
+    const original = f.command.getMockImplementation()!;
+    f.command.mockImplementation((file, args) => file === "/usr/bin/journalctl"
+      ? Promise.resolve({ stdout, stderr: "" }) : original(file, args));
+    await expect(f.deps.journal("openclaw-gateway.service")).rejects.toThrow("User gateway journal returned malformed JSON records");
+  });
 });

@@ -1,0 +1,21 @@
+#!/usr/bin/env node
+// Fixture-only CLI: never connects to a live gateway or modifies operator config.
+import { addVerifyCommand } from "../../dist/src/verify-cli.js";
+import { healthyVerifyFixture } from "../../dist/src/test-fixtures/verify-healthy.js";
+
+const args = process.argv.slice(2);
+if (args[0] !== "imajin" || args[1] !== "verify") throw new Error("Fixture supports only imajin verify");
+const options = { agent: "main", service: "openclaw-gateway.service" };
+for (let i = 2; i < args.length; i++) {
+  if (args[i] === "--json") options.json = true;
+  else if (["--agent", "--expect", "--service"].includes(args[i])) options[args[i].slice(2)] = args[++i];
+  else throw new Error("Unknown fixture option");
+}
+const fixture = await healthyVerifyFixture();
+globalThis.fetch = fixture.fetcher;
+const command = {
+  command() { return command; }, description() { return command; }, option() { return command; },
+  action(handler) { command.run = handler; },
+};
+addVerifyCommand(command, () => fixture.deps);
+await command.run(options);

@@ -21,7 +21,8 @@ const RPC_TIMEOUT_MS = 150_000;
 /** Only locally constructed, value-free diagnostics may enter the report. */
 export class VerifyUnavailable extends Error {}
 export function unavailableReason(error: unknown, context: string): string {
-  return `not automatable: ${error instanceof VerifyUnavailable ? error.message : `${context} unavailable; host returned no usable evidence`}`;
+  const detail = error instanceof VerifyUnavailable ? error.message : `${context} unavailable; host returned no usable evidence`;
+  return `not automatable: ${detail}`;
 }
 export interface VerifyReport {
   schemaVersion: 1;
@@ -218,8 +219,15 @@ export function createVerifyDeps(command: VerifyCommand = executeVerifyCommand):
       const after = await invoke("/usr/bin/systemctl", ["--user", "show", service, "--property=InvocationID", "--value"],
         "User systemd invocation recheck");
       if (after.stdout.trim() !== values.InvocationID) throw new VerifyUnavailable("Gateway restarted during journal read");
-      return { restart: values.ActiveEnterTimestamp,
-        entries: journal.stdout.trim() ? journal.stdout.trim().split("\n").map((line) => JSON.parse(line)) : [] };
+      try {
+        const entries = journal.stdout.trim() ? journal.stdout.trim().split("\n").map((line) => JSON.parse(line)) : [];
+        if (entries.some((entry) => !entry || typeof entry !== "object" || Array.isArray(entry))) {
+          throw new VerifyUnavailable("User gateway journal returned malformed JSON records");
+        }
+        return { restart: values.ActiveEnterTimestamp, entries };
+      } catch {
+        throw new VerifyUnavailable("User gateway journal returned malformed JSON records");
+      }
     },
   };
 }

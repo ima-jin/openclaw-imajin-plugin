@@ -38,8 +38,9 @@ function telegramAdmission(host: any, agentId: string): any {
     .filter((id: unknown): id is string => typeof id === "string" && id !== "*" && id.length > 0))];
   if (bound.length > 1) return undefined;
   const ids = Object.keys(accounts);
-  const accountId = bound[0] ?? root?.defaultAccount
-    ?? (Object.hasOwn(accounts, "default") ? "default" : ids.length === 1 ? ids[0] : undefined);
+  const singleAccount = ids.length === 1 ? ids[0] : undefined;
+  const fallback = Object.hasOwn(accounts, "default") ? "default" : singleAccount;
+  const accountId = bound[0] ?? root?.defaultAccount ?? fallback;
   if (ids.length && (!accountId || !Object.hasOwn(accounts, accountId))) return undefined;
   const account = accountId ? accounts[accountId] : undefined;
   const merged = { ...root, ...account, enabled: root?.enabled !== false && account?.enabled !== false };
