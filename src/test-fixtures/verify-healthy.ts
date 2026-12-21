@@ -34,7 +34,7 @@ export async function healthyVerifyFixture(actAs = "did:imajin:owner") {
     hooks: { enabled: true, allowRequestSessionKey: true, allowedSessionKeyPrefixes: ["agent:main:warp-events:"] },
   };
   const identity = { config: agent,
-    client: { invalidateAuthentication() {}, authenticatedCookie: async () => "fixture-not-a-credential" },
+    client: { invalidateAuthentication() {}, authenticatedCookie: () => Promise.resolve("fixture-not-a-credential") },
   } as unknown as AgentIdentity;
   const catalog = { data: [{ id: "fixture-model", imajin: { picked: true, contextWindow: 200_000, maxOutputTokens: 8192 } }] };
   const cache = new ImajinCatalogCache(async () => catalog, 60_000, Date.now, { info() {}, warn() {} });
@@ -42,7 +42,7 @@ export async function healthyVerifyFixture(actAs = "did:imajin:owner") {
     gatewayAgent: "main", getConfig: () => host, baseUrl: "https://kernel.invalid", probe: async () => ({ ok: true }) });
   const resolveSpeaker = createChannelSpeakerResolver("https://kernel.invalid", {
     identity: () => identity, credential: async () => ({ token: "fixture-not-a-credential", expiresAt: Date.now() + 60_000 }),
-  }, async () => Response.json({ did: "did:imajin:owner", admitted: true, reason: null }));
+  }, () => Promise.resolve(Response.json({ did: "did:imajin:owner", admitted: true, reason: null })));
   const probe = createVerifyRuntime({
     api: {}, artifact, getConfig: () => host, getIdentity: (id) => id === "main" ? identity : undefined,
     socket: () => ({ state: "open", actAs: { did: actAs, state: "registered" } }),
@@ -53,14 +53,14 @@ export async function healthyVerifyFixture(actAs = "did:imajin:owner") {
   let waits = 0;
   const invocation = "a".repeat(32);
   const restart = "Sun 2026-12-20 04:00:00 UTC";
-  const fetcher: typeof fetch = async (url, init) => {
+  const fetcher: typeof fetch = (url, init) => {
     if (String(url) !== "http://127.0.0.1:18789/hooks/agent" || init?.method !== "POST") {
       throw new Error("Fixture refuses unexpected network request");
     }
     const body = JSON.parse(String(init.body));
     if (body.deliver !== false || body.agentId !== "main") throw new Error("Fixture requires nondelivering wake");
     wakeSession = body.sessionKey;
-    return Response.json({ runId: "fixture-wake" });
+    return Promise.resolve(Response.json({ runId: "fixture-wake" }));
   };
   const command = async (file: string, argv: string[]) => {
     const json = (body: unknown) => ({ stdout: JSON.stringify(body), stderr: "" });
