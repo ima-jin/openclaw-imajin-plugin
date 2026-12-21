@@ -323,7 +323,8 @@ exposed. The cache does not renew grants or consent.
 
 The opt-in `githubLocalChannel` connects this cache privately to the box's
 GitHub passthrough, a messenger, never a principal. No wrapper, exec hook,
-environment injection, tool result, file, keyring or gh/git credential
+or wake event is needed: the channel is available throughout the plugin service.
+No environment injection, tool result, file, keyring or gh/git credential
 configuration is populated; do not place credentials in model-visible
 parameters. The kernel is the system of record for every proxied request.
 
