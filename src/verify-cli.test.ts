@@ -27,4 +27,18 @@ describe("verify CLI", () => {
     await command.action.mock.calls[0][0]({ agent: "main" });
     expect(log).toHaveBeenCalledWith("FAIL 10. owner-telegram: not admitted\n");
   });
+  it("passes --expect vX.Y.Z through and prints the loaded plugin version and SHA", async () => {
+    const command: any = { command: () => command, description: () => command,
+      option: () => command, action: vi.fn() };
+    const log = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    mocks.run.mockResolvedValue({ ok: true, checks: [{
+      id: 2, name: "plugin", status: "PASS", reason: "matched",
+      evidence: { loadedVersion: "0.2.0", loadedCommit: "abcdef1234567890" },
+    }] });
+    addVerifyCommand(command);
+    const options = { agent: "main", expect: "v0.2.0" };
+    await command.action.mock.calls[0][0](options);
+    expect(mocks.run).toHaveBeenCalledWith(options, mocks.deps);
+    expect(log).toHaveBeenCalledWith("PASS 2. plugin: matched [v0.2.0; abcdef1]\n");
+  });
 });

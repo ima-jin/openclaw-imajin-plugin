@@ -1,0 +1,44 @@
+name: Tag Release
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: tag-release
+  cancel-in-progress: false
+jobs:
+  tag-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Detect release on merged branch (ordinary merges are no-ops)
+        id: release
+        run: node scripts/release.mjs detect
+      - name: Tag resulting merge commit; reject collisions at another SHA
+        if: steps.release.outputs.is_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.release.outputs.tag }}
+          TARGET_SHA: ${{ steps.release.outputs.target }}
+        run: node scripts/release.mjs tag
+      - name: Create GitHub release with generated notes (idempotent)
+        if: steps.release.outputs.is_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          RELEASES=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name')
+          if ! printf '%s\n' "$RELEASES" | grep -Fxq "$TAG"; then
+            gh release create "$TAG" --verify-tag --generate-notes --title "$TAG"
+          fi
