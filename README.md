@@ -85,6 +85,7 @@ Live verification is post-merge; do not run the ownership mutation as a pre-merg
 
 ## Post-deploy verification (#241)
 
+Local checkout installs also require host install-record evidence; see #266.
 Deploy in this order: **checkout the intended revision → `npm ci --omit=peer
 --ignore-scripts` → `npm run build` → `plugins reloadAndResume`** using the
 host's plugin reload/resume operation. The package entry is `dist/index.js`;
