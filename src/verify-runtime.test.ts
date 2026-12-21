@@ -36,6 +36,48 @@ function fixture(actAs?: string) {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("gateway runtime probes", () => {
+  it.each([undefined, "did:imajin:org"])("ignores legacy top-level auto-accept in context %s", (actAs) => {
+    const f = fixture(actAs);
+    f.host.plugins.entries.imajin.config.autoAcceptOwnerConnections = false;
+    expect(verifyConfiguration(f.host, f.identity, "main").status).toBe("PASS");
+    f.identity.config.autoAcceptOwnerConnections = false;
+    f.host.plugins.entries.imajin.config.autoAcceptOwnerConnections = true;
+    expect(verifyConfiguration(f.host, f.identity, "main").status).toBe("FAIL");
+  });
+  it.each([false, null, "true", 1])("rejects non-true per-agent auto-accept %j", (value) => {
+    const f = fixture();
+    f.identity.config.autoAcceptOwnerConnections = value as any;
+    expect(verifyConfiguration(f.host, f.identity, "main").status).toBe("FAIL");
+  });
+  it.each(["single", "default", "binding"])("reads the selected Telegram account allowlist (%s)", (selection) => {
+    const f = fixture();
+    f.host.channels.telegram = { accounts: { jin: { dmPolicy: "allowlist", allowFrom: [" tg:12345 "] } } };
+    if (selection !== "single") f.host.channels.telegram.accounts.other = { dmPolicy: "disabled" };
+    if (selection === "default") f.host.channels.telegram.defaultAccount = "jin";
+    if (selection === "binding") f.host.bindings = [{ agentId: "main", match: { channel: "telegram", accountId: "jin" } }];
+    expect(verifyConfiguration(f.host, f.identity, "main").status).toBe("PASS");
+    f.host.channels.telegram.accounts.jin.allowFrom = [];
+    expect(verifyConfiguration(f.host, f.identity, "main").status).toBe("FAIL");
+  });
+  it.each([
+    { accounts: { a: {}, b: {} } },
+    { defaultAccount: "absent", accounts: { a: {} } },
+    { enabled: false, accounts: { a: { enabled: true, dmPolicy: "allowlist", allowFrom: ["12345"] } } },
+    { dmPolicy: "allowlist", allowFrom: ["12345"], accounts: { a: { enabled: false } } },
+    { dmPolicy: "allowlist", allowFrom: ["12345"], accounts: { a: { dmPolicy: "open" } } },
+    { dmPolicy: "allowlist", allowFrom: ["12345"], accounts: { a: { allowFrom: [] } } },
+  ])("does not borrow admission from another account or override denial %j", (telegram) => {
+    const f = fixture();
+    f.host.channels.telegram = telegram;
+    expect(verifyConfiguration(f.host, f.identity, "main").status).toBe("FAIL");
+  });
+  it("matches host root allowlist preservation instead of accepting a wildcard", () => {
+    const f = fixture();
+    f.host.channels.telegram.accounts = { jin: { allowFrom: ["*"] } };
+    expect(verifyConfiguration(f.host, f.identity, "main").status).toBe("PASS");
+    f.host.channels.telegram.allowFrom = ["67890"];
+    expect(verifyConfiguration(f.host, f.identity, "main").status).toBe("FAIL");
+  });
   it.each([undefined, "did:imajin:org"])("config uses the effective principal in personal/org context %s", async (actAs) => {
     const { host, identity } = fixture(actAs);
     expect(verifyConfiguration(host, identity, "main")).toMatchObject({

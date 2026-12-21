@@ -13,6 +13,21 @@ function fixture() {
 }
 afterEach(() => vi.restoreAllMocks());
 describe("real host subprocess contracts", () => {
+  it.each([
+    [{ stdout: JSON.stringify({ error: { details: { missingScope: "operator.admin" } } }) }, "requires RPC scope operator.admin"],
+    [{ stdout: JSON.stringify({ error: { type: "gateway_credentials_required" } }) }, "requires gateway credentials"],
+    [{ stdout: JSON.stringify({ error: { kind: "timeout" } }) }, "timed out"],
+    [{ killed: true }, "timed out"],
+    [{ stdout: JSON.stringify({ error: { code: "FORBIDDEN" } }) }, "refused by gateway authorization"],
+    [{ stderr: "Gateway agent from agent exec would lose inter-session attribution. private" }, "requires an operator shell"],
+    [{ stdout: "private", stderr: "private" }, "check executable, service access and gateway context"],
+    [{ stdout: JSON.stringify({ error: { details: { missingScope: "private" } } }) }, "check executable"],
+  ])("reports a safe actionable CLI diagnostic (%j)", async (error, reason) => {
+    const f = fixture();
+    f.command.mockRejectedValue(Object.assign(new Error("private"), error));
+    await expect(f.deps.cli(["gateway", "call", "agent"])).rejects.toThrow(reason);
+    await expect(f.deps.cli(["gateway", "call", "agent"])).rejects.not.toThrow("private");
+  });
   it("reuses the exact host CLI entry, no shell or secret-bearing arguments", async () => {
     const f = fixture();
     expect(await f.deps.cli(["gateway", "status", "--json"])).toEqual({ ok: true });
@@ -29,7 +44,7 @@ describe("real host subprocess contracts", () => {
       restart, entries: [{ PRIORITY: "6", MESSAGE: "started" }],
     });
     expect(f.command).toHaveBeenCalledWith("/usr/bin/journalctl", [
-      "--user", "--unit", "openclaw-gateway.service", "--since", restart,
+      "--user", "--user-unit", "openclaw-gateway.service",
       `_SYSTEMD_INVOCATION_ID=${invocation}`, "--output=json", "--no-pager",
     ]);
   });

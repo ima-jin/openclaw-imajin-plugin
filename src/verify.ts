@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 export const VERIFY_NAMES = [
   "gateway", "plugin", "channel", "config", "tools", "model",
@@ -15,6 +16,13 @@ export interface CheckResult {
   reason: string;
   evidence?: Record<string, unknown>;
 }
+const TURN_SECONDS = 120;
+const RPC_TIMEOUT_MS = 150_000;
+/** Only locally constructed, value-free diagnostics may enter the report. */
+export class VerifyUnavailable extends Error {}
+export function unavailableReason(error: unknown, context: string): string {
+  return `not automatable: ${error instanceof VerifyUnavailable ? error.message : `${context} unavailable; host returned no usable evidence`}`;
+}
 export interface VerifyReport {
   schemaVersion: 1;
   ok: boolean;
@@ -24,6 +32,8 @@ export interface VerifyOptions { agent: string; expect?: string; service: string
 export interface VerifyDeps {
   cli(args: string[]): Promise<any>;
   journal(service: string): Promise<{ restart: string; entries: Array<{ PRIORITY?: string; MESSAGE?: string }> }>;
+  now?: () => number;
+  pause?: (ms: number) => Promise<void>;
 }
 export function pass(reason: string, evidence?: Record<string, unknown>) {
   return { status: "PASS" as const, reason, ...(evidence ? { evidence } : {}) };
@@ -36,16 +46,16 @@ export type Verdict = ReturnType<typeof pass> | ReturnType<typeof fail>;
 /** Never return raw subprocess, credential, journal, model or transport text. */
 export async function runVerify(options: VerifyOptions, deps: VerifyDeps): Promise<VerifyReport> {
   const checks: CheckResult[] = [];
-  const rpc = (method: string, params: object, final = false) => deps.cli([
+  const rpc = (method: string, params: object) => deps.cli([
     "gateway", "call", method, "--params", JSON.stringify(params),
-    "--json", "--timeout", "90000", ...(final ? ["--expect-final"] : []),
+    "--json", "--timeout", String(RPC_TIMEOUT_MS),
   ]);
   const probe = (check: VerifyName | "limits", extra = {}) =>
     rpc("imajin.verify", { check, agentId: options.agent, ...extra });
   const record = async (name: VerifyName, fn: () => Promise<Verdict>) => {
     let verdict: Verdict;
     try { verdict = await fn(); }
-    catch { verdict = fail("not automatable: required host probe unavailable, refused, timed out or malformed"); }
+    catch (error) { verdict = fail(unavailableReason(error, `${name} probe`)); }
     // An unknown response shape is not a successful probe.
     if (!verdict || !["PASS", "FAIL"].includes(verdict.status) || typeof verdict.reason !== "string") {
       verdict = fail("not automatable: malformed verification response");
@@ -76,11 +86,11 @@ export async function runVerify(options: VerifyOptions, deps: VerifyDeps): Promi
   });
   await record("model", async () => {
     const sessionKey = `agent:${options.agent}:imajin-verify:${randomUUID()}`;
-    const turn = await rpc("agent", {
-      agentId: options.agent, sessionKey, createSessionIfMissing: true,
-      message: "Post-deploy verification. Reply with OK only. Do not use tools.",
-      deliver: false, idempotencyKey: randomUUID(),
-    }, true);
+    // The supported agent command supplies the local operator scope and follows
+    // the final response; generic gateway call agent requests only operator.write.
+    const turn = await deps.cli(["agent", "--agent", options.agent, "--session-key", sessionKey,
+      "--message", "Post-deploy verification. Reply with OK only. Do not use tools.",
+      "--timeout", String(TURN_SECONDS), "--json"]);
     const meta = turn?.result?.meta?.agentMeta;
     const payloads = turn?.result?.payloads;
     if (turn?.status !== "ok" || !Array.isArray(payloads)
@@ -112,8 +122,20 @@ export async function runVerify(options: VerifyOptions, deps: VerifyDeps): Promi
       || !sessionKey.startsWith(`agent:${options.agent}:warp-events:`)) {
       return fail("Wake probe did not identify an admitted derived warp-events session");
     }
-    const completed = await rpc("agent.wait", { runId, timeoutMs: 60_000 });
-    if (completed?.status !== "ok") return fail("Derived wake did not complete successfully");
+    const now = deps.now ?? Date.now;
+    const deadline = now() + TURN_SECONDS * 1000;
+    let completed: any;
+    do {
+      completed = await rpc("agent.wait", { runId, timeoutMs: Math.max(0, deadline - now()) });
+      if (completed?.runId !== runId) return fail("not automatable: agent.wait returned no matching wake run ID");
+      if (completed.status === "ok") break;
+      if (!["pending", "timeout"].includes(completed.status) || completed.endedAt !== undefined) {
+        return fail("Derived wake ended without successful completion");
+      }
+      if (now() >= deadline) return fail("not automatable: derived wake completion timed out after 120 seconds");
+      await (deps.pause ?? sleep)(250);
+    } while (now() < deadline);
+    if (completed?.status !== "ok") return fail("not automatable: derived wake completion timed out after 120 seconds");
     const sessions = await rpc("sessions.list", { agentId: options.agent, search: sessionKey });
     return sessions?.sessions?.some((session: any) => session.key === sessionKey)
       ? pass("Test wake completed in derived warp-events session", { runId, sessionKey })
@@ -134,37 +156,68 @@ const execute = promisify(execFile);
 type VerifyCommand = (file: string, args: string[]) => Promise<{ stdout: string; stderr: string }>;
 const executeVerifyCommand: VerifyCommand = async (file, args) => {
   const { stdout, stderr } = await execute(file, args, {
-    timeout: 100_000, maxBuffer: 4 * 1024 * 1024, encoding: "utf8",
+    timeout: 160_000, maxBuffer: 4 * 1024 * 1024, encoding: "utf8",
   });
   return { stdout, stderr };
 };
 export function createVerifyDeps(command: VerifyCommand = executeVerifyCommand): VerifyDeps {
+  const invoke = async (file: string, args: string[], context: string) => {
+    try { return await command(file, args); }
+    catch (error: any) {
+      // Inspect only known categories, never propagate subprocess text or causes.
+      let body: any;
+      try { body = JSON.parse(error?.stdout ?? ""); } catch { /* Non-JSON is not evidence. */ }
+      const missingScope = body?.error?.details?.missingScope;
+      if (["operator.admin", "operator.read", "operator.write", "operator.sessions.read"].includes(missingScope)) {
+        throw new VerifyUnavailable(`${context} requires RPC scope ${missingScope}; authorize this CLI device`);
+      }
+      if (error?.killed || body?.error?.kind === "timeout") {
+        throw new VerifyUnavailable(`${context} timed out; RPC deadline 150 seconds, subprocess deadline 160 seconds`);
+      }
+      if (body?.error?.type === "gateway_credentials_required") {
+        throw new VerifyUnavailable(`${context} requires gateway credentials or a paired operator device`);
+      }
+      if (/from agent exec would lose inter-session attribution/.test(String(error?.stderr ?? ""))) {
+        throw new VerifyUnavailable(`${context} requires an operator shell, not agent exec; host attribution policy refuses CLI agent dispatch`);
+      }
+      if (body?.error?.code === "FORBIDDEN") {
+        throw new VerifyUnavailable(`${context} refused by gateway authorization; check this CLI device's RPC scopes`);
+      }
+      throw new VerifyUnavailable(`${context} unavailable; check executable, service access and gateway context`);
+    }
+  };
   return {
     cli: async (args) => {
       const entry = process.argv[1];
-      if (!entry || !isAbsolute(entry)) throw new Error("Host CLI entry unavailable");
-      return JSON.parse((await command(process.execPath, [entry, ...args])).stdout);
+      if (!entry || !isAbsolute(entry)) throw new VerifyUnavailable("Host CLI entry unavailable; an absolute OpenClaw entry is required");
+      const context = args[0] === "gateway" ? `gateway ${args[2] ?? args[1]}` : `${args[0]} ${args[1]}`;
+      const result = await invoke(process.execPath, [entry, ...args], context);
+      try { return JSON.parse(result.stdout); }
+      catch { throw new VerifyUnavailable(`${context} returned malformed JSON`); }
     },
     journal: async (service) => {
       if (!/^[a-zA-Z0-9@_.-]+\.service$/.test(service) || service.startsWith("-")) {
-        throw new Error("Invalid systemd unit");
+        throw new VerifyUnavailable("Invalid systemd unit");
       }
-      const show = await command("/usr/bin/systemctl", ["--user", "show", service,
-        "--property=ActiveEnterTimestamp", "--property=InvocationID"]);
+      const show = await invoke("/usr/bin/systemctl", ["--user", "show", service,
+        "--property=ActiveEnterTimestamp", "--property=InvocationID"], "User systemd service restart probe");
       const values = Object.fromEntries(show.stdout.trim().split("\n").map((line) => {
         const index = line.indexOf("=");
         return [line.slice(0, index), line.slice(index + 1)];
       }));
       if (!values.ActiveEnterTimestamp || !/^[a-f0-9]{32}$/.test(values.InvocationID)) {
-        throw new Error("Service restart boundary unavailable");
+        throw new VerifyUnavailable("Service restart boundary unavailable; user systemd ActiveEnterTimestamp and InvocationID required");
       }
-      const journal = await command("/usr/bin/journalctl", ["--user", "--unit", service,
-        "--since", values.ActiveEnterTimestamp, `_SYSTEMD_INVOCATION_ID=${values.InvocationID}`,
-        "--output=json", "--no-pager"]);
+      // A user unit is not a system unit. InvocationID is the exact restart
+      // boundary, without reparsing systemctl's locale-dependent display date.
+      const journal = await invoke("/usr/bin/journalctl", ["--user", "--user-unit", service,
+        `_SYSTEMD_INVOCATION_ID=${values.InvocationID}`, "--output=json", "--no-pager"],
+      "User gateway journal read");
       // Access errors can otherwise look exactly like an empty, healthy journal.
-      if (journal.stderr.trim()) throw new Error("Journal completeness unavailable");
-      const after = await command("/usr/bin/systemctl", ["--user", "show", service, "--property=InvocationID", "--value"]);
-      if (after.stdout.trim() !== values.InvocationID) throw new Error("Gateway restarted during journal read");
+      if (journal.stderr.trim()) throw new VerifyUnavailable("Journal completeness unavailable; journalctl reported an access/completeness warning");
+      const after = await invoke("/usr/bin/systemctl", ["--user", "show", service, "--property=InvocationID", "--value"],
+        "User systemd invocation recheck");
+      if (after.stdout.trim() !== values.InvocationID) throw new VerifyUnavailable("Gateway restarted during journal read");
       return { restart: values.ActiveEnterTimestamp,
         entries: journal.stdout.trim() ? journal.stdout.trim().split("\n").map((line) => JSON.parse(line)) : [] };
     },

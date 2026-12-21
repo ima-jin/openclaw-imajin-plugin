@@ -80,7 +80,7 @@ export function verifyArtifact(loaded: LoadedArtifact, expected: unknown, instal
   if (typeof expected !== "string" || !expected.trim()) return fail("--expect <sha|version> is required", evidence);
   if (!install || typeof install !== "object" || !["path", "npm", "archive", "git", "clawhub"].includes(install.source)
     || typeof install.installPath !== "string" || resolve(install.installPath) !== resolve(loaded.root)) {
-    return fail("Plugin has no matching install record", evidence);
+    return fail("Plugin has no matching install record; plugins.load.paths alone does not record an install. Recorded local-checkout migration is tracked in #266", evidence);
   }
   const sha = /^[a-f0-9]{7,40}$/i.test(expected);
   if (!sha && !/^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(expected)) {
