@@ -66,8 +66,9 @@ jobs:
             const base = await github.rest.git.getRef({ owner, repo, ref: 'heads/main' });
             // A concurrent main push must not make an old checkout look current.
             if (base.data.object.sha !== context.sha) throw new Error('Main advanced; dispatch a fresh release');
+            const parent = await github.rest.git.getCommit({ owner, repo, commit_sha: base.data.object.sha });
             const tree = await github.rest.git.createTree({
-              owner, repo, base_tree: base.data.object.sha,
+              owner, repo, base_tree: parent.data.tree.sha,
               tree: ['package.json', 'package-lock.json', 'openclaw.plugin.json'].map(path => ({
                 path, mode: '100644', type: 'blob', content: fs.readFileSync(path, 'utf8'),
               })),

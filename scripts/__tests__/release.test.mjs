@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
-import { nextVersion } from '../release.mjs';
+import { nextVersion, tagRelease } from '../release.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const script = join(root, 'scripts/release.mjs');
@@ -111,6 +111,7 @@ describe('release workflow dry-run', () => {
     const cwd = fixture();
     expect(run(cwd, ['detect']).stdout).toContain('is_release=false');
     releaseBranch(cwd);
+    git(cwd, 'commit', '--amend', '-m', 'release: v0.2.0 (#42)');
     expect(run(cwd, ['detect']).stdout).toContain('tag=v0.2.0');
   });
   it.each(['missing', 'malformed', 'mismatch'])('fails loudly for %s release detection', mode => {
@@ -135,6 +136,47 @@ describe('release workflow dry-run', () => {
 });
 
 describe('workflow boundaries', () => {
+  it.each(['new', 'existing', 'denied'])('runs release-note shell step with %s GitHub release', mode => {
+    const code = workflow('tag-release').jobs['tag-release'].steps.at(-1).run;
+    // Local function intercepts only this shell step: no GitHub mutation or CI dispatch.
+    const stub = `gh() {
+      if [ "$1" = api ]; then
+        if [ "$MODE" = denied ]; then return 1; fi
+        if [ "$MODE" = existing ]; then printf 'v0.2.0\\n'; fi
+        return 0
+      fi
+      printf 'WRITE:%s\\n' "$*"
+    }\n`;
+    const result = spawnSync('bash', ['-e', '-c', stub + code], { encoding: 'utf8',
+      env: { ...process.env, MODE: mode, TAG: 'v0.2.0', GH_REPO: 'fixture/plugin' } });
+    if (mode === 'new') {
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('WRITE:release create v0.2.0 --verify-tag --generate-notes --title v0.2.0');
+    } else {
+      expect(result.status).toBe(mode === 'denied' ? 1 : 0);
+      expect(result.stdout).not.toContain('WRITE:');
+    }
+  });
+  it('creates an annotated tag object and publishes only its tag ref, never main', () => {
+    vi.stubEnv('GH_REPO', 'fixture/plugin');
+    const api = vi.fn(() => ({ sha: 'annotated-tag-object' }));
+    const target = git(root, 'rev-parse', 'HEAD');
+    tagRelease('v999999.0.0', target, api);
+    expect(api.mock.calls).toEqual([
+      ['repos/fixture/plugin/git/tags', '-f', 'tag=v999999.0.0', '-f', 'message=release: v999999.0.0', '-f', `object=${target}`, '-f', 'type=commit'],
+      ['repos/fixture/plugin/git/refs', '-f', 'ref=refs/tags/v999999.0.0', '-f', 'sha=annotated-tag-object'],
+    ]);
+  });
+  it('does not publish a ref when tag-object creation is denied', () => {
+    const api = vi.fn(() => { throw new Error('denied'); });
+    expect(() => tagRelease('v999999.0.0', git(root, 'rev-parse', 'HEAD'), api)).toThrow('denied');
+    expect(api).toHaveBeenCalledOnce();
+  });
+  it.each(['', 'bad', 'a'.repeat(41)])('rejects invalid target %s without an API write', target => {
+    const api = vi.fn();
+    expect(() => tagRelease('v0.2.0', target, api)).toThrow('Invalid');
+    expect(api).not.toHaveBeenCalled();
+  });
   it('dispatches only from main, scopes App writes, keeps full history and serializes releases', () => {
     const release = workflow('release');
     expect(Object.keys(release.on)).toEqual(['workflow_dispatch']);
@@ -160,6 +202,7 @@ describe('workflow boundaries', () => {
     const step = workflow('release').jobs.release.steps.find(step => step.uses?.startsWith('actions/github-script'));
     const api = {
       getRef: vi.fn(async () => ({ data: { object: { sha: 'base' } } })),
+      getCommit: vi.fn(async () => ({ data: { tree: { sha: 'base-tree' } } })),
       createTree: vi.fn(async () => ({ data: { sha: 'tree' } })),
       createCommit: vi.fn(async () => ({ data: { sha: 'commit' } })),
       createRef: vi.fn(async () => ({})),
@@ -176,6 +219,7 @@ describe('workflow boundaries', () => {
       expect(api.createCommit).toHaveBeenCalledWith({ owner: 'fixture', repo: 'plugin', message: 'release: v0.2.0', tree: 'tree', parents: ['base'] });
       expect(api.createRef).toHaveBeenCalledWith({ owner: 'fixture', repo: 'plugin', ref: 'refs/heads/release/v0.2.0', sha: 'commit' });
       expect(api.createTree.mock.calls[0][0].tree.map(item => item.path)).toEqual(['package.json', 'package-lock.json', 'openclaw.plugin.json']);
+      expect(api.createTree.mock.calls[0][0].base_tree).toBe('base-tree');
     }
   });
   it('tags only main pushes, uses generated notes, never deploys or publishes', () => {
@@ -200,11 +244,14 @@ describe('workflow boundaries', () => {
 
 describe('embedded build provenance', () => {
   it.each([true, false])('captures version and git description, git available=%s', hasGit => {
-    const cwd = fixture();
+    const checkout = fixture();
+    const cwd = hasGit ? checkout : mkdtempSync(join(tmpdir(), 'archive264-'));
+    if (!hasGit) copyFileSync(join(checkout, 'package.json'), join(cwd, 'package.json'));
     mkdirSync(join(cwd, 'scripts')); mkdirSync(join(cwd, 'dist'));
     writeFileSync(join(cwd, '.gitignore'), 'dist/\n');
     copyFileSync(join(root, 'scripts/build-info.mjs'), join(cwd, 'scripts/build-info.mjs'));
-    git(cwd, 'add', '.'); git(cwd, 'commit', '-m', 'build fixture'); git(cwd, 'tag', 'v0.1.0');
+    copyFileSync(join(root, 'scripts/trusted-tool.mjs'), join(cwd, 'scripts/trusted-tool.mjs'));
+    if (hasGit) { git(cwd, 'add', '.'); git(cwd, 'commit', '-m', 'build fixture'); git(cwd, 'tag', 'v0.1.0'); }
     const result = spawnSync(process.execPath, ['scripts/build-info.mjs'], {
       cwd, encoding: 'utf8', env: { ...process.env, ...(hasGit ? {} : { PATH: '/no-git' }) },
     });

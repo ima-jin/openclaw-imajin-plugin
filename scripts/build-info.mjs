@@ -1,11 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { trustedTool } from './trusted-tool.mjs';
 
 let commit = null;
 let describe = null;
 let clean = false;
 try {
-  const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const executable = trustedTool('git');
+  const git = (...args) => execFileSync(executable, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   commit = git('rev-parse', 'HEAD');
   clean = !git('status', '--porcelain', '--untracked-files=normal');
   try { describe = git('describe', '--tags', '--match', 'v[0-9]*', '--always', '--dirty'); }

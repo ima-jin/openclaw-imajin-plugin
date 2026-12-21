@@ -36,6 +36,7 @@ jobs:
           cache: npm
       - run: npm ci --omit=peer --ignore-scripts
       - run: npm run typecheck
+      - run: npm run build
       - name: Extract pinned memory host contract (no install or runtime startup)
         run: |
           mkdir -p "$RUNNER_TEMP/openclaw-pinned"

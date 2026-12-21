@@ -11,8 +11,11 @@ export function addVerifyCommand(imajin: any): void {
       // The host redirects plugin console output to stderr; stdout is the deploy contract.
       process.stdout.write((options.json ? JSON.stringify(report, null, 2)
         : report.checks.map((check) => {
-          const version = check.name === "plugin" && check.evidence?.loadedVersion
-            ? ` [v${check.evidence.loadedVersion}; ${String(check.evidence.loadedCommit ?? "unknown sha").slice(0, 7)}]` : "";
+          const loadedVersion = check.evidence?.loadedVersion;
+          const loadedCommit = check.evidence?.loadedCommit;
+          const sha = typeof loadedCommit === "string" ? loadedCommit.slice(0, 7) : "unknown sha";
+          const version = check.name === "plugin" && typeof loadedVersion === "string"
+            ? ` [v${loadedVersion}; ${sha}]` : "";
           return `${check.status} ${check.id}. ${check.name}: ${check.reason}${version}`;
         }).join("\n")) + "\n");
       process.exitCode = report.ok ? 0 : 1;

@@ -2,9 +2,10 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync, appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { trustedTool } from './trusted-tool.mjs';
 
 export const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+const git = (...args) => execFileSync(trustedTool('git'), args, { encoding: 'utf8' }).trim();
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 
 export function nextVersion(version, bump) {
@@ -50,7 +51,7 @@ export function detectRelease(target = 'HEAD') {
     if (subject.includes('release/v')) throw new Error('Release branch has no release commit');
     return null;
   }
-  const version = release.slice('release: v'.length);
+  const version = release.slice('release: v'.length).split(/\s/)[0];
   if (!semver.test(version)) throw new Error('Malformed release version');
   const manifest = JSON.parse(git('show', `${target}:package.json`));
   if (manifest.version !== version) throw new Error('Release commit and package version differ');
@@ -86,6 +87,17 @@ export function guardVersionBump(base, { author, appSlug, branch } = {}) {
   if (files.some(path => !paths.includes(path))) throw new Error('Release PR may only change version manifests');
 }
 
+const githubApi = (...args) => JSON.parse(execFileSync(trustedTool('gh'), ['api', ...args], { encoding: 'utf8' }));
+export function tagRelease(tag, target, api = githubApi) {
+  if (typeof tag !== 'string' || !tag.startsWith('v') || !semver.test(tag.slice(1))
+    || !/^[a-f0-9]{40}$/.test(target ?? '')) throw new Error('Invalid release tag or target');
+  if (guardTag(tag, target)) return;
+  // GitHub supplies the authenticated actor's tagger; do not rewrite git identity.
+  const object = api(`repos/${process.env.GH_REPO}/git/tags`,
+    '-f', `tag=${tag}`, '-f', `message=release: ${tag}`, '-f', `object=${target}`, '-f', 'type=commit');
+  api(`repos/${process.env.GH_REPO}/git/refs`, '-f', `ref=refs/tags/${tag}`, '-f', `sha=${object.sha}`);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [command, arg] = process.argv.slice(2);
   let output;
@@ -96,18 +108,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   } else if (command === 'guard') {
     guardVersionBump(arg, { author: process.env.PR_AUTHOR, appSlug: process.env.RELEASE_APP_SLUG, branch: process.env.PR_BRANCH });
   } else if (command === 'tag') {
-    const { TAG: tag, TARGET_SHA: target } = process.env;
-    if (!semver.test(tag?.slice(1)) || !tag.startsWith('v') || !/^[a-f0-9]{40}$/.test(target ?? '')) {
-      throw new Error('Invalid release tag or target');
-    }
-    if (!guardTag(tag, target)) {
-      // GitHub supplies the authenticated actor's tagger; do not rewrite git identity.
-      const object = JSON.parse(execFileSync('gh', ['api', `repos/${process.env.GH_REPO}/git/tags`,
-        '-f', `tag=${tag}`, '-f', `message=release: ${tag}`, '-f', `object=${target}`, '-f', 'type=commit'],
-      { encoding: 'utf8' }));
-      execFileSync('gh', ['api', `repos/${process.env.GH_REPO}/git/refs`,
-        '-f', `ref=refs/tags/${tag}`, '-f', `sha=${object.sha}`], { stdio: 'inherit' });
-    }
+    tagRelease(process.env.TAG, process.env.TARGET_SHA);
   } else throw new Error('Unknown release command');
   if (output) {
     console.log(output);

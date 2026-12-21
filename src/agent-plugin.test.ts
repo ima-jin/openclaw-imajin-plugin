@@ -17,6 +17,7 @@ import { peerSessionKey } from "./peer-boundaries.js";
 import { CHANNEL_LINK_FAILURE } from "./channel-link.js";
 import * as approvalsBridge from "./gateway-approvals-bridge.js";
 import type { ApprovalSource, ApprovalSourceRequest } from "./sources/types.js";
+import { pluginStartupLine } from "./version.js";
 
 const mocks = vi.hoisted(() => ({
   signer: vi.fn(),
@@ -844,6 +845,14 @@ describe("provider signing lifecycle (#150)", () => {
 });
 
 describe("owner-claim CLI registration", () => {
+  it("logs the built plugin version and SHA when the service starts", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const registry = register({ agents: {}, modelDiscovery: { refreshIntervalMs: 0 } });
+    await registry.start();
+    expect(info).toHaveBeenCalledWith(pluginStartupLine());
+    await registry.stop();
+  });
   it("adds an operator CLI command without resolving a key or exposing a model tool", () => {
     const registerCli = vi.fn();
     const registry = register({ agents: { main: agent("main") } }, "full", undefined, { registerCli });
