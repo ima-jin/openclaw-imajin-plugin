@@ -10,7 +10,38 @@ import { nextVersion, tagRelease } from '../release.mjs';
 const root = resolve(import.meta.dirname, '../..');
 const script = join(root, 'scripts/release.mjs');
 const workflow = name => parse(readFileSync(join(root, `.github/workflows/${name}.yml`), 'utf8'));
-const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const rawGit = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+function fixtureCommit(cwd, tree, parents, message) {
+  // Synthetic object data, not the runner/user's git identity. No git config,
+  // --author, or author/committer environment overrides in CI.
+  const object = `tree ${tree}\n${parents.map(sha => `parent ${sha}\n`).join('')}`
+    + 'author Release fixture <fixture@example.invalid> 1700000000 +0000\n'
+    + 'committer Release fixture <fixture@example.invalid> 1700000000 +0000\n\n'
+    + `${message}\n`;
+  const sha = execFileSync('git', ['hash-object', '-w', '-t', 'commit', '--stdin'], {
+    cwd, input: object, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+  }).trim();
+  rawGit(cwd, 'update-ref', 'HEAD', sha);
+  return sha;
+}
+function git(cwd, ...args) {
+  const [command] = args;
+  if (command === 'commit') {
+    const head = spawnSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd, encoding: 'utf8' });
+    const parents = head.status === 0 ? [head.stdout.trim()] : [];
+    const actualParents = args.includes('--amend')
+      ? rawGit(cwd, 'rev-list', '--parents', '-n', '1', 'HEAD').split(' ').slice(1) : parents;
+    return fixtureCommit(cwd, rawGit(cwd, 'write-tree'), actualParents, args[args.indexOf('-m') + 1]);
+  }
+  if (command === 'merge') {
+    const other = args[args.indexOf('--no-ff') + 1];
+    const parents = [rawGit(cwd, 'rev-parse', 'HEAD'), rawGit(cwd, 'rev-parse', other)];
+    const sha = fixtureCommit(cwd, rawGit(cwd, 'merge-tree', '--write-tree', ...parents), parents, args[args.indexOf('-m') + 1]);
+    rawGit(cwd, 'reset', '--hard', sha);
+    return sha;
+  }
+  return rawGit(cwd, ...args);
+}
 const manifest = (cwd, name) => JSON.parse(readFileSync(join(cwd, name), 'utf8'));
 function fixture(pluginVersion = true) {
   const cwd = mkdtempSync(join(tmpdir(), 'release264-'));
