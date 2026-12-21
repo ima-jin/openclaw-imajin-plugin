@@ -7,6 +7,7 @@ Licensed under [Apache-2.0](LICENSE).
 OpenClaw plugin for [Imajin](https://imajin.ai), the trust layer for AI agents.
 Imajin is in alpha.
 
+## Agent owner-claim countersignature
 ## Post-deploy verification (#241)
 
 Deploy in this order: **checkout the intended revision → `npm ci --omit=peer
