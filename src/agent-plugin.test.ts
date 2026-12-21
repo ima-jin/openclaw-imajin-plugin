@@ -6,7 +6,8 @@ import { beginRegistration } from "./registration-lifecycle.js";
 import { PluginServiceRuntime } from "./plugin-service-runtime.js";
 import { ImajinClient } from "./client.js";
 import { dmDid, ImajinChat } from "./chat.js";
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
+import { createServer } from "node:net";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -70,6 +71,92 @@ vi.mock("./ws-service.js", async (original) => ({
   },
 }));
 import plugin from "../index.js";
+
+describe("ordinary-turn GitHub producer registration", () => {
+  it.each([
+    { actAs: undefined, ownerDid: "did:imajin:person", scope: "github:write", audienceDid: "did:imajin:github-connection:primary" },
+    { actAs: "did:imajin:business", ownerDid: "did:imajin:employee", scope: "github:write", audienceDid: "did:imajin:github-connection:primary" },
+    { actAs: "did:imajin:business", ownerDid: "did:imajin:business", scope: "github:read", audienceDid: "did:imajin:github-installation:work" },
+  ])("serves $scope for $ownerDid before any wake, refreshes, and fails closed", async ({ actAs, ...github }) => {
+    const realFetch = globalThis.fetch;
+    const keys = generateKeyPairSync("ed25519");
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const environment = { ...process.env };
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    for (const level of ["warn", "log", "info", "error"] as const) vi.spyOn(console, level).mockImplementation(() => {});
+    mocks.signer.mockImplementation(async (_config, _ref, did) => ({
+      did, signChallenge: async (challenge: string) => sign(null, Buffer.from(challenge), keys.privateKey).toString("hex"),
+    }));
+    const mints: Array<{ body: any; headers: Headers }> = [];
+    const issued: string[] = [];
+    let refused = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (!url.startsWith("https://kernel.invalid")) return realFetch(url, init);
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (!body.scope?.startsWith("github:")) return Response.json({ data: [] });
+      mints.push({ body, headers: new Headers(init?.headers) });
+      if (refused) return Response.json({ error: "github_grant_revoked" }, { status: 403 });
+      const unsigned = `${encode({ typ: "app+jwt", alg: "EdDSA" })}.${encode({
+        azp: body.appDid, sub: body.principalDid, aud: "imajin:apps", scope: body.scope,
+        exp: now / 1000 + 120, attestationId: "consent", github_grant: body.github,
+      })}`;
+      const token = `${unsigned}.${sign(null, Buffer.from(unsigned), keys.privateKey).toString("base64url")}`;
+      issued.push(token);
+      return Response.json({ token, expiresIn: 120, scopes: [body.scope] });
+    }));
+    const reservation = createServer();
+    await new Promise<void>(resolve => reservation.listen(0, "127.0.0.1", resolve));
+    const port = (reservation.address() as { port: number }).port;
+    await new Promise<void>(resolve => reservation.close(() => resolve()));
+    const config = {
+      nodeUrl: "https://kernel.invalid", agents: { main: { ...agent("main"), actAs } },
+      githubLocalChannel: { port, passthroughUid: process.getuid!(), agentId: "main",
+        github: { ...github, grantId: "selected-grant" } },
+      modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
+    };
+    const registry = register(config);
+    const request = () => realFetch(`http://127.0.0.1:${port}/github-credential`, {
+      method: "POST", headers: { "Content-Length": "0" },
+    });
+    await registry.start();
+    try {
+      expect(mints).toHaveLength(0);
+      const first = await request();
+      expect(first.status).toBe(200);
+      expect(first.headers.get("cache-control")).toBe("no-store");
+      const firstCredential = await first.json() as { token: string };
+      expect(firstCredential.token === issued[0]).toBe(true);
+      await (await request()).body?.cancel();
+      expect(mints).toHaveLength(1);
+      now += 60_000;
+      const refreshed = await (await request()).json() as { token: string };
+      expect(refreshed.token !== issued[0]).toBe(true);
+      expect(mints).toHaveLength(2);
+      for (const { body, headers } of mints) {
+        expect(body).toMatchObject({ appDid: "did:imajin:main", principalDid: "did:imajin:main",
+          scope: github.scope, github: { grantId: "selected-grant", ownerDid: github.ownerDid, audienceDid: github.audienceDid } });
+        expect(headers.has("x-acting-as")).toBe(false);
+        const challenge = JSON.stringify(["github-agent-token:v1", body.appDid, body.principalDid,
+          body.nonce, body.timestamp, body.scope, null, body.github.grantId, body.github.ownerDid, body.github.audienceDid]);
+        expect(verify(null, Buffer.from(challenge), keys.publicKey, Buffer.from(body.signature, "hex"))).toBe(true);
+      }
+      refused = true;
+      now += 60_000;
+      const denial = await request();
+      expect(denial.status).toBe(401);
+      expect(await denial.text()).toBe('{"error":"github_plugin_token_unavailable"}');
+      expect(mocks.injectors.every(injector => injector.inject.mock.calls.length === 0)).toBe(true);
+      expect(JSON.stringify(process.env) === JSON.stringify(environment)).toBe(true);
+      const visible = JSON.stringify([config, registry.agentTools({ agentId: "main" }),
+        ...["warn", "log", "info", "error"].map(level => vi.mocked(console[level as "log"]).mock.calls)]);
+      expect(issued.some(token => visible.includes(token))).toBe(false);
+    } finally {
+      await registry.stop();
+    }
+    await expect(request()).rejects.toThrow();
+  });
+});
 
 describe("registered Imajin DM wake", () => {
   it.each([
