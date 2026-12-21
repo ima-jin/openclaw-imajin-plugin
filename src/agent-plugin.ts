@@ -39,6 +39,7 @@ import { createGithubChannel, type GithubLocalChannelConfig } from "./github-cha
 import { createPeerSenderLookup } from "./peer-sender.js";
 import { CHANNEL_LINK_FAILURE, registerChannelLinkCommand } from "./channel-link.js";
 import { addVerifyCommand } from "./verify-cli.js";
+import { addOwnerClaimCommand } from "./owner-claim.js";
 import { createVerifyRuntime, registerVerifyGateway } from "./verify-runtime.js";
 import type { LoadedArtifact } from "./verify-artifact.js";
 import { createConnectionSendApprovals } from "./connection-send.js";
@@ -86,7 +87,10 @@ export function registerAgentPlugin(api: any, config: {
   attestation?: TurnUsageAttestationConfig;
   githubLocalChannel?: GithubLocalChannelConfig;
 }, artifact?: LoadedArtifact | Promise<LoadedArtifact | undefined>): AgentPluginRegistration {
-  registerWakeSealCli(api, config, addVerifyCommand);
+  registerWakeSealCli(api, config, (imajin, hostConfig) => {
+    addVerifyCommand(imajin);
+    addOwnerClaimCommand(imajin, config, hostConfig);
+  });
   registerVerifyGateway(api);
   const identities = new AgentIdentities();
   const connectionSends = createConnectionSendApprovals();
