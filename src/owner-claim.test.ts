@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentIdentities, publicKeyDid, signerFromValue, type AgentIdentityConfig } from "./agent-identities.js";
-import { addOwnerClaimCommand, ownerClaimMessage, signOwnerClaim, type OwnerClaimChallenge } from "./owner-claim.js";
+import { addOwnerClaimCommand, signOwnerClaim, type OwnerClaimChallenge } from "./owner-claim.js";
 
 const sdk = vi.hoisted(() => ({ resolve: vi.fn() }));
 vi.mock("openclaw/plugin-sdk/secret-ref-runtime", () => ({ resolveSecretRefValues: sdk.resolve }));
@@ -20,9 +20,10 @@ const canaries = [privateKey, sealed, randomBytes(24).toString("hex"), randomByt
 const failure = "Owner claim refused; check the public challenge, selected agent, owner DID and sealed identity";
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const challenge = (owner = ownerDid): OwnerClaimChallenge => ({
-  purpose: "agent-owner-claim:v1", agentDid: did, ownerDid: owner,
+  purpose: "agent.owner.claim:v1", challengeId: "agentclaim_test", agentDid: did, ownerDid: owner,
+  actorDid: ownerDid,
   nonce: randomBytes(32).toString("hex"),
-  issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + 300_000).toISOString(),
+  expiresAt: new Date(now + 300_000).toISOString(),
 });
 
 beforeEach(() => {
@@ -32,17 +33,24 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("owner-claim signing", () => {
-  it.each([ownerDid, "did:imajin:organization"])("signs the exact domain-separated public tuple for %s", async (owner) => {
+  it.each([ownerDid, "did:imajin:organization"])("signs the exact kernel message for %s", async (owner) => {
     const input = challenge(owner);
     const signer = await signerFromValue(sealed, did);
-    const result = await signOwnerClaim(input, signer, owner);
-    expect(Object.keys(result)).toEqual([...Object.keys(input), "signature"]);
+    // Same object construction/order as prepareClaim in kernel PR #3723.
+    const message = JSON.stringify({ purpose: "agent.owner.claim:v1", challengeId: input.challengeId,
+      agentDid: did, ownerDid: owner, actorDid: ownerDid, nonce: input.nonce, expiresAt: input.expiresAt });
+    const result = await signOwnerClaim(message, signer, owner);
+    expect(Object.keys(result)).toEqual([...Object.keys(input), "agentSignature"]);
     expect(result).toMatchObject(input);
-    // Independent message construction catches accidental wire-format drift.
-    const message = JSON.stringify(["agent-owner-claim:v1", did, owner, input.nonce, input.issuedAt, input.expiresAt]);
-    expect(ownerClaimMessage(input)).toBe(message);
-    expect(verify(null, Buffer.from(message), keys.publicKey, Buffer.from(result.signature, "hex"))).toBe(true);
+    expect(verify(null, Buffer.from(message), keys.publicKey, Buffer.from(result.agentSignature, "hex"))).toBe(true);
     expect(canaries.some((secret) => JSON.stringify(result).includes(secret))).toBe(false);
+  });
+
+  it("does not reserialize the kernel message before signing", async () => {
+    const message = JSON.stringify(challenge(), null, 2);
+    const result = await signOwnerClaim(message, await signerFromValue(sealed, did), ownerDid);
+    expect(verify(null, Buffer.from(message), keys.publicKey, Buffer.from(result.agentSignature, "hex"))).toBe(true);
+    expect(verify(null, Buffer.from(JSON.stringify(JSON.parse(message))), keys.publicKey, Buffer.from(result.agentSignature, "hex"))).toBe(false);
   });
 
   const malformed: Array<[string, (input: OwnerClaimChallenge) => unknown]> = [
@@ -50,6 +58,9 @@ describe("owner-claim signing", () => {
     ["missing field", ({ nonce: _nonce, ...rest }) => rest],
     ["extra credential", (input) => ({ ...input, token: canaries[2] })],
     ["wrong purpose", (input) => ({ ...input, purpose: "app-token" })],
+    ["invalid challenge ID", (input) => ({ ...input, challengeId: "login_test" })],
+    ["non-string challenge ID", (input) => ({ ...input, challengeId: null })],
+    ["oversized challenge ID", (input) => ({ ...input, challengeId: `agentclaim_${"a".repeat(129)}` })],
     ["foreign DID", (input) => ({ ...input, agentDid: "did:imajin:foreign-agent" })],
     ["malformed agent DID", (input) => ({ ...input, agentDid: "invalid" })],
     ["non-string agent DID", (input) => ({ ...input, agentDid: 7 })],
@@ -57,16 +68,16 @@ describe("owner-claim signing", () => {
     ["malformed owner", (input) => ({ ...input, ownerDid: "invalid" })],
     ["non-string owner", (input) => ({ ...input, ownerDid: null })],
     ["oversized owner", (input) => ({ ...input, ownerDid: `did:imajin:${"a".repeat(257)}` })],
+    ["malformed actor", (input) => ({ ...input, actorDid: "invalid" })],
+    ["non-string actor", (input) => ({ ...input, actorDid: 42 })],
     ["self claim", (input) => ({ ...input, ownerDid: did })],
     ["short nonce", (input) => ({ ...input, nonce: "ab" })],
     ["uppercase nonce", (input) => ({ ...input, nonce: "AB".repeat(32) })],
     ["nonhex nonce", (input) => ({ ...input, nonce: "x".repeat(64) })],
     ["non-string nonce", (input) => ({ ...input, nonce: 42 })],
-    ["invalid issue time", (input) => ({ ...input, issuedAt: "yesterday" })],
     ["invalid expiry", (input) => ({ ...input, expiresAt: "tomorrow" })],
-    ["non-string time", (input) => ({ ...input, issuedAt: now })],
-    ["noncanonical time", (input) => ({ ...input, issuedAt: "2026-12-21T08:00:00Z" })],
-    ["future issue time", (input) => ({ ...input, issuedAt: new Date(now + 1).toISOString() })],
+    ["non-string time", (input) => ({ ...input, expiresAt: now })],
+    ["noncanonical time", (input) => ({ ...input, expiresAt: "2026-12-21T08:05:00Z" })],
     ["expired", (input) => ({ ...input, expiresAt: new Date(now - 1).toISOString() })],
     ["expiry boundary", (input) => ({ ...input, expiresAt: new Date(now).toISOString() })],
     ["oversized lifetime", (input) => ({ ...input, expiresAt: new Date(now + 300_001).toISOString() })],
@@ -74,30 +85,30 @@ describe("owner-claim signing", () => {
   it.each(malformed)("refuses %s before invoking the signer", async (_label, mutate) => {
     const signer = { did, signChallenge: vi.fn() };
     const input = mutate(challenge());
-    await expect(signOwnerClaim(input, signer, ownerDid)).rejects.toThrow(failure);
+    await expect(signOwnerClaim(JSON.stringify(input), signer, ownerDid)).rejects.toThrow(failure);
     expect(signer.signChallenge).not.toHaveBeenCalled();
   });
 
   it("refuses a self-claim even when the expected owner matches it", async () => {
     const signer = { did, signChallenge: vi.fn() };
-    await expect(signOwnerClaim(challenge(did), signer, did)).rejects.toThrow(failure);
+    await expect(signOwnerClaim(JSON.stringify(challenge(did)), signer, did)).rejects.toThrow(failure);
     expect(signer.signChallenge).not.toHaveBeenCalled();
   });
   it("refuses a non-finite clock", async () => {
     const signer = { did, signChallenge: vi.fn() };
-    await expect(signOwnerClaim(challenge(), signer, ownerDid, () => Number.NaN)).rejects.toThrow(failure);
+    await expect(signOwnerClaim(JSON.stringify(challenge()), signer, ownerDid, () => Number.NaN)).rejects.toThrow(failure);
     expect(signer.signChallenge).not.toHaveBeenCalled();
   });
   it("rechecks expiry after signing", async () => {
     const clock = vi.fn().mockReturnValueOnce(now).mockReturnValue(now + 300_000);
-    await expect(signOwnerClaim(challenge(), await signerFromValue(sealed, did), ownerDid, clock)).rejects.toThrow(failure);
+    await expect(signOwnerClaim(JSON.stringify(challenge()), await signerFromValue(sealed, did), ownerDid, clock)).rejects.toThrow(failure);
   });
   it.each(["exception", "malformed result"])("sanitizes signer %s without retaining a cause", async (kind) => {
     const signer = { did, signChallenge: async () => {
       if (kind === "exception") throw new Error(canaries[2]);
       return canaries[3];
     } };
-    const error = await signOwnerClaim(challenge(), signer, ownerDid).catch((caught: Error) => caught);
+    const error = await signOwnerClaim(JSON.stringify(challenge()), signer, ownerDid).catch((caught: Error) => caught);
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toBe(failure);
     expect((error as Error).cause).toBeUndefined();
@@ -132,7 +143,8 @@ describe("operator owner-claim CLI", () => {
 
   it.each([undefined, ownerDid, "did:imajin:organization"])("prints only the proof using own DID, not actAs %s", async (actAs) => {
     const input = challenge(actAs ?? ownerDid);
-    const test = await cli(input, actAs);
+    // A terminal/editor may append a newline to the textarea's exact message.
+    const test = await cli(JSON.stringify(input) + "\n", actAs);
     // CLI registration itself must not read a sealed reference.
     expect(sdk.resolve.mock.calls.map(() => null)).toHaveLength(0);
     expect(test.command.command).toHaveBeenCalledWith("sign-owner-claim");
@@ -142,8 +154,9 @@ describe("operator owner-claim CLI", () => {
     expect(canaries.some((secret) => test.visible().includes(secret))).toBe(false);
     const proof = JSON.parse(test.stdout.mock.calls[0][0] as string);
     expect(proof).toMatchObject(input);
-    expect(Object.keys(proof)).toEqual([...Object.keys(input), "signature"]);
-    expect(verify(null, Buffer.from(ownerClaimMessage(input)), keys.publicKey, Buffer.from(proof.signature, "hex"))).toBe(true);
+    expect(Object.keys(proof)).toEqual([...Object.keys(input), "agentSignature"]);
+    expect(proof.actorDid).toBe(ownerDid);
+    expect(verify(null, Buffer.from(JSON.stringify(input)), keys.publicKey, Buffer.from(proof.agentSignature, "hex"))).toBe(true);
     // Only counts/fingerprints reach matcher diagnostics, even on failure.
     expect(sdk.resolve.mock.calls.map(() => null)).toHaveLength(1);
     expect(sdk.resolve.mock.calls[0][0]).toEqual([test.config.agents.selected.keypair]);

@@ -14,52 +14,74 @@ It signs consent with `agents.<id>.did` and that entry's existing sealed keypair
 `actAs` (personal or org) never changes the signing key. It does not mint a JWT,
 send a request, change ownership or write operator configuration.
 
-1. In the kernel owner-claim flow for the self-owned agent, obtain a fresh public
-   challenge and save **only the challenge object** as `owner-claim-challenge.json`.
-   Check its `agentDid` against the intended local agent map entry (default `main`).
-2. Independently confirm the intended new owner's **acting DID**. For personal
-   context use the personal DID; for business/org context use that org DID, not the
-   signed-in person's session DID or handle. Set `OWNER_DID` to that public DID.
+1. Open `/auth/agents` in the kernel UI, signed in with Ryan's current human key.
+   Select the intended personal or business/org acting identity first. In
+   **Claim a self-owned agent or presence**, confirm **Claim owner** is that
+   acting DID, enter the self-owned agent DID, and click **Request claim challenge**.
+2. Copy the exact JSON from **Kernel-issued claim challenge** into
+   `owner-claim-challenge.json` on the agent's box. Do not pretty-print it,
+   reorder properties, or save the HTTP response envelope. Confirm `agentDid`
+   matches the local agent map entry, `ownerDid` is the independently confirmed
+   acting DID, and `actorDid` is Ryan's signed-in human DID. For an org claim,
+   `ownerDid` is the org, not the raw personal session DID or handle.
+   Set `OWNER_DID` to the public **Claim owner** DID.
 3. Run:
    ```sh
    openclaw imajin sign-owner-claim --agent main --owner "$OWNER_DID" \
      --challenge owner-claim-challenge.json > owner-claim-proof.json
    ```
-4. Return `owner-claim-proof.json` to the kernel claim flow before expiry and
-   complete its human-signature step as the same acting owner. Never paste a key,
-   session cookie, JWT or token into the challenge, CLI arguments, chat or logs.
-   A refused/expired challenge requires a new kernel challenge, not an edited date.
+4. Read only the public signature with
+   `node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync("owner-claim-proof.json","utf8")).agentSignature)'`.
+   Paste it into **Agent countersignature (Ed25519 hex)** and click
+   **Sign & claim ownership** before expiry, under the same human and acting
+   identity. Expect **Ownership claimed. DID and keypair unchanged; history retained.**
+   The browser signs as the human; the CLI never needs that human key.
+5. Use **Sign & bind owner** for the stored channel binding, then send
+   `/imajin_link` in the bot's private Telegram DM; expect the approval button.
+   Never paste a key, session cookie, JWT or token into the challenge, CLI
+   arguments, chat or logs. A refused/expired challenge requires clicking
+   **Request claim challenge** again, not editing its expiry.
 
-The CLI prints one JSON object containing only the six public challenge fields
-and a lowercase hex Ed25519 `signature`; failures produce a value-free error and
+The CLI prints one JSON object containing only the seven public challenge fields
+and a lowercase hex Ed25519 `agentSignature`; failures produce a value-free error and
 no proof. It requires `--owner` to match the challenge, refuses another agent's
 DID, unknown/extra fields, invalid JSON, files over 4096 bytes, bad nonce/purpose,
-noncanonical timestamps, future issuance, expiry, or lifetimes over five minutes.
+noncanonical expiry, expiry at/before now, or expiry more than five minutes away.
 Sealed-provider and signer errors never retain their original message or cause.
 No secret is passed through a model-facing tool or stored in its transcript.
 
-**Documented interface pending kernel agreement:** imajin-ai
-[#3722](https://github.com/ima-jin/imajin-ai/issues/3722) has not yet published
-its final challenge format. This implementation uses exactly:
+**Kernel interface:** aligned to imajin-ai
+[PR #3723](https://github.com/ima-jin/imajin-ai/pull/3723) for
+[#3722](https://github.com/ima-jin/imajin-ai/issues/3722), specifically
+`agent-owner-claim-contract.ts` and `prepareClaim` at
+`d5d1ea392d31440c4d5e526657d935a46e209480`. That PR is a separate deployment
+dependency for the UI/API, not a plugin runtime import. The public message is:
 
 ```json
 {
-  "purpose": "agent-owner-claim:v1",
+  "purpose": "agent.owner.claim:v1",
+  "challengeId": "agentclaim_<kernel-generated-id>",
   "agentDid": "did:imajin:agent",
   "ownerDid": "did:imajin:acting-owner",
+  "actorDid": "did:imajin:human-signer",
   "nonce": "<64 lowercase hexadecimal characters>",
-  "issuedAt": "<canonical ISO UTC, including milliseconds>",
-  "expiresAt": "<canonical ISO UTC, at most five minutes after issuedAt>"
+  "expiresAt": "<canonical ISO UTC, including milliseconds>"
 }
 ```
 
-The signed UTF-8 bytes are `JSON.stringify([purpose, agentDid, ownerDid, nonce,
-issuedAt, expiresAt])` in that order, independent of JSON file property order.
+The signed UTF-8 bytes are the **exact kernel message**, without a newline.
+The example above is illustrative, not a challenge to sign. The CLI trims outer
+file whitespace/newlines only; it never reserializes the message before signing.
 The kernel must validate issuance, claimant authority, both signatures and
 single-use replay protection; this offline CLI does not authenticate the issuer
 or consume the challenge. Do not use a hand-written challenge to claim ownership.
-The kernel's download/submit UI and route steps remain dependent on #3722; the
-exact local command above is available independently.
+The kernel issues a challenge with `POST /auth/api/agents/claim`, body
+`{"action":"challenge","agentDid":"<agent DID>"}`, in the authenticated human's
+acting context (`x-acting-as` for an org). It returns
+`{challengeId,message,actorDid,expiresAt}`. The UI submits
+`{action:"claim",challengeId,humanSignature,agentSignature}` to the same route.
+Never POST the entire plugin output: the kernel accepts only those claim fields.
+Live verification is post-merge; do not run the ownership mutation as a pre-merge test.
 
 ## Post-deploy verification (#241)
 
