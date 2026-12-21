@@ -843,6 +843,19 @@ describe("provider signing lifecycle (#150)", () => {
   });
 });
 
+describe("owner-claim CLI registration", () => {
+  it("adds an operator CLI command without resolving a key or exposing a model tool", () => {
+    const registerCli = vi.fn();
+    const registry = register({ agents: { main: agent("main") } }, "full", undefined, { registerCli });
+    const program: any = { command: vi.fn(() => program), description: () => program,
+      option: () => program, action: vi.fn() };
+    registerCli.mock.calls[0][0]({ program, config: {} });
+    expect(program.command.mock.calls).toEqual([["imajin"], ["verify"], ["sign-owner-claim"], ["seal-wake"]]);
+    expect(mocks.signer).not.toHaveBeenCalled();
+    expect(registry.agentTools({ agentId: "main" }).some((tool: any) => tool.name === "sign-owner-claim")).toBe(false);
+  });
+});
+
 describe("whoami registration", () => {
   it("refuses legacy registration before exposing any tools", () => {
     expect(() => register({ nodeUrl: "https://kernel.invalid", did: "did:imajin:legacy" }))

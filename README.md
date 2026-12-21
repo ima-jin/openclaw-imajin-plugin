@@ -8,6 +8,59 @@ OpenClaw plugin for [Imajin](https://imajin.ai), the trust layer for AI agents.
 Imajin is in alpha.
 
 ## Agent owner-claim countersignature
+
+Ryan runs this **on the agent's box**, not in a bot conversation or model tool.
+It signs consent with `agents.<id>.did` and that entry's existing sealed keypair;
+`actAs` (personal or org) never changes the signing key. It does not mint a JWT,
+send a request, change ownership or write operator configuration.
+
+1. In the kernel owner-claim flow for the self-owned agent, obtain a fresh public
+   challenge and save **only the challenge object** as `owner-claim-challenge.json`.
+   Check its `agentDid` against the intended local agent map entry (default `main`).
+2. Independently confirm the intended new owner's **acting DID**. For personal
+   context use the personal DID; for business/org context use that org DID, not the
+   signed-in person's session DID or handle. Set `OWNER_DID` to that public DID.
+3. Run:
+   ```sh
+   openclaw imajin sign-owner-claim --agent main --owner "$OWNER_DID" \
+     --challenge owner-claim-challenge.json > owner-claim-proof.json
+   ```
+4. Return `owner-claim-proof.json` to the kernel claim flow before expiry and
+   complete its human-signature step as the same acting owner. Never paste a key,
+   session cookie, JWT or token into the challenge, CLI arguments, chat or logs.
+   A refused/expired challenge requires a new kernel challenge, not an edited date.
+
+The CLI prints one JSON object containing only the six public challenge fields
+and a lowercase hex Ed25519 `signature`; failures produce a value-free error and
+no proof. It requires `--owner` to match the challenge, refuses another agent's
+DID, unknown/extra fields, invalid JSON, files over 4096 bytes, bad nonce/purpose,
+noncanonical timestamps, future issuance, expiry, or lifetimes over five minutes.
+Sealed-provider and signer errors never retain their original message or cause.
+No secret is passed through a model-facing tool or stored in its transcript.
+
+**Documented interface pending kernel agreement:** imajin-ai
+[#3722](https://github.com/ima-jin/imajin-ai/issues/3722) has not yet published
+its final challenge format. This implementation uses exactly:
+
+```json
+{
+  "purpose": "agent-owner-claim:v1",
+  "agentDid": "did:imajin:agent",
+  "ownerDid": "did:imajin:acting-owner",
+  "nonce": "<64 lowercase hexadecimal characters>",
+  "issuedAt": "<canonical ISO UTC, including milliseconds>",
+  "expiresAt": "<canonical ISO UTC, at most five minutes after issuedAt>"
+}
+```
+
+The signed UTF-8 bytes are `JSON.stringify([purpose, agentDid, ownerDid, nonce,
+issuedAt, expiresAt])` in that order, independent of JSON file property order.
+The kernel must validate issuance, claimant authority, both signatures and
+single-use replay protection; this offline CLI does not authenticate the issuer
+or consume the challenge. Do not use a hand-written challenge to claim ownership.
+The kernel's download/submit UI and route steps remain dependent on #3722; the
+exact local command above is available independently.
+
 ## Post-deploy verification (#241)
 
 Deploy in this order: **checkout the intended revision → `npm ci --omit=peer
