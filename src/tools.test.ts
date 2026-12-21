@@ -8,6 +8,7 @@ import { buildImajinStatusSnapshot, ImajinCatalogCache, ImajinDiscoveryError } f
 import { buildMcpStatusBlock } from "./kernel-mcp.js";
 import { buildImajinAllowListStatus } from "./sources/imajin-catalog.js";
 import { buildStatusIdentity } from "./status-identity.js";
+import { pluginVersion } from "./version.js";
 import {
   createMediaTool,
   createAttestTool,
@@ -596,6 +597,7 @@ describe("imajin_status tool (#55)", () => {
     expect(sources.kernelNode).toEqual({ url: nodeUrl });
     expect(sources.discovery).toEqual({ url: discovery.modelsUrl, outcome: "ok" });
     expect(existing).toEqual({
+      plugin: pluginVersion,
       ...buildImajinStatusSnapshot({
         baseUrl, discovery, cacheState: cache.peek(), healthz: { ok: true, status: 200, body: { status: "ok" } },
       }),
