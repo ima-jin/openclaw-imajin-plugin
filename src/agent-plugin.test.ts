@@ -6,7 +6,7 @@ import { beginRegistration } from "./registration-lifecycle.js";
 import { PluginServiceRuntime } from "./plugin-service-runtime.js";
 import { ImajinClient } from "./client.js";
 import { dmDid, ImajinChat } from "./chat.js";
-import { generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
 import { createServer } from "node:net";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -81,6 +81,8 @@ describe("ordinary-turn GitHub producer registration", () => {
     const realFetch = globalThis.fetch;
     const keys = generateKeyPairSync("ed25519");
     const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    // Dedicated matchers must not print credentials or environment values on failure.
+    const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
     const environment = { ...process.env };
     let now = Date.now();
     vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -92,7 +94,7 @@ describe("ordinary-turn GitHub producer registration", () => {
     const issued: string[] = [];
     let refused = false;
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-      if (!url.startsWith("https://kernel.invalid")) return realFetch(url, init);
+      if (new URL(url).origin !== "https://kernel.invalid") return realFetch(url, init);
       const body = init?.body ? JSON.parse(String(init.body)) : {};
       if (!body.scope?.startsWith("github:")) return Response.json({ data: [] });
       mints.push({ body, headers: new Headers(init?.headers) });
@@ -126,12 +128,12 @@ describe("ordinary-turn GitHub producer registration", () => {
       expect(first.status).toBe(200);
       expect(first.headers.get("cache-control")).toBe("no-store");
       const firstCredential = await first.json() as { token: string };
-      expect(firstCredential.token === issued[0]).toBe(true);
+      expect(fingerprint(firstCredential.token)).toBe(fingerprint(issued[0]));
       await (await request()).body?.cancel();
       expect(mints).toHaveLength(1);
       now += 60_000;
       const refreshed = await (await request()).json() as { token: string };
-      expect(refreshed.token !== issued[0]).toBe(true);
+      expect(fingerprint(refreshed.token)).not.toBe(fingerprint(issued[0]));
       expect(mints).toHaveLength(2);
       for (const { body, headers } of mints) {
         expect(body).toMatchObject({ appDid: "did:imajin:main", principalDid: "did:imajin:main",
@@ -147,7 +149,7 @@ describe("ordinary-turn GitHub producer registration", () => {
       expect(denial.status).toBe(401);
       expect(await denial.text()).toBe('{"error":"github_plugin_token_unavailable"}');
       expect(mocks.injectors.every(injector => injector.inject.mock.calls.length === 0)).toBe(true);
-      expect(JSON.stringify(process.env) === JSON.stringify(environment)).toBe(true);
+      expect(fingerprint(process.env)).toBe(fingerprint(environment));
       const visible = JSON.stringify([config, registry.agentTools({ agentId: "main" }),
         ...["warn", "log", "info", "error"].map(level => vi.mocked(console[level as "log"]).mock.calls)]);
       expect(issued.some(token => visible.includes(token))).toBe(false);
