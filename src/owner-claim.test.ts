@@ -133,11 +133,12 @@ describe("operator owner-claim CLI", () => {
     const input = challenge(actAs ?? ownerDid);
     const test = await cli(input, actAs);
     // CLI registration itself must not read a sealed reference.
-    expect(sdk.resolve).not.toHaveBeenCalled();
+    expect(sdk.resolve.mock.calls.length).toBe(0);
     expect(test.command.command).toHaveBeenCalledWith("sign-owner-claim");
     expect(test.command.option).toHaveBeenCalledWith("--agent <id>", expect.any(String), "main");
     await test.run();
-    expect(test.stdout).toHaveBeenCalledOnce();
+    expect(test.stdout.mock.calls.length).toBe(1);
+    expect(canaries.some((secret) => test.visible().includes(secret))).toBe(false);
     const proof = JSON.parse(test.stdout.mock.calls[0][0] as string);
     expect(proof).toMatchObject(input);
     expect(Object.keys(proof)).toEqual([...Object.keys(input), "signature"]);
@@ -178,8 +179,11 @@ describe("operator owner-claim CLI", () => {
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toBe(failure);
     expect((error as Error).cause).toBeUndefined();
-    expect(test.stdout).not.toHaveBeenCalled();
+    expect(test.stdout.mock.calls.length).toBe(0);
     expect(canaries.some((secret) => (test.visible() + String((error as Error).stack)).includes(secret))).toBe(false);
+    if (!["invalid config", "wrong sealed DID", "unavailable store", "duplicate identity"].includes(kind)) {
+      expect(sdk.resolve.mock.calls.length).toBe(0);
+    }
     expect(test.network).not.toHaveBeenCalled();
     expect(test.clear).toHaveBeenCalledOnce();
   });
