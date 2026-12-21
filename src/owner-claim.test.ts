@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomBytes, verify } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, verify } from "node:crypto";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,6 +18,7 @@ const did = publicKeyDid(publicKey);
 const sealed = JSON.stringify({ did, privateKey, publicKey });
 const canaries = [privateKey, sealed, randomBytes(24).toString("hex"), randomBytes(24).toString("base64url")];
 const failure = "Owner claim refused; check the public challenge, selected agent, owner DID and sealed identity";
+const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const challenge = (owner = ownerDid): OwnerClaimChallenge => ({
   purpose: "agent-owner-claim:v1", agentDid: did, ownerDid: owner,
   nonce: randomBytes(32).toString("hex"),
@@ -133,19 +134,20 @@ describe("operator owner-claim CLI", () => {
     const input = challenge(actAs ?? ownerDid);
     const test = await cli(input, actAs);
     // CLI registration itself must not read a sealed reference.
-    expect(sdk.resolve.mock.calls.length).toBe(0);
+    expect(sdk.resolve.mock.calls.map(() => null)).toHaveLength(0);
     expect(test.command.command).toHaveBeenCalledWith("sign-owner-claim");
     expect(test.command.option).toHaveBeenCalledWith("--agent <id>", expect.any(String), "main");
     await test.run();
-    expect(test.stdout.mock.calls.length).toBe(1);
+    expect(test.stdout.mock.calls.map(() => null)).toHaveLength(1);
     expect(canaries.some((secret) => test.visible().includes(secret))).toBe(false);
     const proof = JSON.parse(test.stdout.mock.calls[0][0] as string);
     expect(proof).toMatchObject(input);
     expect(Object.keys(proof)).toEqual([...Object.keys(input), "signature"]);
     expect(verify(null, Buffer.from(ownerClaimMessage(input)), keys.publicKey, Buffer.from(proof.signature, "hex"))).toBe(true);
-    expect(sdk.resolve.mock.calls.length).toBe(1);
+    // Only counts/fingerprints reach matcher diagnostics, even on failure.
+    expect(sdk.resolve.mock.calls.map(() => null)).toHaveLength(1);
     expect(sdk.resolve.mock.calls[0][0]).toEqual([test.config.agents.selected.keypair]);
-    expect(sdk.resolve.mock.calls[0][1].config === test.host).toBe(true);
+    expect(fingerprint(sdk.resolve.mock.calls[0][1].config)).toBe(fingerprint(test.host));
     expect(canaries.some((secret) => test.visible().includes(secret))).toBe(false);
     expect(test.network).not.toHaveBeenCalled();
     expect(test.clear).toHaveBeenCalledOnce();
@@ -179,10 +181,10 @@ describe("operator owner-claim CLI", () => {
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toBe(failure);
     expect((error as Error).cause).toBeUndefined();
-    expect(test.stdout.mock.calls.length).toBe(0);
+    expect(test.stdout.mock.calls.map(() => null)).toHaveLength(0);
     expect(canaries.some((secret) => (test.visible() + String((error as Error).stack)).includes(secret))).toBe(false);
     if (!["invalid config", "wrong sealed DID", "unavailable store", "duplicate identity"].includes(kind)) {
-      expect(sdk.resolve.mock.calls.length).toBe(0);
+      expect(sdk.resolve.mock.calls.map(() => null)).toHaveLength(0);
     }
     expect(test.network).not.toHaveBeenCalled();
     expect(test.clear).toHaveBeenCalledOnce();

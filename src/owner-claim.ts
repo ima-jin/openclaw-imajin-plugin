@@ -105,7 +105,7 @@ export function addOwnerClaimCommand(
         const challenge = ownerClaimChallenge(await readChallenge(options.challenge), entry.did, options.owner, Date.now());
         await identities.prepare(config.nodeUrl, config.agents!, hostConfig, undefined, undefined, new Set([options.agent]));
         const identity = identities.get(options.agent);
-        if (!identity || identity.signer.did !== entry.did) throw new Error(FAILURE);
+        if (identity?.signer.did !== entry.did) throw new Error(FAILURE);
         const result = await signOwnerClaim(challenge, identity.signer, options.owner);
         process.stdout.write(JSON.stringify(result) + "\n");
       } catch {
