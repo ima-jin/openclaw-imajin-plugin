@@ -43,6 +43,7 @@ import { addOwnerClaimCommand } from "./owner-claim.js";
 import { createVerifyRuntime, registerVerifyGateway } from "./verify-runtime.js";
 import type { LoadedArtifact } from "./verify-artifact.js";
 import { createConnectionSendApprovals } from "./connection-send.js";
+import { pluginStartupLine } from "./version.js";
 
 interface AgentToolContext extends CardContext {
   runId?: string;
@@ -133,6 +134,7 @@ export function registerAgentPlugin(api: any, config: {
     getConfig: () => api.runtime?.config?.current?.() ?? api.config ?? {},
   });
   const runtime = new PluginServiceRuntime(api.registrationMode, async (lifecycle, on) => {
+    console.info(pluginStartupLine());
     lifecycle.add(() => connectionSends.dispose());
     on("llm_input", (event, ctx) => runtime.inferenceTurns.input(event, ctx),
       { name: "imajin-inference:input" });

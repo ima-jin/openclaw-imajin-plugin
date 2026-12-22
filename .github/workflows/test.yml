@@ -8,6 +8,24 @@ on:
 permissions:
   contents: read
 jobs:
+  version-guard:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Version fields are workflow-owned
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_BRANCH: ${{ github.head_ref }}
+          RELEASE_APP_SLUG: ${{ vars.RELEASE_APP_SLUG }}
+        run: node scripts/release.mjs guard "$BASE_SHA"
   test:
     runs-on: ubuntu-latest
     steps:
@@ -18,6 +36,7 @@ jobs:
           cache: npm
       - run: npm ci --omit=peer --ignore-scripts
       - run: npm run typecheck
+      - run: npm run build
       - name: Extract pinned memory host contract (no install or runtime startup)
         run: |
           mkdir -p "$RUNNER_TEMP/openclaw-pinned"

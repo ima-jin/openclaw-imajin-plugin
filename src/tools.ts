@@ -27,6 +27,7 @@ import { ackGrant, fetchGrantValue, listGrantsMine, VaultError } from "./vault/k
 import { containsLiveSecret, createSecretHandle } from "./vault/secret-handle-store.js";
 import type { StatusIdentity } from "./status-identity.js";
 import { SelfAuthorizeError } from "./self-authorize.js";
+import { pluginVersion } from "./version.js";
 
 export { createCloudflareTool } from "./cloudflare-tool.js";
 export { createIdentityCardTool } from "./identity-card.js";
@@ -1678,6 +1679,7 @@ export function createImajinStatusTool(deps: {
         config = undefined;
       }
       const status = {
+        plugin: pluginVersion,
         ...snapshot,
         ...(deps.getDefaultRouting ? { defaultRouting: deps.getDefaultRouting() } : {}),
         allowList: buildImajinAllowListStatus(deps.cache.peek()?.models ?? [], config),

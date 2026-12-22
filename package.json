@@ -9,7 +9,7 @@
     "imajin-vault": "./bin/imajin-vault.mjs"
   },
   "scripts": {
-    "build": "tsc -p .",
+    "build": "tsc -p . && node scripts/build-info.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p ."
   },

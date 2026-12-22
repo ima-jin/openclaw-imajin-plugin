@@ -4,6 +4,7 @@ import { ImajinClient } from "./client.js";
 import { buildStatusIdentity } from "./status-identity.js";
 import { createImajinStatusTool } from "./tools.js";
 import { ImajinCatalogCache } from "./imajin-provider.js";
+import { pluginVersion } from "./version.js";
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
@@ -29,6 +30,7 @@ describe("held identity authentication metadata", () => {
         baseUrl: "https://proxy.invalid/openai/v1", cache, getIdentity: () => identity,
       });
       const result = await tool.execute();
+      expect(result.details).toMatchObject({ plugin: pluginVersion });
       expect(result.details).toMatchObject({ identity: {
         did, actAs, ws: { state: "open", actAs: {
           did: actAs, state: "refused", reason: "Not authorized to register for this DID",

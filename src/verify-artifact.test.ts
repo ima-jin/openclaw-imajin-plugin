@@ -25,6 +25,18 @@ describe("loaded plugin evidence", () => {
     const loaded = await captureLoadedArtifact(pathToFileURL(f.loaded.entry).href);
     expect(loaded).toMatchObject({ root: f.root, entry: f.loaded.entry, version: "1.2.3" });
   });
+  it("uses embedded version and SHA rather than a later checkout's manifest/HEAD", async () => {
+    const f = fixture();
+    writeFileSync(join(f.root, "dist/build-info.json"), JSON.stringify({
+      version: "0.2.0", commit: "aaaaaaa1234567890", describe: "v0.2.0", clean: true,
+    }));
+    const loaded = await captureLoadedArtifact(pathToFileURL(f.loaded.entry).href, async () => undefined);
+    expect(loaded).toMatchObject({ version: "0.2.0", commit: "aaaaaaa1234567890", describe: "v0.2.0", clean: false });
+    expect(verifyArtifact(loaded, "v0.2.0", f.install)).toMatchObject({
+      status: "PASS", evidence: { loadedVersion: "0.2.0", loadedDescribe: "v0.2.0" },
+    });
+    expect(verifyArtifact(loaded, "aaaaaaa", f.install).status).toBe("FAIL");
+  });
   it("selects an executable fallback only from the fixed absolute allowlist", async () => {
     const available = vi.fn(async (path: string) => path === "/usr/local/bin/git");
     expect(await resolveArtifactGit(available)).toBe("/usr/local/bin/git");
@@ -41,7 +53,7 @@ describe("loaded plugin evidence", () => {
     const f = fixture();
     expect(verifyArtifact(f.loaded, expectation, f.install).status).toBe("PASS");
   });
-  it.each([undefined, "", " ", "1234567", "1.2.4"])("fails missing/mismatched expectation %s", (expectation) => {
+  it.each([undefined, "", " ", "1234567", "1.2.4", "v01.2.3", "v1.2", "v1.2.3; id"])("fails missing/mismatched expectation %s", (expectation) => {
     const f = fixture();
     expect(verifyArtifact(f.loaded, expectation, f.install).status).toBe("FAIL");
   });

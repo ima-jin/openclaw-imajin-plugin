@@ -14,6 +14,7 @@ export interface LoadedArtifact {
   clean: boolean;
   loadedAt: number;
   entryMtime: number;
+  describe?: string | null;
 }
 const execute = promisify(execFile);
 const GIT_PATHS = ["/usr/bin/git", "/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"] as const;
@@ -39,6 +40,9 @@ export async function captureLoadedArtifact(
   const entry = fileURLToPath(entryUrl);
   const root = dirname(entry).endsWith("/dist") ? dirname(dirname(entry)) : dirname(entry);
   const [info, manifest] = await Promise.all([stat(entry), readFile(join(root, "package.json"), "utf8")]);
+  let build: { version: string; commit: string | null; clean: boolean; describe: string | null } | undefined;
+  try { build = JSON.parse(await readFile(join(dirname(entry), "build-info.json"), "utf8")); }
+  catch { /* Older/source-based installations have no embedded build evidence. */ }
   let commit: string | null = null;
   let clean = false;
   try {
@@ -54,8 +58,10 @@ export async function captureLoadedArtifact(
       }
     }
   } catch { /* Missing git or failed evidence never authorizes a SHA match. */ }
-  return { entry, root, commit, clean, loadedAt,
-    entryMtime: info.mtimeMs, version: JSON.parse(manifest).version };
+  return { entry, root, commit: build ? build.commit : commit,
+    clean: build ? build.clean && clean && build.commit === commit : clean, loadedAt,
+    describe: build?.describe ?? null,
+    entryMtime: info.mtimeMs, version: build?.version ?? JSON.parse(manifest).version };
 }
 
 function newestSource(root: string): number {
@@ -69,13 +75,17 @@ function newestSource(root: string): number {
 
 export function verifyArtifact(loaded: LoadedArtifact, expected: unknown, install: any) {
   const evidence = { loadedEntry: loaded.entry, loadedCommit: loaded.commit,
-    loadedVersion: loaded.version, loadedAt: new Date(loaded.loadedAt).toISOString() };
+    loadedVersion: loaded.version, loadedDescribe: loaded.describe ?? null,
+    loadedAt: new Date(loaded.loadedAt).toISOString() };
   if (typeof expected !== "string" || !expected.trim()) return fail("--expect <sha|version> is required", evidence);
   if (!install || typeof install !== "object" || !["path", "npm", "archive", "git", "clawhub"].includes(install.source)
     || typeof install.installPath !== "string" || resolve(install.installPath) !== resolve(loaded.root)) {
     return fail("Plugin has no matching install record", evidence);
   }
   const sha = /^[a-f0-9]{7,40}$/i.test(expected);
+  if (!sha && !/^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(expected)) {
+    return fail("--expect must be a 7–40 character SHA or vX.Y.Z version", evidence);
+  }
   const matches = sha ? loaded.clean && loaded.commit?.startsWith(expected.toLowerCase())
     : expected.replace(/^v/, "") === loaded.version;
   if (!matches) return fail("Loaded plugin differs from expected commit or version (or worktree was dirty)", evidence);
