@@ -597,6 +597,7 @@ tool: Artifact-Jin calls it from its own Telegram session. No release version
 is assigned by this feature PR.
 
 ### Warp environment discovery (#131)
+`imajin_warp` dispatch accepts an optional `host` self-hosted worker ID, forwarded unchanged without a default or Warp-hosted fallback (#257).
 
 Use `imajin_warp action:list_environments` to read all environments visible to
 the acting principal's sealed Warp key, without the run list's display cap.
