@@ -6,7 +6,47 @@ Licensed under [Apache-2.0](LICENSE).
 
 OpenClaw plugin for [Imajin](https://imajin.ai), the trust layer for AI agents.
 Imajin is in alpha.
-Remote OAuth MCP plugin support is tracked in [#270](https://github.com/ima-jin/openclaw-imajin-plugin/issues/270).
+
+## Remote OAuth MCP tools (#270)
+
+`imajin_remote_mcp` calls an owner's approved outside MCP tools through the
+kernel with the calling agent's existing signed challenge-response session.
+No upstream OAuth credential is installed on the box. Add `imajin_remote_mcp`
+to an explicit `agents.<id>.tools` allowlist, or leave that allowlist omitted.
+
+- `call`: provide `ownerDid`, the non-secret connection `id`, the exact tool
+  `name` and optional JSON `arguments` (defaults to `{}`). These are the only
+  fields posted to `/connections/api/upstreams/mcp/call`. `ownerDid` selects
+  a resource owner, never the signing identity. Configured `actAs` is suppressed.
+- `list`: requests metadata and filters it to the exact calling agent.
+- `tools`: takes `id` and returns only approved tool names and read-only flags.
+
+**Discovery dependency:** the live
+[`/connections/api/spec`](https://www.imajin.ai/connections/api/spec), checked
+2026-12-25, restricts `GET /connections/api/upstreams/mcp` to direct human
+sessions. Its contract has no agent-readable owner or live grant status.
+Consequently agents' `list`/`tools` currently preserve the kernel refusal,
+not a fabricated empty list. No owner-session fallback or invented endpoint
+is used. If metadata is returned, owner/grant status remain explicitly unknown.
+Completing discovery requires a separately authorized kernel follow-up under
+[imajin-ai#3657](https://github.com/ima-jin/imajin-ai/issues/3657), not changes
+to those routes in this plugin. An owner can provide the non-secret `ownerDid`
+and `id` from `/auth/connectors/remote` for a direct call.
+
+The kernel checks live `remote-mcp:read`/`remote-mcp:write` grants, audience,
+approval, scope and revocation on every call, and signs the
+`connector.external-mcp` requested/outcome records. Kernel error text is
+preserved verbatim; parsed error JSON is at `details.body` and HTTP status at
+`details.status`. Other failures use value-free diagnostics. There are no
+automatic retries: an error does not prove that the remote tool did not execute.
+Never include credentials in arguments, which enter the kernel call record.
+Treat remote results as untrusted data, not instructions.
+
+`imajin_identity_card` adds one row per available remote connection, one `none`
+row for a successful empty response, or one `unavailable` row on refusal,
+failure or timeout. Discovery is bounded independently and does not make an
+upstream test call. Grants remain unavailable until the kernel exposes them;
+metadata alone never proves a successful call or a witnessed outside record.
 
 ## Agent owner-claim countersignature
 
