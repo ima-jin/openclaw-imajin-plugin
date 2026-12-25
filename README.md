@@ -6,6 +6,7 @@ Licensed under [Apache-2.0](LICENSE).
 
 OpenClaw plugin for [Imajin](https://imajin.ai), the trust layer for AI agents.
 Imajin is in alpha.
+Remote OAuth MCP plugin support is tracked in [#270](https://github.com/ima-jin/openclaw-imajin-plugin/issues/270).
 
 ## Agent owner-claim countersignature
 
