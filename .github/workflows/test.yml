@@ -40,8 +40,8 @@ jobs:
       - name: Extract pinned memory host contract (no install or runtime startup)
         run: |
           mkdir -p "$RUNNER_TEMP/openclaw-pinned"
-          npm pack openclaw@2026.12.1 --pack-destination "$RUNNER_TEMP/openclaw-pinned" > "$RUNNER_TEMP/openclaw-pack.log" 2>&1
-          tar -xzf "$RUNNER_TEMP/openclaw-pinned/openclaw-2026.12.1.tgz" -C "$RUNNER_TEMP/openclaw-pinned"
+          npm pack openclaw@2026.12.13 --pack-destination "$RUNNER_TEMP/openclaw-pinned" > "$RUNNER_TEMP/openclaw-pack.log" 2>&1
+          tar -xzf "$RUNNER_TEMP/openclaw-pinned/openclaw-2026.12.13.tgz" -C "$RUNNER_TEMP/openclaw-pinned"
           printf 'OPENCLAW_PINNED_DIST=%s\n' "$RUNNER_TEMP/openclaw-pinned/package/dist" >> "$GITHUB_ENV"
       - run: npm test -- --maxWorkers=2 --minWorkers=1
   provider-auth-compat:
@@ -54,7 +54,7 @@ jobs:
           cache: npm
       - run: npm ci --omit=peer --ignore-scripts
       - name: Install pinned published core
-        run: npm install --prefix "$RUNNER_TEMP/provider-auth-core" --ignore-scripts --omit=optional --no-audit --no-fund openclaw@2026.11.13
+        run: npm install --prefix "$RUNNER_TEMP/provider-auth-core" --ignore-scripts --omit=optional --no-audit --no-fund openclaw@2026.12.13
       - name: Verify empty-store provider auth
         env:
           IMAJIN_OPENCLAW_ROOT: ${{ runner.temp }}/provider-auth-core/node_modules/openclaw

@@ -159,7 +159,7 @@ describe("inference turn attribution", () => {
   );
 });
 
-describe.skipIf(!process.env.OPENCLAW_PINNED_DIST)("published OpenClaw 2026.12.1 attribution seam", () => {
+describe.skipIf(!process.env.OPENCLAW_PINNED_DIST)("published OpenClaw 2026.12.13 attribution seam", () => {
   it("passes the Agent session ID to stream options and exposes the matching host run/session at llm_input", () => {
     const dist = process.env.OPENCLAW_PINNED_DIST!;
     const bundle = (prefix: string) => readFileSync(join(dist,
@@ -176,6 +176,7 @@ describe.skipIf(!process.env.OPENCLAW_PINNED_DIST)("published OpenClaw 2026.12.1
       getInternalToolRepeatPolicy: () => undefined,
       getInternalToolTurnCompletion: () => undefined,
       getInternalBeforeRequest: () => undefined,
+      providerToolResultObserver: { copy: () => {} },
     });
     expect(build.call({
       steeringQueue: {}, followUpQueue: {}, mutableState: {}, sessionId: "session-1",

@@ -233,9 +233,9 @@ describe("projectImajinCatalogRows", () => {
 
 // Evidence for the remaining label blocker: provider registration cannot change
 // this host-owned saved-profile display, even with human identity metadata.
-describe.skipIf(!process.env.OPENCLAW_PINNED_DIST)("OpenClaw 2026.12.1 saved auth-profile label", () => {
+describe.skipIf(!process.env.OPENCLAW_PINNED_DIST)("OpenClaw 2026.12.13 saved auth-profile label", () => {
   it.each(["Personal seat", "Organization seat"])("always exposes the profile id for %s", (displayName) => {
-    const source = readFileSync(join(process.env.OPENCLAW_PINNED_DIST!, "display-_lnk7MT7.mjs"), "utf8");
+    const source = readFileSync(join(process.env.OPENCLAW_PINNED_DIST!, "auth-health-I8n3bcql.mjs"), "utf8");
     const start = source.indexOf("function resolveAuthProfileDisplayLabel(");
     const end = source.indexOf("function formatAuthProfileOAuthLabel(", start);
     expect(start).toBeGreaterThan(0);
