@@ -30,6 +30,7 @@ import { SelfAuthorizeError } from "./self-authorize.js";
 import { pluginVersion } from "./version.js";
 
 export { createCloudflareTool } from "./cloudflare-tool.js";
+export { createRemoteMcpTool } from "./remote-mcp-tool.js";
 export { createIdentityCardTool } from "./identity-card.js";
 export { createWhoamiTool } from "./whoami-tool.js";
 export { createCorpusTool } from "./corpus-tool.js";
