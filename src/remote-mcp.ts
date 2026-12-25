@@ -68,11 +68,11 @@ function tool(value: unknown) {
 
 function connection(entry: Record<string, unknown>, agentDid: string): RemoteMcpConnection {
   remoteMcpId(entry.id);
-  const approved = array(entry.approvedTools).map(text);
+  const approved = new Set(array(entry.approvedTools).map(text));
   return {
     id: entry.id, agentDid, url: serverUrl(entry.url), phase: text(entry.phase),
     scopes: array(entry.scopes).map(text), readScope: text(entry.readScope),
-    tools: array(entry.tools).map(tool).filter(item => approved.includes(item.name)),
+    tools: array(entry.tools).map(tool).filter(item => approved.has(item.name)),
   };
 }
 

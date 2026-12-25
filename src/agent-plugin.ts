@@ -44,6 +44,7 @@ import { createVerifyRuntime, registerVerifyGateway } from "./verify-runtime.js"
 import type { LoadedArtifact } from "./verify-artifact.js";
 import { createConnectionSendApprovals } from "./connection-send.js";
 import { pluginStartupLine } from "./version.js";
+import { liveGrants } from "./whoami-tool.js";
 
 interface AgentToolContext extends CardContext {
   runId?: string;
@@ -420,6 +421,7 @@ export function registerAgentPlugin(api: any, config: {
         context: ctx, getIdentity: () => identities.get(ctx.agentId),
         discoverSelf: provider.discoverSelf, proxyBaseUrl: provider.baseUrl,
         remoteMcp: () => client.listRemoteMcpConnections(),
+        remoteMcpGrants: () => liveGrants(client),
         getConfig: () => ctx.getRuntimeConfig?.() ?? api.runtime?.config?.current?.()
           ?? ctx.runtimeConfig ?? ctx.config ?? api.config,
         githubStatus: api.runtime?.gateway?.request

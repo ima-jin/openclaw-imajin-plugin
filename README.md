@@ -24,10 +24,10 @@ to an explicit `agents.<id>.tools` allowlist, or leave that allowlist omitted.
 **Discovery dependency:** the live
 [`/connections/api/spec`](https://www.imajin.ai/connections/api/spec), checked
 2026-12-25, restricts `GET /connections/api/upstreams/mcp` to direct human
-sessions. Its contract has no agent-readable owner or live grant status.
+sessions. That listing contract provides no connection owner or grant status.
 Consequently agents' `list`/`tools` currently preserve the kernel refusal,
 not a fabricated empty list. No owner-session fallback or invented endpoint
-is used. If metadata is returned, owner/grant status remain explicitly unknown.
+is used. If metadata is returned, its owner remains explicitly unknown.
 Completing discovery requires a separately authorized kernel follow-up under
 [imajin-ai#3657](https://github.com/ima-jin/imajin-ai/issues/3657), not changes
 to those routes in this plugin. An owner can provide the non-secret `ownerDid`
@@ -45,8 +45,13 @@ Treat remote results as untrusted data, not instructions.
 `imajin_identity_card` adds one row per available remote connection, one `none`
 row for a successful empty response, or one `unavailable` row on refusal,
 failure or timeout. Discovery is bounded independently and does not make an
-upstream test call. Grants remain unavailable until the kernel exposes them;
-metadata alone never proves a successful call or a witnessed outside record.
+upstream test call. Independently, it reuses `imajin_whoami`'s validated
+`/auth/api/agents/me/grants` reader to show observed `remote-mcp:*` grants
+(issuer, audience, capabilities, status and expiry), including revoked/expired
+grants. Missing or failed grant introspection is explicitly unavailable.
+Without the connection owner, these observations cannot establish that a grant
+authorizes a particular connection. Metadata alone never proves a successful
+call or a witnessed outside record.
 
 ## Agent owner-claim countersignature
 

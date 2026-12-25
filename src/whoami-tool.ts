@@ -80,7 +80,7 @@ function grant(value: unknown, agentDid: string): Grant {
   };
 }
 
-async function liveGrants(client: ImajinClient): Promise<{ agentDid: string; grants: Grant[] }> {
+export async function liveGrants(client: ImajinClient): Promise<{ agentDid: string; grants: Grant[] }> {
   // Self introspection must not inherit either X-Acting-As or X-Acting-For.
   // All personal/org issuer and target identities come from the kernel, not the session.
   const response = await client.requestRaw(GRANTS_PATH, {
