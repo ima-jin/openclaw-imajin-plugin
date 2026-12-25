@@ -13,10 +13,10 @@ function bundle(prefix: string, marker?: string): string {
 }
 
 /** CI already extracts this exact host package for other contract tests. */
-describe.skipIf(!process.env.OPENCLAW_PINNED_DIST)("published OpenClaw 2026.12.1 peer boundaries", () => {
+describe.skipIf(!process.env.OPENCLAW_PINNED_DIST)("published OpenClaw 2026.12.13 peer boundaries", () => {
   it.each(["allow-once", "deny", "timeout", "cancelled", "allow-always"])(
     "the actual native approval decider enforces %s before execution", async (decision) => {
-      const source = bundle("agent-tools.before-tool-call.wrapper-");
+      const source = bundle("agent-tools.before-tool-call.policy-", "async function requestPluginToolApprovalDecision(");
       const prelude = source.slice(source.indexOf("function pluginApprovalFailure("),
         source.indexOf("async function buildPluginApprovalFailureReason("));
       const decider = source.slice(source.indexOf("async function requestPluginToolApprovalDecision("),

@@ -1662,20 +1662,31 @@ describe("per-agent plugin registration", () => {
     expect(registry.agentTools({ agentId: "main" })).toEqual([]);
   });
 
-  it("fails closed for unknown agents even with a complete main identity configured", async () => {
-    const registry = register({
-      nodeUrl: "https://kernel.invalid", did: "did:imajin:legacy", keypairPath: "/must-not-read",
-      actAs: "did:imajin:legacy-org", agents: { main: agent("main") },
-    });
-    expect(registry.agentTools({ agentId: "main" })).toEqual([]); // Secret not resolved yet.
-    await registry.start();
-    for (const ctx of [{}, { agentId: "missing" }, { sessionKey: "agent:main:session" }]) {
-      expect(registry.agentTools(ctx)).toEqual([]);
-    }
-    expect(registry.agentTools({ agentId: "main" }).map((tool) => tool.name).sort()).toEqual([...AGENT_TOOL_NAMES].sort());
-    expect(mocks.signer).toHaveBeenCalledTimes(1);
-    expect(mocks.signer.mock.calls[0][1]).toEqual(agent("main").keypair);
-  });
+  it.each([undefined, "did:imajin:org-main"])(
+    "fails closed for unknown agents even with a complete main identity configured (acting as %s)", async (actAs) => {
+      // Registration isolation must not depend on token minting or external DNS.
+      const credential = vi.spyOn(AgentInferenceAuth.prototype, "credential")
+        .mockRejectedValue(new Error("test discovery unavailable"));
+      const fetcher = vi.fn<typeof fetch>().mockRejectedValue(new Error("Unexpected network request"));
+      vi.stubGlobal("fetch", fetcher);
+      const registry = register({
+        nodeUrl: "https://kernel.invalid", did: "did:imajin:legacy", keypairPath: "/must-not-read",
+        actAs: "did:imajin:legacy-org", agents: { main: { ...agent("main"), actAs } },
+        modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
+      });
+      expect(registry.agentTools({ agentId: "main" })).toEqual([]); // Secret not resolved yet.
+      await registry.start();
+      for (const ctx of [{}, { agentId: "missing" }, { sessionKey: "agent:main:session" }]) {
+        expect(registry.agentTools(ctx)).toEqual([]);
+      }
+      expect(registry.agentTools({ agentId: "main" }).map((tool) => tool.name).sort()).toEqual([...AGENT_TOOL_NAMES].sort());
+      expect(mocks.signer).toHaveBeenCalledTimes(1);
+      expect(mocks.signer.mock.calls[0][1]).toEqual(agent("main").keypair);
+      expect(credential).toHaveBeenCalledWith("main");
+      expect(fetcher).not.toHaveBeenCalled();
+      await registry.stop();
+    },
+  );
 
   it.each([{}])("an empty agents map never enables legacy tools %#", async (agents) => {
     const registry = register({ nodeUrl: "https://kernel.invalid", did: "did:imajin:main", keypairPath: "/unused", agents });
