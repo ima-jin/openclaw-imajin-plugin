@@ -205,6 +205,8 @@ export interface WarpDispatchInput {
   modelId?: string;
   basePrompt?: string;
   environmentId?: string;
+  /** Exact self-hosted worker ID; kernel-owned validation, with no default or fallback. */
+  host?: string;
   /**
    * Continue an existing conversation (#1939). Warp resumes from where a
    * prior run under this conversation left off.
@@ -231,6 +233,8 @@ export interface WarpAgentRun {
   sessionLink: string | null;
   title: string | null;
   configName: string | null;
+  /** Kernel projection of config.worker_host; absent/null for legacy or hosted runs. */
+  host?: string | null;
   /** Raw Warp credits, not USD; fields may be null while a run is in progress. */
   requestUsage?: {
     inferenceCost?: number | null;
