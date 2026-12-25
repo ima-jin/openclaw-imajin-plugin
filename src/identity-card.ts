@@ -2,6 +2,8 @@ import type { AgentIdentity } from "./agent-identities.js";
 import { signMessage } from "./approval-bridge.js";
 import { InferenceAuthError } from "./inference-auth.js";
 import { delegatedSection } from "./identity-card-delegated.js";
+import { remoteMcpRows, type RemoteMcpSnapshot } from "./identity-card-remote-mcp.js";
+import type { RemoteMcpConnection } from "./remote-mcp.js";
 import {
   channelRows, githubRow, inferenceRow, mcpRow, publicText, record, row,
   type CardContext, type ConnectorRow, type ConfigScope,
@@ -15,6 +17,8 @@ interface CardOptions {
   getConfig: () => unknown;
   proxyBaseUrl: string;
   githubStatus?: (agentId: string) => Promise<unknown>;
+  remoteMcp?: () => Promise<{ connections: RemoteMcpConnection[] }>;
+  remoteMcpGrants?: () => Promise<NonNullable<RemoteMcpSnapshot["grants"]>>;
   assertCurrent?: () => void;
 }
 
@@ -111,7 +115,7 @@ function mergeKernelRows(rows: ConnectorRow[], snapshot: KernelSnapshot, mapping
   }
 }
 
-function buildCard(options: CardOptions, identity: AgentIdentity, config: unknown, snapshot: KernelSnapshot, github: unknown, githubReason?: string) {
+function buildCard(options: CardOptions, identity: AgentIdentity, config: unknown, snapshot: KernelSnapshot, github: unknown, githubReason: string | undefined, remote: RemoteMcpSnapshot) {
   const inference = inferenceRow(config, options.context, options.proxyBaseUrl);
   // Registered kernel connectors map through imajin, not an unrelated direct provider.
   const mapping = inferenceRow(config, {
@@ -137,6 +141,7 @@ function buildCard(options: CardOptions, identity: AgentIdentity, config: unknow
   ];
   if (githubReason) rows[3].reason += `; ${githubReason}`;
   mergeKernelRows(rows, snapshot, mapping);
+  rows.push(...remoteMcpRows(remote));
   const delegated = delegatedSection(snapshot.body);
   rows.push(...delegated.rows);
   const principal = record(snapshot.body?.identity);
@@ -177,6 +182,11 @@ export function createIdentityCardTool(options: CardOptions) {
             return result({ error: "Calling-agent signing identity unavailable" });
           }
           const config = options.getConfig();
+          // Parallel and independently bounded: never delay discovery/GitHub/signing.
+          const remote = bounded("Remote MCP discovery", 5_000, async () =>
+            options.remoteMcp ? (await options.remoteMcp()).connections : null).catch(() => null);
+          const grants = bounded("Remote MCP grants", 5_000, async () =>
+            options.remoteMcpGrants ? await options.remoteMcpGrants() : null).catch(() => null);
           const snapshot = await kernelSnapshot(options, identity);
           let github: unknown;
           let githubReason: string | undefined;
@@ -186,7 +196,8 @@ export function createIdentityCardTool(options: CardOptions) {
             // Never return raw RPC exception details.
             githubReason = error instanceof CardTimeout ? error.message : "GitHub status probe unavailable";
           }
-          const payload = buildCard(options, identity, config, snapshot, github, githubReason);
+          const payload = buildCard(options, identity, config, snapshot, github, githubReason,
+            { connections: await remote, grants: await grants });
           options.assertCurrent?.();
           if (options.getIdentity() !== identity) return result({ error: "Calling-agent signing identity changed" });
           const signed = await bounded("Identity card signing", 5_000,

@@ -73,6 +73,38 @@ vi.mock("./ws-service.js", async (original) => ({
 }));
 import plugin from "../index.js";
 
+describe("remote MCP tool runtime", () => {
+  it("binds the caller, respects allowlists, and retires stale tools", async () => {
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const calls = vi.spyOn(ImajinClient.prototype, "callRemoteMcp").mockImplementation(async function (this: ImajinClient) {
+      return { agent: this.identityStatus().did };
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ data: [] })));
+    const registry = register({
+      nodeUrl: "https://kernel.invalid",
+      agents: {
+        first: { ...agent("first"), tools: ["imajin_remote_mcp"] },
+        second: { ...agent("second"), tools: ["imajin_remote_mcp"] },
+        denied: { ...agent("denied"), tools: [] },
+      },
+      modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
+    });
+    await registry.start();
+    const tool = (id: string) => registry.agentTools({ agentId: id }).find(entry => entry.name === "imajin_remote_mcp");
+    const first = tool("first")!;
+    const params = { action: "call", ownerDid: "did:imajin:owner", id: "a".repeat(48), name: "read_record" };
+    expect((await first.execute("first", params)).details).toEqual({ agent: "did:imajin:first" });
+    expect((await tool("second")!.execute("second", params)).details).toEqual({ agent: "did:imajin:second" });
+    expect(tool("denied")).toBeUndefined();
+    expect(registry.agentTools({ agentId: "unconfigured" })).toEqual([]);
+    expect(calls).toHaveBeenCalledTimes(2);
+    await registry.stop();
+    expect(() => first.execute("stale", params)).toThrow("no longer active");
+    expect(calls).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("ordinary-turn GitHub producer registration", () => {
   it.each([
     { actAs: undefined, ownerDid: "did:imajin:person", scope: "github:write", audienceDid: "did:imajin:github-connection:primary" },

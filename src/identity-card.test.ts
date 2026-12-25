@@ -7,6 +7,8 @@ import { publicKeyDid, type AgentIdentity } from "./agent-identities.js";
 import { verifyMessage } from "./approval-bridge.js";
 import { AgentInferenceAuth, InferenceAuthError } from "./inference-auth.js";
 import { delegatedConnectorFixture, delegatedUnavailableFixture } from "./test-fixtures/delegated-connectors.js";
+import type { RemoteMcpConnection } from "./remote-mcp.js";
+import type { RemoteMcpSnapshot } from "./identity-card-remote-mcp.js";
 
 const proxy = "http://127.0.0.1:8787/openai/v1";
 function agent(actAs?: string): AgentIdentity {
@@ -61,6 +63,86 @@ function setup(identity = agent("did:imajin:artifact-org")) {
 
 describe("imajin_identity_card", () => {
   afterEach(() => vi.useRealTimers());
+
+  it.each(["connected", "none", "refused", "hung"] as const)("renders remote MCP %s without inventing grants", async state => {
+    vi.useFakeTimers();
+    const { identity, options } = setup();
+    const connections: RemoteMcpConnection[] = [1, 2].map(index => ({
+      id: String(index).repeat(48), url: `https://mcp${index}.example.test/mcp`,
+      agentDid: identity.config.did, phase: "approved", scopes: ["read"], readScope: "read",
+      tools: [{ name: "read_record", readOnlyHint: true }],
+    }));
+    const remoteMcp = vi.fn(async () => {
+      if (state === "refused") throw new Error("fake-private-marker");
+      if (state === "hung") return new Promise<never>(() => {});
+      return { connections: state === "connected" ? connections : [] };
+    });
+    const pending = createIdentityCardTool({ ...options, remoteMcp }).execute();
+    await vi.advanceTimersByTimeAsync(state === "hung" ? 5_000 : 0);
+    const signed = (await pending).details as any;
+    const rows = signed.payload.rows.filter((entry: any) => entry.details?.kind === "remote-mcp");
+    expect(rows).toHaveLength(state === "connected" ? 2 : 1);
+    if (state === "connected") {
+      expect(rows.map((entry: any) => entry.details.id)).toEqual(connections.map(entry => entry.id));
+      expect(rows[0].details).toMatchObject({ server: connections[0].url, approvedToolCount: 1 });
+    } else expect(rows[0].details.status).toBe(state === "none" ? "none" : "unavailable");
+    expect(rows[0].details).toMatchObject({ grantStatus: "unavailable", grants: null });
+    expect(await verifyMessage(signed, identity.signer.publicKey!)).toBe(true);
+    expect(JSON.stringify(signed)).not.toContain("fake-private-marker");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("observes remote grants and refreshes revocation on the next card", async () => {
+    const { identity, options } = setup();
+    const body: NonNullable<RemoteMcpSnapshot["grants"]> = {
+      agentDid: identity.config.did, grants: [{
+        grantId: "fake-grant", agentDid: identity.config.did, delegatorDid: "did:imajin:owner",
+        onBehalfOf: ["did:imajin:owner"], capabilities: ["remote-mcp:read", "remote-mcp:write", "github:read"],
+        audience: { type: "dids", values: ["did:imajin:owner"] }, status: "active", revokedAt: null,
+        issuedAt: "2026-01-01T00:00:00Z", expiresAt: "2099-01-01T00:00:00Z", renewable: false,
+      }, {
+        grantId: "unrelated", agentDid: identity.config.did, delegatorDid: "did:imajin:other",
+        onBehalfOf: [], capabilities: ["github:read"], audience: { type: "all" }, status: "active",
+        revokedAt: null, issuedAt: "2026-01-01T00:00:00Z", expiresAt: "2099-01-01T00:00:00Z", renewable: false,
+      }],
+    };
+    const remoteMcpGrants = vi.fn(async () => body);
+    const tool = createIdentityCardTool({ ...options, remoteMcpGrants });
+    for (const status of ["active", "expired", "revoked"] as const) {
+      body.grants[0].status = status;
+      body.grants[0].revokedAt = status === "revoked" ? "2026-12-25T00:00:00Z" : null;
+      const signed = (await tool.execute()).details as any;
+      const rows = signed.payload.rows.filter((entry: any) => entry.details?.kind === "remote-mcp");
+      expect(rows).toHaveLength(1);
+      expect(rows[0].details).toMatchObject({ status: "unavailable", grantStatus: "observed", grants: [{
+        grantId: "fake-grant", status, capabilities: ["remote-mcp:read", "remote-mcp:write"],
+      }] });
+      expect(rows[0].details.grants).toHaveLength(1);
+      expect(rows[0].owner).toBeNull();
+      expect(await verifyMessage(signed, identity.signer.publicKey!)).toBe(true);
+    }
+    expect(remoteMcpGrants).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["empty", "refused", "hung"] as const)("handles %s remote grant introspection without losing the card", async state => {
+    vi.useFakeTimers();
+    const { identity, options } = setup();
+    const remoteMcpGrants = async (): Promise<NonNullable<RemoteMcpSnapshot["grants"]>> => {
+      if (state === "refused") throw new Error("fake-private-marker");
+      if (state === "hung") return new Promise<never>(() => {});
+      return { agentDid: identity.config.did, grants: [] };
+    };
+    const pending = createIdentityCardTool({ ...options, remoteMcpGrants }).execute();
+    await vi.advanceTimersByTimeAsync(state === "hung" ? 5_000 : 0);
+    const signed = (await pending).details as any;
+    const rows = signed.payload.rows.filter((entry: any) => entry.details?.kind === "remote-mcp");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].details).toMatchObject({
+      grantStatus: state === "empty" ? "observed" : "unavailable", grants: state === "empty" ? [] : null,
+    });
+    expect(JSON.stringify(signed)).not.toContain("fake-private-marker");
+    expect(vi.getTimerCount()).toBe(0);
+  });
 
   it.each([undefined, "did:imajin:artifact-org"])("bounds hung discovery but retains GitHub and config facts in context %s", async (actAs) => {
     vi.useFakeTimers();
@@ -222,7 +304,7 @@ describe("imajin_identity_card", () => {
     const { identity, call } = setup();
     const { rows } = (await call()).payload;
     expect(rows.map((entry: any) => entry.connector.toLowerCase())).toEqual([
-      "imajin kernel", "inference", "mcp", "github", "channels", "anthropic", "warp",
+      "imajin kernel", "inference", "mcp", "github", "channels", "anthropic", "warp", "remote mcp",
     ]);
     for (const entry of rows) {
       for (const field of ["configured", "configScope", "owner", "outboundIdentity", "selectedScope", "effective", "provider", "route", "grade", "reason"]) {
@@ -536,7 +618,7 @@ describe("delegated connector discovery", () => {
     expect(card.payload).not.toHaveProperty("delegatedConnectorsStatus");
     expect(card.payload.rows.every((entry: any) => entry.details?.kind !== "delegated")).toBe(true);
     expect(card.payload.rows.map((entry: any) => entry.connector)).toEqual([
-      "Imajin kernel", "inference", "MCP", "GitHub", "channels", "anthropic", "warp",
+      "Imajin kernel", "inference", "MCP", "GitHub", "channels", "anthropic", "warp", "remote MCP",
     ]);
   });
 

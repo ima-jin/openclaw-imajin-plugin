@@ -7,6 +7,7 @@
 
 import { createHash } from "node:crypto";
 import type { UsageRollupAttestation, UsageSummary } from "./usage.js";
+import { RemoteMcpRequestError, remoteMcpConnections, validateRemoteMcpCall, type RemoteMcpCall } from "./remote-mcp.js";
 
 const DID_PATTERN = /^did:imajin:[A-Za-z0-9:_-]+$/;
 
@@ -1049,6 +1050,37 @@ export class ImajinClient {
     return data;
   }
 
+
+  // --- Remote OAuth MCP (#270) ---
+
+  private async remoteMcpRequest(path: string, body?: RemoteMcpCall): Promise<unknown> {
+    if (!this.signer || !this.did || this.signer.did !== this.did) {
+      throw new Error("Calling-agent signing identity unavailable");
+    }
+    // Invocation explicitly rejects actingAs/actingFor; never inherit actAs.
+    const headers = await this.authHeaders({ onBehalfOf: "self" });
+    if (body) headers["Content-Type"] = "application/json";
+    const response = await this.transport(`${this.baseUrl}/connections/api/upstreams/mcp${path}`, {
+      method: body ? "POST" : "GET", headers, redirect: "error", signal: AbortSignal.timeout(30_000),
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const text = await response.text();
+    const data: unknown = JSON.parse(text);
+    if (!response.ok) throw new RemoteMcpRequestError(response.status, data, text);
+    return data;
+  }
+
+  /** Currently human-session-only in the live spec. Never fall back to owner authority. */
+  async listRemoteMcpConnections() {
+    return { connections: remoteMcpConnections(await this.remoteMcpRequest(""), this.did!) };
+  }
+
+  async callRemoteMcp(input: RemoteMcpCall): Promise<unknown> {
+    validateRemoteMcpCall(input);
+    return this.remoteMcpRequest("/call", {
+      ownerDid: input.ownerDid, id: input.id, name: input.name, arguments: input.arguments ?? {},
+    });
+  }
 
   // --- Warp Cloud Agent dispatch (#1428 / #1619) ---
 
