@@ -6,6 +6,46 @@ Plugin half of `ima-jin/imajin-ai#2059` (kernel half merged in
 "Gateway approvals bridge" for config keys and what was deliberately left
 out of v1.
 
+## Requester identity in agents-map mode (#153)
+
+The explicitly selected `gatewayAgent` remains the only gateway operator
+authority (#139). Its authenticated socket alone accepts decisions and session
+commands; its own client and node/DID-scoped cursor perform entitlement checks
+and catch-up. Tenant sockets acquire no operator capability or decision handler.
+
+Agent-authored approvals are signed by the originator's already-resolved sealed
+identity, and `/notify/api/send` uses that same agent's `notify:send` service token
+and unchanged `actAs` selector. Transport rejection never retries as main.
+`gateway-exec` uses the host record's `agentId`/`sessionKey`; Workshop uses the
+agent selected in the host workspace query, never fields inside a proposal;
+system-agent uses host requester context when present; connection-send uses its
+calling tool's host context. A missing/unresolved identity, malformed session,
+conflicting agent/session, ambiguous Workshop proposal id, or unavailable
+Workshop agent enumeration withholds publication. Blocking exec/send sources
+are rejected through their existing fail-closed path. No unscoped Workshop list
+is substituted in map mode.
+
+Only genuine gateway administration (unattributed system-agent administration,
+model-policy catalog proposals and operator-command session-reset consent)
+retains the selected gateway signer. A session-reset owner is its target,
+not a tenant claiming to originate the operator command.
+
+Requester context stays local alongside the proposal's signer DID and acting
+selector. Live and catch-up decisions both re-read source ownership and compare
+the current resolved identity before the existing shared execution claim.
+Content/revision drift checks, operator countersignatures, source-native revision
+pins and execution idempotency remain required. The six-field kernel digest
+contract is unchanged; exec `requestedBy` is derived from the resolved requester.
+Loop-binding facts use that requester's signer and outbound socket only when a
+local active-loop lookup proves the same DID owns the loop. This does not create
+tenant loops, tenant command authority or bindings to a gateway-owned loop.
+
+Persisted pre-attribution cards lacking a signer pin fail closed in map mode:
+they are not silently relabelled or executed as another identity. Restage such
+pending requests at their source after rollout. Existing node/gateway-DID state
+and catch-up cursor scopes are unchanged. Internal webhook credentials and the
+retired exec-outcome path are not reintroduced.
+
 ## Generic leg — one bridge, N `ApprovalSource`s (#33)
 
 The sequence diagrams below ("Request leg" / "Decision leg") describe the
@@ -117,8 +157,10 @@ agentId to select a configured agent" (verified against
 which agent owns each proposal id, and passes that `agentId` on `apply`/
 `reject` and on the decision-time `getCurrent` re-check. One agent failing
 to list is logged loudly and never hides the others; if `agents.list`
-itself is unavailable it falls back to a single unscoped list (default
-agent). Every existing pending proposal is published at startup
+itself is unavailable, map mode fails closed rather than falling back to a
+single unscoped/default-agent list (legacy standalone adapters retain their
+older unscoped behavior). Duplicate ids across workspaces are withheld rather
+than selecting the first agent. Every attributable pending proposal is published at startup
 (`list()` backfill, then again on each kernel reconnect); new ones within
 one poll interval (15 s). When a publish to the kernel fails the bridge logs
 an error and calls the source's optional `onPublishFailed(proposalId)`, so

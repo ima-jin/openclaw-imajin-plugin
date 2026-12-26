@@ -40,6 +40,7 @@ export class ConnectionSendLimiter {
 }
 
 interface SendRequest {
+  agentId?: string;
   agentDid: string;
   input: DirectConnectionInput;
   sessionKey?: string;
@@ -79,7 +80,8 @@ export function createConnectionSendApprovals(now = Date.now) {
       try {
         entry.request.assertCurrent();
         if (disposed || entry.card.expiresAtMs! <= now()) throw refused();
-        return { pending: true, sourceRevision: entry.card.sourceRevision, detail: structuredClone(entry.card.detail) };
+        return { pending: true, sourceRevision: entry.card.sourceRevision, detail: structuredClone(entry.card.detail),
+          requester: structuredClone(entry.card.requester) };
       } catch {
         entry.finish(refused());
         return { pending: false, sourceRevision: null };
@@ -126,6 +128,7 @@ export function createConnectionSendApprovals(now = Date.now) {
         summary: `Send a direct connection request to ${request.input.recipient} as ${request.agentDid}?`,
         sourceRevision: createHash("sha256").update(canonicalize(detail)).digest("hex"),
         detail, expiresAtMs, owner: { sessionKey: request.sessionKey },
+        requester: { agentId: request.agentId, sessionKey: request.sessionKey },
       };
       return new Promise((resolve, reject) => {
         const finish = (error?: Error, result?: Record<string, unknown>) => {

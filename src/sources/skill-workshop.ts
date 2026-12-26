@@ -202,7 +202,7 @@ async function currentPending(
  */
 export function createSkillWorkshopSource(
   client: SkillWorkshopGatewayClient,
-  opts: { pollIntervalMs?: number } = {},
+  opts: { pollIntervalMs?: number; requireAgentContext?: boolean } = {},
 ): ApprovalSource {
   const pollIntervalMs = opts.pollIntervalMs ?? 15_000;
   const known = new Map<string, { fingerprint: string; retryAtMs?: number }>();
@@ -210,6 +210,7 @@ export function createSkillWorkshopSource(
   const revisionWarned = new Set<string>();
   /** Which agent's workshop each listed proposal belongs to — apply/reject must target the same agent. */
   const agentByProposal = new Map<string, string>();
+  const ambiguous = new Set<string>();
   let missingScopeWarned = false;
   let agentListWarned = false;
 
@@ -222,6 +223,14 @@ export function createSkillWorkshopSource(
         "apply/reject need operator.admin); set approvals.skillWorkshop.operatorScopes in plugin config " +
         `to grant them — see docs/approvals-bridge.md. (${err.message})`,
     );
+  }
+
+  function sourceRequest(proposal: RevisionedProposal): ApprovalSourceRequest {
+    const agentId = agentByProposal.get(proposal.id);
+    return {
+      ...toApprovalSourceRequest(proposal),
+      ...(agentId || opts.requireAgentContext ? { requester: { agentId } } : {}),
+    };
   }
 
   /** A failed inspect excludes only this proposal, never other valid cards. */
@@ -277,10 +286,14 @@ export function createSkillWorkshopSource(
 
   /** Configured agent ids, or `[]` to fall back to one unscoped list (older gateway / single agent). */
   async function resolveAgentIds(): Promise<string[]> {
-    if (!client.listAgentIds) return [];
+    if (!client.listAgentIds) {
+      if (opts.requireAgentContext) throw new Error("skill-workshop requires scoped agent enumeration");
+      return [];
+    }
     try {
       return [...new Set((await client.listAgentIds()).filter((id) => id.length > 0))];
     } catch (err) {
+      if (opts.requireAgentContext) throw new Error("skill-workshop agent enumeration unavailable");
       if (isMissingScopeError(err)) {
         warnMissingScopeOnce(err);
         throw err;
@@ -303,7 +316,10 @@ export function createSkillWorkshopSource(
    */
   async function pending(requireRevisionFor?: string): Promise<RevisionedProposal[]> {
     const agentIds = await resolveAgentIds();
-    if (agentIds.length === 0) return pendingFor(undefined, requireRevisionFor);
+    if (agentIds.length === 0) {
+      if (opts.requireAgentContext) throw new Error("skill-workshop requires scoped agent enumeration");
+      return pendingFor(undefined, requireRevisionFor);
+    }
     const settled = await Promise.allSettled(agentIds.map((agentId) => pendingFor(agentId, requireRevisionFor)));
     const seen = new Set<string>();
     const merged: RevisionedProposal[] = [];
@@ -321,14 +337,20 @@ export function createSkillWorkshopSource(
         return;
       }
       for (const proposal of outcome.value) {
-        if (seen.has(proposal.id)) continue;
+        const previousAgent = agentByProposal.get(proposal.id);
+        if (seen.has(proposal.id) || (previousAgent && previousAgent !== agentIds[index])) {
+          ambiguous.add(proposal.id);
+          agentByProposal.delete(proposal.id);
+          continue;
+        }
+        if (ambiguous.has(proposal.id)) continue;
         seen.add(proposal.id);
         agentByProposal.set(proposal.id, agentIds[index]);
         merged.push(proposal);
       }
     });
     if (failures === agentIds.length || (requireRevisionFor && failures > 0)) throw firstError;
-    return merged;
+    return merged.filter((proposal) => !ambiguous.has(proposal.id));
   }
 
   return {
@@ -349,7 +371,7 @@ export function createSkillWorkshopSource(
 
     async list(): Promise<ApprovalSourceRequest[]> {
       const list = await pending();
-      const requests = list.map(toApprovalSourceRequest);
+      const requests = list.map(sourceRequest);
       for (const request of requests) {
         const fingerprint = JSON.stringify(request);
         const previous = known.get(request.proposalId);
@@ -375,7 +397,7 @@ export function createSkillWorkshopSource(
           .then((list) => {
             backoff = false;
             for (const proposal of list) {
-              const request = toApprovalSourceRequest(proposal);
+              const request = sourceRequest(proposal);
               const fingerprint = JSON.stringify(request);
               const previous = known.get(proposal.id);
               if (previous?.fingerprint === fingerprint &&
@@ -404,6 +426,7 @@ export function createSkillWorkshopSource(
     },
 
     async getCurrent(proposalId: string): Promise<ApprovalSourceCurrentState | null> {
+      if (ambiguous.has(proposalId)) throw new Error("skill-workshop proposal ownership is ambiguous");
       // Ask only the owning agent when known: a failure listing some OTHER
       // agent must never make this proposal look resolved.
       const owner = agentByProposal.get(proposalId);
@@ -415,8 +438,8 @@ export function createSkillWorkshopSource(
       // catch a proposal whose detail changed after the operator decided,
       // even in the (Skill Workshop-unlikely, but not bridge-assumed) case
       // where `revisionHash` itself did not.
-      const { detail } = toApprovalSourceRequest(match);
-      return { pending: true, sourceRevision: match.revisionHash, detail };
+      const { detail, requester } = sourceRequest(match);
+      return { pending: true, sourceRevision: match.revisionHash, detail, requester };
     },
 
     async resolve(
@@ -428,6 +451,9 @@ export function createSkillWorkshopSource(
         throw new Error(`skill-workshop proposal ${proposalId} requires a non-empty expectedSourceRevision`);
       }
       const agentId = agentByProposal.get(proposalId);
+      if (ambiguous.has(proposalId) || (opts.requireAgentContext && !agentId)) {
+        throw new Error("skill-workshop proposal ownership unavailable");
+      }
       try {
         if (decision === "approve") {
           const result = await (agentId

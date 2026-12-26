@@ -155,6 +155,7 @@ function systemConnection() {
         const live = records.find((entry) => entry.id === id);
         return live ? {
           status: "pending", expiresAtMs: live.expiresAtMs,
+          requester: { agentId: live.request.agentId, sessionKey: live.request.sessionKey },
           presentation: { proposalHash: live.request.proposalHash },
         } : null;
       }),
@@ -174,7 +175,7 @@ function workshopConnection() {
   return {
     client: {
       list: vi.fn(async () => ({ proposals: [] })),
-      listAgentIds: vi.fn(async () => []), apply: vi.fn(), reject: vi.fn(),
+      listAgentIds: vi.fn(async () => ["main"]), apply: vi.fn(), reject: vi.fn(),
     },
     start: vi.fn(async () => {}), stop: vi.fn(),
   };
@@ -184,7 +185,7 @@ const record: SystemAgentApprovalRequestRecord = {
   id: "proposal", createdAtMs: 0, expiresAtMs: 1_000_000,
   request: {
     title: "Restart", description: "Restart gateway", command: "restart",
-    proposalHash: "revision", allowedDecisions: ["allow-once", "deny"], sessionKey: "main",
+    proposalHash: "revision", allowedDecisions: ["allow-once", "deny"], sessionKey: "agent:main:main",
   },
 };
 

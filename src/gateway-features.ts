@@ -180,6 +180,7 @@ export function registerGatewayFeatures(
     inventory?: SessionInventory;
     imajinCatalog?: NonNullable<StartGatewayApprovalsBridgeDeps["imajinCatalog"]>;
     connectionSendSource?: ApprovalSource;
+    getRequesterIdentity?: StartGatewayApprovalsBridgeDeps["getRequesterIdentity"];
   } = {},
 ): { approvalBridge?: ApprovalBridge; handleFrame: (frame: unknown) => boolean } {
   const { loopLifecycle, inventory, imajinCatalog } = options;
@@ -227,6 +228,7 @@ export function registerGatewayFeatures(
     signal: lifecycle.signal,
     sessionResetSource: resetApprovals?.source,
     connectionSendSource: options.connectionSendSource,
+    getRequesterIdentity: options.getRequesterIdentity,
     did: config.did,
     keypairPath: config.keypairPath,
     signer: config.signer,

@@ -50,6 +50,7 @@ export type GatewayApprovalStatus = "pending" | "allowed" | "denied" | "expired"
 
 /** Current-state projection synthesized from the runtime-visible pending list. */
 export interface GatewayApprovalSnapshot {
+  requester?: ApprovalSourceRequest["requester"];
   status: GatewayApprovalStatus;
   expiresAtMs?: number;
   presentation?: { proposalHash?: string; [key: string]: unknown };
@@ -96,6 +97,8 @@ function toApprovalSourceRequest(record: SystemAgentApprovalRequestRecord): Appr
   const sessionKey = record.request.sessionKey;
   return {
     proposalId: record.id,
+    ...(record.request.agentId != null || sessionKey != null
+      ? { requester: { agentId: record.request.agentId, sessionKey } } : {}),
     kind: `system-agent:${deriveProposalKind(record.request)}`,
     summary: truncateSummary(record.request.description || record.request.title || record.id),
     sourceRevision: record.request.proposalHash,
@@ -135,6 +138,7 @@ export function createSystemAgentSource(client: GatewayApprovalsClient): Approva
       const snapshot = await client.get(proposalId);
       if (!snapshot) return null;
       return {
+        ...(snapshot.requester ? { requester: snapshot.requester } : {}),
         pending: snapshot.status === "pending",
         sourceRevision: snapshot.presentation?.proposalHash ?? null,
         ...(Number.isFinite(snapshot.expiresAtMs)
@@ -232,6 +236,7 @@ export async function createLiveGatewayApprovalsClient(
       if (!record) return null;
       return {
         status: "pending",
+        requester: toApprovalSourceRequest(record).requester,
         expiresAtMs: record.expiresAtMs,
         presentation: { proposalHash: record.request.proposalHash },
       };

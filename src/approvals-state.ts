@@ -7,6 +7,9 @@ import type { ImajinCatalogProposalState } from "./sources/imajin-catalog.js";
 export const APPROVALS_STATE_FILENAME = "approvals-bridge-state.json";
 
 export interface StoredApprovalProposal {
+  requester?: ApprovalSourceRequest["requester"];
+  signerDid?: string;
+  actAs?: string;
   sourceId: string;
   owner?: NonNullable<ApprovalSourceRequest["owner"]>;
   kind: string;
@@ -29,6 +32,9 @@ function isStoredProposal(value: unknown): value is StoredApprovalProposal {
   if (!value || typeof value !== "object") return false;
   const p = value as Partial<StoredApprovalProposal>;
   return typeof p.sourceId === "string" && typeof p.kind === "string" &&
+    (p.signerDid === undefined || typeof p.signerDid === "string") &&
+    (p.actAs === undefined || typeof p.actAs === "string") &&
+    (p.requester === undefined || (!!p.requester && typeof p.requester === "object" && !Array.isArray(p.requester))) &&
     typeof p.summary === "string" && typeof p.sourceRevision === "string" &&
     typeof p.contentHash === "string" && /^sha256:[0-9a-f]{64}$/.test(p.contentHash) &&
     (p.expiresAtMs === undefined || Number.isFinite(p.expiresAtMs)) &&

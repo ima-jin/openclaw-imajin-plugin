@@ -231,7 +231,28 @@ export function registerAgentPlugin(api: any, config: {
           localAgentId: agentId, wsNotifications: notifications,
           approvals: config.approvals, approvalBridge: config.approvalBridge,
           sessionCommands: config.sessionCommands,
-        }, identity.client, ws, agentLifecycle, { connectionSendSource: connectionSends.source });
+        }, identity.client, ws, agentLifecycle, {
+          connectionSendSource: connectionSends.source,
+          getRequesterIdentity: (requesterId) => {
+            if (!lifecycle.active || !agentLifecycle.active) return undefined;
+            const requester = identities.get(requesterId);
+            if (!requester || requester.signer.did !== requester.config.did) return undefined;
+            return {
+              signer: requester.signer, actAs: requester.config.actAs,
+              assertCurrent: () => {
+                if (!lifecycle.active || !agentLifecycle.active || identities.get(requesterId) !== requester) {
+                  throw new Error("Approval requester identity unavailable");
+                }
+              },
+              publishApprovalBinding: async (attestation) => {
+                if (!lifecycle.active || identities.get(requesterId) !== requester) {
+                  throw new Error("Approval requester identity unavailable");
+                }
+                sockets.get(requesterId)?.send({ type: "loop.approval.bound", attestation });
+              },
+            };
+          },
+        });
       }
       const injector = createNotificationInjector(api, notifications, {
         identityScope: agentId, sendFrame: (frame) => ws.send(frame),
@@ -402,7 +423,7 @@ export function registerAgentPlugin(api: any, config: {
         },
         rediscover: provider.refreshAfterAuthorization,
       }), (input) => connectionSends.request({
-        agentDid: agent.did, input, sessionKey: ctx.sessionKey, limits: agent.connectionRequests,
+        agentId: ctx.agentId, agentDid: agent.did, input, sessionKey: ctx.sessionKey, limits: agent.connectionRequests,
         assertCurrent: () => {
           ctx.assertInvocationCurrent?.();
           if (PluginServiceRuntime.owner() !== runtime || identities.get(ctx.agentId) !== identity) {

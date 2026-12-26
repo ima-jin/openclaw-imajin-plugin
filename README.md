@@ -3253,4 +3253,4 @@ provider/model, a correlated passthrough/kernel usage record identifying
 unchanged before/after SHA-256 of `~/.openclaw/openclaw.json`. Tests are not a
 substitute for this operator proof.
 
-<!-- Approval requester attribution tracked in #153. -->
+Gateway-wide approval sources retain [requester identity and gateway authority boundaries](docs/approvals-bridge.md#requester-identity-in-agents-map-mode-153).

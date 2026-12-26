@@ -42,6 +42,51 @@ function makeClient(): { client: SkillWorkshopGatewayClient; fns: Record<string,
 }
 
 describe("createSkillWorkshopSource", () => {
+  it.each(["main", "tenant"])("binds %s list/poll/current to the host query, not proposal fields", async (agentId) => {
+    vi.useFakeTimers();
+    const { client, fns } = makeClient();
+    client.listAgentIds = vi.fn(async () => [agentId]);
+    fns.list.mockResolvedValue({ proposals: [{ ...makeProposal(), agentId: "forged-main",
+      requestedBy: "did:imajin:forged", sessionKey: "agent:forged:main" }] });
+    const source = createSkillWorkshopSource(client, { requireAgentContext: true, pollIntervalMs: 1000 });
+    const observed = vi.fn();
+    const unsubscribe = source.subscribe(observed);
+    try {
+      await vi.advanceTimersByTimeAsync(1000);
+      const [request] = await source.list();
+      expect(request.requester).toEqual({ agentId });
+      expect(observed).toHaveBeenCalledWith(request);
+      expect((await source.getCurrent(request.proposalId))?.requester).toEqual({ agentId });
+      await source.resolve(request.proposalId, "approve", request.sourceRevision);
+      expect(fns.apply).toHaveBeenCalledWith(request.proposalId, request.sourceRevision, agentId);
+      expect(fns.list.mock.calls.every(([id]) => id === agentId)).toBe(true);
+    } finally { unsubscribe(); vi.useRealTimers(); }
+  });
+
+  it.each(["missing", "empty", "failed"])("never falls back to an unscoped list when enumeration is %s", async (failure) => {
+    const { client, fns } = makeClient();
+    if (failure === "empty") client.listAgentIds = async () => [];
+    if (failure === "failed") client.listAgentIds = async () => { throw new Error("protected-detail"); };
+    const source = createSkillWorkshopSource(client, { requireAgentContext: true });
+    await expect(source.list()).rejects.toThrow(/scoped agent enumeration|agent enumeration unavailable/);
+    expect(fns.list).not.toHaveBeenCalled();
+    await expect(source.resolve("unknown", "approve", "rev")).rejects.toThrow("ownership unavailable");
+    expect(fns.apply).not.toHaveBeenCalled();
+  });
+
+  it("refuses ownership reassignment even after the first workspace no longer lists the proposal", async () => {
+    const { client, fns } = makeClient();
+    let owner = "main";
+    client.listAgentIds = async () => [owner];
+    fns.list.mockResolvedValue({ proposals: [makeProposal()] });
+    const source = createSkillWorkshopSource(client, { requireAgentContext: true });
+    expect((await source.list())[0].requester).toEqual({ agentId: "main" });
+    owner = "tenant";
+    expect(await source.list()).toEqual([]);
+    await expect(source.resolve("proposal-1", "reject", "rev-1")).rejects.toThrow("ownership unavailable");
+    expect(fns.reject).not.toHaveBeenCalled();
+  });
+
   it("has id \"skill-workshop\", onDriftPolicy \"restage\", and Apply/Reject decision labels", () => {
     const { client } = makeClient();
     const source = createSkillWorkshopSource(client);
@@ -166,8 +211,10 @@ describe("createSkillWorkshopSource", () => {
       const source = createSkillWorkshopSource(client);
       const requests = await source.list();
       expect(requests.map((request) => request.sourceRevision)).toEqual([
-        "main-shared-rev", "main-main-only-rev", "ops-ops-only-rev",
+        "main-main-only-rev", "ops-ops-only-rev",
       ]);
+      await expect(source.getCurrent("shared")).rejects.toThrow("ownership is ambiguous");
+      await expect(source.resolve("shared", "approve", "main-shared-rev")).rejects.toThrow("ownership unavailable");
       expect(fns.inspect).toHaveBeenCalledWith("shared", "main");
       expect(fns.inspect).toHaveBeenCalledWith("shared", "ops");
       await source.list();
