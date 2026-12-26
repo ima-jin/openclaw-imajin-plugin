@@ -45,6 +45,7 @@ import type { LoadedArtifact } from "./verify-artifact.js";
 import { createConnectionSendApprovals } from "./connection-send.js";
 import { pluginStartupLine } from "./version.js";
 import { liveGrants } from "./whoami-tool.js";
+import type { ApprovalLoopTracker } from "./approval-loop-blocker.js";
 
 interface AgentToolContext extends CardContext {
   runId?: string;
@@ -224,14 +225,38 @@ export function registerAgentPlugin(api: any, config: {
       let horizon: ReturnType<typeof registerGatewayPublishing>;
       if (agentId === config.gatewayAgent) {
         gatewayIdentity = { ...identity, agentId, ws };
-        horizon = registerGatewayPublishing(getGatewayIdentity()!, { ...config, nodeUrl: config.nodeUrl! }, agentLifecycle, agentOn);
+        let approvalLoopTracker: ApprovalLoopTracker | undefined;
+        horizon = registerGatewayPublishing(getGatewayIdentity()!, { ...config, nodeUrl: config.nodeUrl! }, agentLifecycle, agentOn,
+          (tracker) => { approvalLoopTracker = tracker; });
         gatewayFeatures = registerGatewayFeatures(api, {
           nodeUrl: config.nodeUrl!,
           did: identity.config.did, actAs: identity.config.actAs, signer: identity.signer,
           localAgentId: agentId, wsNotifications: notifications,
           approvals: config.approvals, approvalBridge: config.approvalBridge,
           sessionCommands: config.sessionCommands,
-        }, identity.client, ws, agentLifecycle, { connectionSendSource: connectionSends.source });
+        }, identity.client, ws, agentLifecycle, {
+          connectionSendSource: connectionSends.source,
+          approvalLoopTracker,
+          getRequesterIdentity: (requesterId) => {
+            if (!lifecycle.active || !agentLifecycle.active) return undefined;
+            const requester = identities.get(requesterId);
+            if (!requester || requester.signer.did !== requester.config.did) return undefined;
+            return {
+              signer: requester.signer, actAs: requester.config.actAs,
+              assertCurrent: () => {
+                if (!lifecycle.active || !agentLifecycle.active || identities.get(requesterId) !== requester) {
+                  throw new Error("Approval requester identity unavailable");
+                }
+              },
+              publishApprovalBinding: async (attestation) => {
+                if (!lifecycle.active || identities.get(requesterId) !== requester) {
+                  throw new Error("Approval requester identity unavailable");
+                }
+                sockets.get(requesterId)?.send({ type: "loop.approval.bound", attestation });
+              },
+            };
+          },
+        });
       }
       const injector = createNotificationInjector(api, notifications, {
         identityScope: agentId, sendFrame: (frame) => ws.send(frame),
@@ -402,7 +427,7 @@ export function registerAgentPlugin(api: any, config: {
         },
         rediscover: provider.refreshAfterAuthorization,
       }), (input) => connectionSends.request({
-        agentDid: agent.did, input, sessionKey: ctx.sessionKey, limits: agent.connectionRequests,
+        agentId: ctx.agentId, agentDid: agent.did, input, sessionKey: ctx.sessionKey, limits: agent.connectionRequests,
         assertCurrent: () => {
           ctx.assertInvocationCurrent?.();
           if (PluginServiceRuntime.owner() !== runtime || identities.get(ctx.agentId) !== identity) {

@@ -10,6 +10,7 @@ export function createAgentNotifyClient(options: {
   operatorDid: string;
   actAs?: string;
   signal?: AbortSignal;
+  assertCurrent?: () => void;
 }): KernelNotifyClient {
   let end = options.nodeUrl.length;
   while (end > 0 && options.nodeUrl.codePointAt(end - 1) === 47) end--;
@@ -17,10 +18,12 @@ export function createAgentNotifyClient(options: {
   async function send(scope: string, data: object): Promise<void> {
     try {
       options.signal?.throwIfAborted();
+      options.assertCurrent?.();
       const appDid = options.signer.did;
       const nonce = randomBytes(16).toString("hex");
       const timestamp = new Date().toISOString();
       const signature = await options.signer.signChallenge(`${appDid}:${nonce}:${timestamp}`);
+      options.assertCurrent?.();
       const signal = AbortSignal.any([
         AbortSignal.timeout(10_000), ...options.signal ? [options.signal] : [],
       ]);
@@ -39,6 +42,7 @@ export function createAgentNotifyClient(options: {
         || credential.expiresIn <= 0) throw new KernelNotifyError(403, "Agent notification publish unavailable");
       assertServiceToken(credential.token, appDid);
       options.signal?.throwIfAborted();
+      options.assertCurrent?.();
       const response = await fetch(`${baseUrl}/notify/api/send`, {
         method: "POST", redirect: "error", signal,
         headers: {

@@ -233,6 +233,7 @@ function toApprovalSourceRequest(
 ): ApprovalSourceRequest {
   const { command, host, cwd, agentId, sessionKey } = record.request;
   return {
+    requester: { agentId, sessionKey },
     proposalId: record.id,
     kind: GATEWAY_EXEC_KIND,
     summary: truncateSummary(command),
@@ -296,8 +297,8 @@ export function createGatewayExecSource(
       const records = await currentPending(client);
       const match = records.find((record) => record.id === proposalId);
       if (!match) return { pending: false, sourceRevision: null };
-      const { detail, sourceRevision } = toApprovalSourceRequest(match, opts);
-      return { pending: true, sourceRevision, detail };
+      const { detail, sourceRevision, requester } = toApprovalSourceRequest(match, opts);
+      return { pending: true, sourceRevision, detail, requester };
     },
 
     async resolve(

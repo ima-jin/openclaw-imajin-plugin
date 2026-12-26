@@ -187,10 +187,14 @@ describe("map-mode gateway principal (#139)", () => {
     expect(failure.childLoopId).toBeUndefined();
   });
 
-  it("runs gateway-exec preflight and publishes native approvals as the selected DID", async () => {
+  it.each([
+    ["main", "live"], ["tenant", "live"], ["main", "catch-up"], ["tenant", "catch-up"],
+  ])("attributes %s exec approvals on %s without granting tenant operator authority", async (agentId, transport) => {
+    const requester = agentId === "main" ? main : tenant;
+    agents.tenant.actAs = "did:imajin:tenant-principal";
     const record = {
       id: "native-exec", createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000,
-      request: { command: "test", host: "gateway", cwd: "/workspace", agentId: "main", sessionKey: "agent:main:main" },
+      request: { command: "test", host: "gateway", cwd: "/workspace", agentId, sessionKey: `agent:${agentId}:main` },
     };
     const exec = {
       start: vi.fn(async () => {}), stop: vi.fn(),
@@ -202,17 +206,101 @@ describe("map-mode gateway principal (#139)", () => {
     mocks.exec.mockResolvedValue(exec);
     const registration = register({
       approvals: { enabled: true, operatorDid: "did:imajin:operator", sources: ["gateway-exec"],
-        notifyWebhookSecret: randomUUID() },
+        requireOperatorCountersignature: true, notifyWebhookSecret: randomUUID() },
     });
     await registration.start();
     await vi.waitFor(() => expect(wire.some((row) => row.body?.scope === "operator.approval.requested")).toBe(true));
-    const data = wire.find((row) => row.body?.scope === "operator.approval.requested")!.body.data;
-    expect(data.signerDid).toBe(main.did);
-    expect(data.detail.requestedBy).toBe(main.did);
+    const sent = wire.find((row) => row.body?.scope === "operator.approval.requested")!;
+    const data = sent.body.data;
+    expect(data.signerDid).toBe(requester.did);
+    expect(data.detail.requestedBy).toBe(requester.did);
+    expect(sent.headers["X-Acting-As"]).toBe(agents[agentId].actAs);
+    expect(sent.headers["X-Webhook-Secret"]).toBeUndefined();
+    const mint = wire.find((row) => row.path.endsWith("/token/service"))!;
+    expect(mint.body.appDid).toBe(requester.did);
+    const { signature, signerDid: _did, contentHash: _hash, ...digest } = data;
+    expect(await ed.verifyAsync(Buffer.from(signature, "hex"), new TextEncoder().encode(canonicalize(digest)),
+      Buffer.from(requester.publicKey, "hex"))).toBe(true);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("[imajin-approvals-bridge]"));
     expect(mocks.sockets[1].send).not.toHaveBeenCalled();
+    const decidedAt = new Date().toISOString();
+    const signedFields = { contentHash: data.contentHash.slice("sha256:".length), decision: "approve", decidedAt };
+    const operatorSignature = { keyId: kernel.publicKey, alg: "ed25519", sig: Buffer.from(await ed.signAsync(
+      new TextEncoder().encode(canonicalize(signedFields)), Buffer.from(kernel.privateKey, "hex"),
+    )).toString("hex") };
+    const decision = {
+      type: "bus_event", eventType: "operator.approval.decided", issuer: "did:imajin:operator",
+      subject: "did:imajin:operator", scope: "operator",
+      payload: { proposalId: record.id, decidedBy: "did:imajin:operator", decision: "approve",
+        decidedAt, contentHash: data.contentHash, operatorSignature },
+    };
+    mocks.sockets[1].frame?.(decision);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(exec.client.resolve).not.toHaveBeenCalled();
+    if (transport === "live") mocks.sockets[0].frame?.(decision);
+    else {
+      caughtUp = [{ ...decision, id: "exec-decision", cursor: "1" }];
+      await mocks.sockets[1].connected?.();
+      expect(exec.client.resolve).not.toHaveBeenCalled();
+      await mocks.sockets[0].connected?.();
+    }
+    await vi.waitFor(() => expect(exec.client.resolve).toHaveBeenCalledOnce());
+    expect(exec.client.resolve).toHaveBeenCalledWith(record.id, "allow-once");
+    // Replayed decisions cannot execute twice on either ingress.
+    mocks.sockets[0].frame?.(decision);
+    await mocks.sockets[0].connected?.();
+    expect(exec.client.resolve).toHaveBeenCalledOnce();
+    expect(wire.filter(row => row.path.includes("catchup")).every(row =>
+      row.headers["X-Agent-DID"] === main.did && row.headers["X-Acting-As"] === undefined)).toBe(true);
+    const cursorFile = JSON.parse(await readFile(join(dir, "main", APPROVALS_CURSOR_FILENAME), "utf8").catch(() => "{}"));
+    if (transport === "catch-up") expect(cursorFile).toMatchObject({ agentDid: main.did, cursor: "1" });
     await registration.stop();
     expect(exec.stop).toHaveBeenCalledOnce();
+  });
+
+  it.each(["main", "tenant"])("binds a live %s approval only when an existing tracker proves ownership", async (agentId) => {
+    const record = {
+      id: "bound-exec", createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000,
+      request: { command: "test", agentId, sessionKey: `agent:${agentId}:main` },
+    };
+    let pending = false;
+    const exec = {
+      start: vi.fn(async () => {}), stop: vi.fn(),
+      client: {
+        list: vi.fn(async () => pending ? [record] : []), resolve: vi.fn(async () => ({ applied: true })),
+        onRequested: vi.fn(), onFinished: vi.fn(),
+      },
+    };
+    mocks.exec.mockResolvedValue(exec);
+    const registration = register({
+      approvals: { enabled: true, operatorDid: "did:imajin:operator", sources: ["gateway-exec"] },
+      attestation: { enabled: false },
+    });
+    await registration.start();
+    await vi.waitFor(() => expect(exec.client.onRequested).toHaveBeenCalled());
+    await registration.emit("session_start", { sessionId: "main-native" }, { agentId: "main", sessionKey: "agent:main:main" });
+    // Tenant publishing remains intentionally disabled under #154's ruling.
+    await registration.emit("session_start", { sessionId: "tenant-native" }, { agentId: "tenant", sessionKey: "agent:tenant:main" });
+    pending = true;
+    exec.client.onRequested.mock.calls[0][0](record);
+    await vi.waitFor(() => expect(wire.some(row => row.body?.scope === "operator.approval.requested")).toBe(true));
+    if (agentId === "main") {
+      await vi.waitFor(() => expect(mocks.sockets[0].send).toHaveBeenCalledOnce());
+      const { type, attestation } = mocks.sockets[0].send.mock.calls[0][0];
+      expect(type).toBe("loop.approval.bound");
+      expect(attestation.payload).toMatchObject({
+        agentDid: main.did, loopId: deriveLoopId(main.did, "openclaw.session", "main-native"),
+        approvalId: record.id,
+      });
+      expect(await verifyMessage(attestation, main.publicKey)).toBe(true);
+      await mocks.sockets[0].connected?.();
+      expect(mocks.sockets[0].send).toHaveBeenCalledTimes(2);
+    } else {
+      await mocks.sockets[0].connected?.();
+      expect(mocks.sockets[0].send).not.toHaveBeenCalled();
+    }
+    expect(mocks.sockets[1].send).not.toHaveBeenCalled();
+    await registration.stop();
   });
 
   function register(overrides: Record<string, unknown> = {}) {

@@ -3252,3 +3252,5 @@ provider/model, a correlated passthrough/kernel usage record identifying
 `/anthropic`, Artifact's signer DID and `@artifact` acting principal, and
 unchanged before/after SHA-256 of `~/.openclaw/openclaw.json`. Tests are not a
 substitute for this operator proof.
+
+Gateway-wide approval sources retain [requester identity and gateway authority boundaries](docs/approvals-bridge.md#requester-identity-in-agents-map-mode-153).

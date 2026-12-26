@@ -66,6 +66,8 @@
  * that stays entirely bridge-owned so every source shares one digest rule.
  */
 
+import type { ApprovalRequesterContext } from "../approval-requester.js";
+
 /** The kernel's generic decision vocabulary (#2152) — never source-specific. */
 export type ApprovalDecision = "approve" | "reject";
 
@@ -75,6 +77,8 @@ export type ApprovalDecision = "approve" | "reject";
  * back to the right source.
  */
 export interface ApprovalSourceRequest {
+  /** Trusted host ownership; an empty context means unknown, never gateway fallback. */
+  requester?: ApprovalRequesterContext;
   /** Stable id for this pending item, unique within its own source. */
   proposalId: string;
   /** Namespaced `"<source>:<subkind>"` kernel kind (#2152), e.g. `"system-agent:restart"` or `"skill-workshop:update"`. */
@@ -110,6 +114,7 @@ export interface ApprovalSourceRequest {
 
 /** A source's current, live view of one proposal — used only for the anti-tamper check before resolving a decision. */
 export interface ApprovalSourceCurrentState {
+  requester?: ApprovalRequesterContext;
   pending: boolean;
   /** `null` when the source cannot recover a revision pin for a no-longer-pending/unknown proposal. */
   sourceRevision: string | null;

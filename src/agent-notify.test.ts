@@ -16,6 +16,27 @@ function credential(did: string, changes: Record<string, unknown> = {}, header: 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 describe("agent-owned kernel notifications", () => {
+  it.each(["before-sign", "after-sign", "during-mint"])("refuses a requester retired %s without a fallback", async (stage) => {
+    let current = stage !== "before-sign";
+    const signChallenge = vi.fn(async () => {
+      if (stage === "after-sign") current = false;
+      return "fixture";
+    });
+    const transport = vi.fn(async () => {
+      current = false;
+      return Response.json(credential("did:imajin:tenant"));
+    });
+    vi.stubGlobal("fetch", transport);
+    const client = createAgentNotifyClient({
+      nodeUrl: "https://kernel.invalid", signer: { did: "did:imajin:tenant", signChallenge },
+      operatorDid: "did:imajin:operator",
+      assertCurrent: () => { if (!current) throw new Error("protected-identity-detail"); },
+    });
+    await expect(client.publishMismatch("p", "drift")).rejects.toThrow("Agent notification publish unavailable");
+    expect(signChallenge).toHaveBeenCalledTimes(stage === "before-sign" ? 0 : 1);
+    expect(transport).toHaveBeenCalledTimes(stage === "during-mint" ? 1 : 0);
+  });
+
   it.each([undefined, "did:imajin:business"])("uses only each caller's signer and acting context %s", async (actAs) => {
     const wire: Array<{ path: string; body: any; headers: Headers }> = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {

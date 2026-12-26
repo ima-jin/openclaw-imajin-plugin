@@ -167,6 +167,7 @@ describe("system-agent with a runtime-only Gateway client (#88)", () => {
 
     await expect(source.getCurrent(pending.id)).resolves.toEqual({
       pending: true,
+      requester: { sessionKey: SESSION },
       sourceRevision: changed.request.proposalHash,
     });
     await expect(bridge.handleKernelDecision(decided())).resolves.toBe("rejected");

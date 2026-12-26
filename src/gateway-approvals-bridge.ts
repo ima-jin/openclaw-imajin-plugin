@@ -125,6 +125,7 @@ import {
 } from "./sources/gateway-exec.js";
 import { logExecApprovalPreflight } from "./exec-approval-preflight.js";
 import { createApprovalLoopBlocker, type ApprovalLoopTracker } from "./approval-loop-blocker.js";
+import { approvalRequesterAgentId, type ApprovalRequester, type ApprovalRequesterIdentity } from "./approval-requester.js";
 
 // --- Wire types (kernel side, `docs/notify-operator-approvals-contract.md` in ima-jin/imajin-ai, generalized by #2152) ---
 
@@ -503,6 +504,8 @@ export function resolveEnabledApprovalSourceIds(configured: string[] | undefined
 // --- The bridge itself (pure logic + orchestration; fully unit-testable) ---
 
 export interface GatewayApprovalsBridgeConfig {
+  /** Present in agents-map mode only; reads already-resolved sealed identities. */
+  getRequester?: (agentId: string) => ApprovalRequester | undefined;
   operatorDid: string;
   agentDid: string;
   agentPrivateKeyHex?: string;
@@ -972,8 +975,12 @@ export class GatewayApprovalsBridge {
       return this.handleSourceRequested(sourceId, request);
     }
     if (this.published.has(proposalId)) {
+      const tracked = this.published.get(proposalId)!;
+      if (tracked.sourceId !== sourceId || !this.sameRequester(tracked.requester, request.requester)) return;
+      try { this.requestAuthority(sourceId, request, tracked.signerDid, tracked.actAs); }
+      catch { return; }
       // Restore this registration's loop hold without re-publishing the card.
-      this.loopBlocker?.block(proposalId, request.owner, `awaiting operator approval (${request.kind})`, request.expiresAtMs);
+      this.loopBlocker?.block(proposalId, tracked.owner, `awaiting operator approval (${request.kind})`, request.expiresAtMs);
       this.ensureSweepTimer();
       // Dedup by proposalId (#24): a reconnect/replay of the same event, or a
       // reconcile racing a live event for the same proposal, must never
@@ -1025,7 +1032,7 @@ export class GatewayApprovalsBridge {
   }
 
   private async prepareSourcePayload(
-    sourceId: string, request: ApprovalSourceRequest,
+    sourceId: string, request: ApprovalSourceRequest, authority: ReturnType<GatewayApprovalsBridge["requestAuthority"]>,
   ): Promise<KernelApprovalRequestedPayload | undefined> {
     const proposalId = request.proposalId;
     if (request.expiresAtMs !== undefined && request.expiresAtMs <= this.now()) {
@@ -1035,29 +1042,50 @@ export class GatewayApprovalsBridge {
     await this.refreshStaleEntitlement();
     if (this.disposed) return;
     const detail = {
-      ...request.detail,
+      ...this.requestDetail(sourceId, request.detail, authority.signer.did),
       ...(this.isDegraded() ? {
         bridge: { degraded: true, reason: this.degradedReason, fix: "/auth/agents" },
       } : {}),
     };
     try {
-      return await buildApprovalRequestedPayload(sourceId, { ...request, detail }, this.messageSigner());
+      return await buildApprovalRequestedPayload(sourceId, { ...request, detail }, authority.signer);
     } catch (err) {
       if (this.disposed) return;
-      this.logger.error(`failed to sign operator.approval.requested for ${proposalId}: ${String(err)}`);
+      this.logger.error(`failed to sign operator.approval.requested for ${proposalId}`);
       this.sources.get(sourceId)?.onPublishFailed?.(proposalId);
-      await this.failClosedIfBlocking(sourceId, request, `could not sign the card (${String(err)})`);
+      await this.failClosedIfBlocking(sourceId, request, "could not sign the card");
       return;
     }
   }
 
   private async publishSourceRequest(sourceId: string, request: ApprovalSourceRequest): Promise<void> {
     const proposalId = request.proposalId;
-    const payload = await this.prepareSourcePayload(sourceId, request);
+    let authority: ReturnType<GatewayApprovalsBridge["requestAuthority"]>;
+    try {
+      authority = this.requestAuthority(sourceId, request);
+    } catch {
+      this.logger.error(`approval requester identity unavailable for ${proposalId}; withholding card`);
+      this.sources.get(sourceId)?.onPublishFailed?.(proposalId);
+      await this.failClosedIfBlocking(sourceId, request, "requester identity unavailable");
+      return;
+    }
+    const payload = await this.prepareSourcePayload(sourceId, request, authority);
     if (!payload || this.disposed) return;
+    // Sealed identity refresh may retire the signer while signing is in flight.
+    try {
+      authority.assertCurrent?.();
+      this.requestAuthority(sourceId, request, payload.signerDid, authority.actAs);
+    } catch {
+      this.sources.get(sourceId)?.onPublishFailed?.(proposalId);
+      await this.failClosedIfBlocking(sourceId, request, "requester identity unavailable");
+      return;
+    }
     const rejectionKey = `${sourceId}:${proposalId}`;
     if (this.holdRejectedPublish(sourceId, proposalId, payload.contentHash)) return;
     this.published.set(proposalId, {
+      requester: request.requester ? structuredClone(request.requester) : undefined,
+      signerDid: payload.signerDid,
+      actAs: authority.actAs,
       sourceId,
       owner: request.owner,
       kind: request.kind,
@@ -1069,7 +1097,7 @@ export class GatewayApprovalsBridge {
     });
     try {
       await this.persistProposals();
-      await this.publishWithRetry(sourceId, proposalId, payload);
+      await this.publishWithRetry(sourceId, proposalId, payload, authority.kernel);
       this.rejectedPublishes.delete(rejectionKey);
       if (this.disposed) return;
       this.logger.info(
@@ -1137,17 +1165,74 @@ export class GatewayApprovalsBridge {
     return { did: this.config.agentDid, privateKeyHex: this.config.agentPrivateKeyHex };
   }
 
+  private sameRequester(a: ApprovalSourceRequest["requester"], b: ApprovalSourceRequest["requester"]): boolean {
+    if ((a === undefined) !== (b === undefined)) return false;
+    return canonicalize([a?.agentId ?? null, a?.sessionKey ?? null])
+      === canonicalize([b?.agentId ?? null, b?.sessionKey ?? null]);
+  }
+
+  private resolveRequesterIdentity(
+    getRequester: NonNullable<GatewayApprovalsBridgeConfig["getRequester"]>,
+    request: Pick<ApprovalSourceRequest, "requester" | "owner">,
+    expectedDid?: string,
+    expectedActAs?: string,
+  ): ApprovalRequester {
+    const context = request.requester;
+    const agentId = context && approvalRequesterAgentId(context);
+    if (!agentId) throw new Error("Approval requester identity unavailable");
+    if (request.owner?.sessionKey && request.owner.sessionKey !== context!.sessionKey) {
+      throw new Error("Approval requester ownership conflict");
+    }
+    const identity = getRequester(agentId);
+    if (!identity || (expectedDid && (identity.signer.did !== expectedDid || identity.actAs !== expectedActAs))) {
+      throw new Error("Approval requester identity unavailable");
+    }
+    identity.assertCurrent?.();
+    return identity;
+  }
+
+  private requestAuthority(
+    sourceId: string,
+    request: Pick<ApprovalSourceRequest, "requester" | "owner">,
+    expectedDid?: string,
+    expectedActAs?: string,
+  ): { signer: MessageSigner; kernel: KernelNotifyClient; actAs?: string;
+    assertCurrent?: () => void; publishBinding?: NonNullable<ApprovalRequesterIdentity["publishApprovalBinding"]> } {
+    const getRequester = this.config.getRequester;
+    if (getRequester) {
+      // A reset owner is the command's target, not its operator originator.
+      const administration = ["system-agent", "imajin-catalog", "session-reset"].includes(sourceId)
+        && request.requester === undefined && (sourceId === "session-reset" || !request.owner);
+      if (!administration) {
+        const identity = this.resolveRequesterIdentity(getRequester, request, expectedDid, expectedActAs);
+        return {
+          signer: { did: identity.signer.did, signer: identity.signer },
+          kernel: identity.kernel, actAs: identity.actAs, assertCurrent: identity.assertCurrent,
+          publishBinding: identity.publishApprovalBinding,
+        };
+      }
+    }
+    const signer = this.messageSigner();
+    if (expectedDid && signer.did !== expectedDid) throw new Error("Approval requester identity changed");
+    return { signer, kernel: this.kernel, publishBinding: this.publishApprovalBinding };
+  }
+
+  private requestDetail(sourceId: string, detail: Record<string, unknown> | undefined, did: string) {
+    // The native exec adapter's legacy requestedBy is not requester evidence.
+    return this.config.getRequester && sourceId === "gateway-exec" ? { ...detail, requestedBy: did } : detail;
+  }
+
   /** Authenticated reconnect replay: closed sockets may have dropped startup bindings. */
   async republishApprovalBindings(): Promise<void> {
     if (this.disposed) return;
     await Promise.all(Array.from(this.published, ([proposalId, tracked]) =>
-      this.publishNativeApprovalBinding({ proposalId, owner: tracked.owner }, true),
+      this.publishNativeApprovalBinding({ proposalId, owner: tracked.owner, requester: tracked.requester }, true),
     ));
   }
 
   /** Publishes a signed public binding from the local owner's active loop only. */
   private async publishNativeApprovalBinding(
-    request: Pick<ApprovalSourceRequest, "proposalId" | "owner">,
+    request: Pick<ApprovalSourceRequest, "proposalId" | "owner" | "requester">,
     replay = false,
   ): Promise<void> {
     if (this.disposed) return;
@@ -1156,26 +1241,31 @@ export class GatewayApprovalsBridge {
     if (this.published.get(request.proposalId)?.sourceId === "session-reset") return;
     if (!request.owner || !this.loopTracker?.lookupRef) return;
     try {
+      const tracked = this.published.get(request.proposalId);
+      if (!tracked || (this.config.getRequester && !tracked.signerDid)) return;
+      const authority = this.requestAuthority(tracked.sourceId, request, tracked.signerDid, tracked.actAs);
       // The local source owns this ref. Never trust detail.sessionKey or a
       // client-selected destination; lookupRef only returns active loops.
       const loop = this.loopTracker.lookupRef(request.owner);
-      if (!loop?.loopId || loop.agentDid !== this.config.agentDid) return;
+      if (!loop?.loopId || loop.agentDid !== authority.signer.did) return;
       const previous = this.executionRegistry.getBinding(request.proposalId);
       if (replay && previous?.loopId !== loop.loopId) return;
       const payload: ApprovalLoopBinding = {
         loopId: loop.loopId,
         principalDid: this.config.operatorDid,
-        agentDid: this.config.agentDid,
+        agentDid: authority.signer.did,
         approvalId: request.proposalId,
       };
       this.executionRegistry.bind(payload);
-      if (!this.publishApprovalBinding) return;
-      const binding = await signMessage(payload, { ...this.messageSigner(), type: "agent" });
+      if (!authority.publishBinding) return;
+      const binding = await signMessage(payload, { ...authority.signer, type: "agent" });
       if (this.disposed) return;
-      await this.publishApprovalBinding(binding);
-    } catch (err) {
-      // Telemetry failure must not deny a successfully published live card.
-      this.logger.warn(`failed to publish approval loop binding for ${request.proposalId}: ${String(err)}`);
+      authority.assertCurrent?.();
+      this.requestAuthority(tracked.sourceId, request, tracked.signerDid, tracked.actAs);
+      await authority.publishBinding(binding);
+    } catch {
+      // Signer/provider diagnostics can contain secret material.
+      this.logger.warn(`failed to publish approval loop binding for ${request.proposalId}`);
     }
   }
 
@@ -1190,11 +1280,15 @@ export class GatewayApprovalsBridge {
     sourceId: string,
     proposalId: string,
     payload: KernelApprovalRequestedPayload,
+    kernel: KernelNotifyClient,
     attempt = 0,
   ): Promise<void> {
     if (this.disposed) throw new Error("approvals bridge retired");
     try {
-      await this.kernel.publishApprovalRequested(payload);
+      const tracked = this.published.get(proposalId);
+      if (!tracked) throw new Error("Approval requester identity unavailable");
+      this.requestAuthority(sourceId, tracked, payload.signerDid, tracked.actAs);
+      await kernel.publishApprovalRequested(payload);
     } catch (err) {
       if (this.disposed) throw err;
       const delay = this.publishRetryDelaysMs[attempt];
@@ -1203,7 +1297,7 @@ export class GatewayApprovalsBridge {
         `publish of ${proposalId} (source=${sourceId}) failed transiently, retrying in ${delay}ms: ${String(err)}`,
       );
       if (delay > 0) await this.waitForRetry(delay);
-      await this.publishWithRetry(sourceId, proposalId, payload, attempt + 1);
+      await this.publishWithRetry(sourceId, proposalId, payload, kernel, attempt + 1);
     }
   }
 
@@ -1426,6 +1520,19 @@ export class GatewayApprovalsBridge {
       return "noop";
     }
 
+    if (this.config.getRequester) {
+      try {
+        if (!tracked.signerDid || !this.sameRequester(tracked.requester, current.requester)) {
+          throw new Error("Approval requester changed");
+        }
+        this.requestAuthority(tracked.sourceId, tracked, tracked.signerDid, tracked.actAs);
+        this.requestAuthority(tracked.sourceId, { requester: current.requester, owner: tracked.owner }, tracked.signerDid, tracked.actAs);
+      } catch {
+        this.logger.warn(`rejected approval ${proposalId}: requester ownership or identity unavailable`);
+        return "rejected";
+      }
+    }
+
     // #2084 check 2: recompute the FULL digest from the source's CURRENT
     // `sourceRevision` + `detail` and compare against what was originally
     // signed — catches drift even when only `detail` changed (e.g. a
@@ -1440,7 +1547,7 @@ export class GatewayApprovalsBridge {
             kind: tracked.kind,
             summary: tracked.summary,
             detail: {
-              ...current.detail,
+              ...this.requestDetail(tracked.sourceId, current.detail, tracked.signerDid ?? this.config.agentDid),
               // Old persisted cards retain their exact original digest during
               // rollout. Use only the locally staged legacy field, never a
               // kernel echo or an execution destination. New cards omit it.
@@ -1464,6 +1571,10 @@ export class GatewayApprovalsBridge {
       if (tracked.expiresAtMs !== undefined && tracked.expiresAtMs <= this.now()) {
         await this.retireProposal(proposalId);
         return "noop";
+      }
+      // No await between the final identity check, claim and source execution.
+      if (this.config.getRequester) {
+        this.requestAuthority(tracked.sourceId, tracked, tracked.signerDid, tracked.actAs);
       }
       if (!this.executionRegistry.claim(proposalId)) {
         this.logger.info(`approval ${proposalId} was claimed by another execution rail — no-op`);
@@ -1574,7 +1685,8 @@ export class GatewayApprovalsBridge {
     if (this.disposed) return;
     this.logger.warn(`content hash mismatch for ${proposalId} (source=${tracked.sourceId}) — refusing to apply decision`);
     try {
-      await this.kernel.publishMismatch(proposalId, reason);
+      const authority = this.requestAuthority(tracked.sourceId, tracked, tracked.signerDid, tracked.actAs);
+      await authority.kernel.publishMismatch(proposalId, reason);
     } catch (err) {
       this.logger.error(`failed to publish operator.approval.mismatch for ${proposalId}: ${String(err)}`);
     }
@@ -1640,6 +1752,8 @@ async function resolveApprovalsSecret(
 
 /** Live `KernelNotifyClient` over `POST /notify/api/send`. */
 export interface StartGatewayApprovalsBridgeDeps {
+  /** Dynamic active sealed identities; does not grant operator handlers to their sockets. */
+  getRequesterIdentity?: (agentId: string) => ApprovalRequesterIdentity | undefined;
   /** Internal per-request source; never opens an admin connection at startup. */
   sessionResetSource?: ApprovalSource;
   /** Internal tool send source, bound to each calling agent's sealed identity. */
@@ -1756,7 +1870,7 @@ async function startWorkshopSource(options: LiveSourceOptions): Promise<Approval
     clientDisplayName: "Imajin Gateway approvals bridge (skill-workshop)",
     operatorScopes,
   }));
-  return createSkillWorkshopSource(live.client);
+  return createSkillWorkshopSource(live.client, { requireAgentContext: Boolean(options.deps.getRequesterIdentity) });
 }
 
 async function startCatalogSource(options: LiveSourceOptions): Promise<ApprovalSource | undefined> {
@@ -1954,6 +2068,19 @@ async function startOwnedGatewayApprovalsBridge(
     {
       operatorDid: config!.operatorDid!,
       agentDid: deps.did!,
+      getRequester: deps.getRequesterIdentity ? (agentId) => {
+        if (!resources.active) return undefined;
+        const requester = deps.getRequesterIdentity!(agentId);
+        if (!requester) return undefined;
+        return {
+          ...requester,
+          kernel: createAgentNotifyClient({
+            nodeUrl: deps.nodeUrl, signer: requester.signer, actAs: requester.actAs,
+            assertCurrent: requester.assertCurrent,
+            operatorDid: config!.operatorDid!, signal: resources.signal,
+          }),
+        };
+      } : undefined,
       ...identity,
       requireOperatorCountersignature: config!.requireOperatorCountersignature ?? false,
     },
