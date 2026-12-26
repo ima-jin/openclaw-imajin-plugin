@@ -131,6 +131,12 @@ Live verification is post-merge; do not run the ownership mutation as a pre-merg
 
 ## Post-deploy verification (#241)
 
+Local checkout installs also require host install-record evidence; see [#266](https://github.com/ima-jin/openclaw-imajin-plugin/issues/266).
+`plugins.load.paths` loads a checkout but does **not** record an installation.
+Do not fabricate `plugins.installs` or skip check 2. The supported recorded
+install/update and existing-checkout migration are tracked in #266, not provided
+by this verifier; until that migration is available, an unrecorded checkout
+correctly exits 1 and check 2 names the missing record and #266.
 Deploy in this order: **checkout the intended revision → `npm ci --omit=peer
 --ignore-scripts` → `npm run build` → `plugins reloadAndResume`** using the
 host's plugin reload/resume operation. The package entry is `dist/index.js`;
@@ -171,9 +177,46 @@ Telegram channelUid (optional `telegram:` prefix). Verification requires
 Telegram `dmPolicy: "allowlist"` with that owner in `allowFrom`, supported
 `autoAcceptOwnerConnections` true (including the implementation's true default),
 and enabled request-session hooks admitting the **derived** wake prefix.
+Auto-accept is read only from the selected started identity, i.e.
+`plugins.entries.imajin.config.agents.<id>.autoAcceptOwnerConnections`,
+never the obsolete top-level plugin key. Telegram admission uses that agent's
+explicit account binding, configured `defaultAccount`, `accounts.default`, or
+sole account; account `dmPolicy`/`allowFrom` override channel defaults, and a
+disabled channel/account never passes. Numeric, `telegram:` and `tg:` allowlist
+entries follow host normalization. Ambiguous accounts fail with the missing
+binding/default named, rather than borrowing another bot's admission.
 The principal is the selected agent's `actAs` when configured, never a raw
-signed-in user's DID. Unsupported Telegram account-specific layouts fail rather
-than guessing which account owns the box.
+signed-in user's DID.
+
+Run verification from an **operator shell on the box**, under the gateway
+service's user and OpenClaw profile/state configuration. The selected CLI
+device must have `operator.admin` for `imajin.verify` (the host still enforces
+its authorization); the supported `openclaw agent` command supplies local
+operator scope and follows the final model response, unlike generic
+`gateway call agent`'s least-privilege `operator.write` request. Verification
+does not impersonate a Control UI or remove host agent-exec attribution guards.
+An agent-exec shell refused by that guard must use an operator-run CLI instead.
+The model turn has a 120-second budget, gateway RPC a 150-second deadline and
+subprocess a 160-second deadline. Queued wake observations are followed for up
+to 120 seconds; success still requires the correlated run to finish and its
+derived session to appear in live inventory. Timeout or admission alone is not
+success. Journal reads use `journalctl --user --user-unit <unit>` and the exact
+`_SYSTEMD_INVOCATION_ID` from user systemd; the display timestamp is not reparsed
+as a journal date. Invocation changes and access warnings still fail closed.
+
+### Reproduce the healthy-box fixture (no live service)
+
+After `npm ci` and `npm run build`, run
+`PATH="$PWD/scripts/fixtures:$PATH" openclaw imajin verify --expect 1.2.3`
+(add `--json` for the report). This **fixture-only** executable runs the real
+registered command, verifier, artifact freshness/record check, default router,
+speaker resolver and wake hook adapter against synthetic host/kernel transports;
+it never contacts a live box or sends Telegram. It includes a recorded path
+install, account-level Telegram admission, a queued wake followed by completion,
+and model context read from session inventory. Expected: ten PASS lines, exit 0.
+This is not evidence of a deployed box passing, nor a replacement for #266's
+real install migration. Regression tests also exercise personal-owner and org
+acting principals, denied admission, missing records and unavailable probes.
 
 The gateway probe is `imajin.verify`, restricted by the host to
 `operator.admin`; it is not a model tool. Probes use only the started runtime's

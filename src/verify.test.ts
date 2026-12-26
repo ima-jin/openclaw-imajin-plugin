@@ -15,14 +15,14 @@ function fixture() {
   const cli = vi.fn(async (args: string[]): Promise<any> => {
     if (args[1] === "status") return { service: { runtime: { status: "running" } }, rpc: { ok: true } };
     if (args[0] === "plugins") return { install: { source: "path", installPath: "/plugin" } };
+    if (args[0] === "agent") return { status: "ok", result: { payloads: [{ text: "OK" }],
+      meta: { agentMeta: { provider: "imajin", model: "picked", contextTokens: 200_000 } } } };
     const params = JSON.parse(args[args.indexOf("--params") + 1]);
     switch (args[2]) {
       case "health": return { ok: true };
       case "imajin.verify": return probe(params);
       case "tools.catalog": return { groups: [{ tools: [{ id: "imajin_warp" }, { id: "imajin_identity" }] }] };
-      case "agent": return { status: "ok", result: { payloads: [{ text: "OK" }],
-        meta: { agentMeta: { provider: "imajin", model: "picked", contextTokens: 200_000 } } } };
-      case "agent.wait": return { status: "ok" };
+      case "agent.wait": return { status: "ok", runId: "wake-run" };
       case "sessions.list": return { sessions: [{ key: sessionKey }] };
       default: throw new Error("Unexpected command");
     }
@@ -42,15 +42,16 @@ describe("ten independent rollback-gating checks", () => {
     expect(report.checks.map((check) => check.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     expect(deps.probe).toHaveBeenCalledWith(expect.objectContaining({ check: "plugin", expect: options.expect }));
     expect(deps.journal).toHaveBeenCalledWith(options.service);
-    const turn = deps.cli.mock.calls.find(([args]) => args[2] === "agent")![0];
-    expect(turn).toContain("--expect-final");
-    expect(JSON.parse(turn[turn.indexOf("--params") + 1])).toMatchObject({ agentId: "main", deliver: false });
+    const turn = deps.cli.mock.calls.find(([args]) => args[0] === "agent")![0];
+    expect(turn).toEqual(["agent", "--agent", "main", "--session-key", expect.stringMatching(/^agent:main:imajin-verify:/),
+      "--message", expect.any(String), "--timeout", "120", "--json"]);
+    expect(turn).not.toContain("--deliver");
   });
   it.each(VERIFY_NAMES)("a %s failure gates rollback without skipping any later check", async (name) => {
     const deps = fixture();
     const original = deps.cli.getMockImplementation()!;
     deps.cli.mockImplementation(async (args) => {
-      if ((name === "gateway" && args[1] === "status") || (name === "model" && args[2] === "agent")
+      if ((name === "gateway" && args[1] === "status") || (name === "model" && args[0] === "agent")
         || (name === "tools" && args[2] === "tools.catalog") || (name === "wake" && args[2] === "agent.wait")) {
         throw new Error("private transport diagnostic");
       }
@@ -94,7 +95,7 @@ describe("ten independent rollback-gating checks", () => {
   ])("rejects a fallback provider or invented/missing context limit %j", async (agentMeta) => {
     const deps = fixture();
     const original = deps.cli.getMockImplementation()!;
-    deps.cli.mockImplementation((args) => args[2] === "agent"
+    deps.cli.mockImplementation((args) => args[0] === "agent"
       ? Promise.resolve({ status: "ok", result: { payloads: [{ text: "OK" }], meta: { agentMeta } } }) : original(args));
     expect((await runVerify(options, deps)).checks[5].status).toBe("FAIL");
   });
@@ -102,7 +103,7 @@ describe("ten independent rollback-gating checks", () => {
     "requires a non-error, non-reasoning model response %j", async ({ payloads }) => {
       const deps = fixture();
       const original = deps.cli.getMockImplementation()!;
-      deps.cli.mockImplementation((args) => args[2] === "agent"
+      deps.cli.mockImplementation((args) => args[0] === "agent"
         ? Promise.resolve({ status: "ok", result: { payloads, meta: { agentMeta: { provider: "imajin", model: "picked", contextTokens: 200_000 } } } }) : original(args));
       expect((await runVerify(options, deps)).checks[5].status).toBe("FAIL");
     });
@@ -120,6 +121,36 @@ describe("ten independent rollback-gating checks", () => {
     deps.cli.mockImplementation((args) => args[2] === "sessions.list"
       ? Promise.resolve({ sessions: [] }) : original(args));
     expect((await runVerify(options, deps)).checks[7].status).toBe("FAIL");
+  });
+  it("follows queued and nonterminal timeout observations through correlated completion", async () => {
+    const deps = fixture();
+    const original = deps.cli.getMockImplementation()!;
+    const states = ["pending", "timeout", "ok"];
+    deps.cli.mockImplementation((args) => args[2] === "agent.wait"
+      ? Promise.resolve({ status: states.shift(), runId: "wake-run" }) : original(args));
+    const pause = vi.fn(async () => {});
+    expect((await runVerify(options, { ...deps, pause })).checks[7].status).toBe("PASS");
+    expect(pause).toHaveBeenCalledTimes(2);
+  });
+  it.each([
+    { status: "ok", runId: "foreign" },
+    { status: "error", runId: "wake-run" },
+    { status: "timeout", runId: "wake-run", endedAt: 12 },
+    { status: "ok" }, {},
+  ])("rejects failed, foreign or malformed wake completion %j", async (response) => {
+    const deps = fixture();
+    const original = deps.cli.getMockImplementation()!;
+    deps.cli.mockImplementation((args) => args[2] === "agent.wait" ? Promise.resolve(response) : original(args));
+    expect((await runVerify(options, deps)).checks[7].status).toBe("FAIL");
+  });
+  it("bounds queued wake polling and names the completion timeout", async () => {
+    const deps = fixture();
+    const original = deps.cli.getMockImplementation()!;
+    deps.cli.mockImplementation((args) => args[2] === "agent.wait"
+      ? Promise.resolve({ status: "pending", runId: "wake-run" }) : original(args));
+    let time = 0;
+    const report = await runVerify(options, { ...deps, now: () => time, pause: async () => { time += 120_000; } });
+    expect(report.checks[7]).toMatchObject({ status: "FAIL", reason: expect.stringContaining("timed out after 120 seconds") });
   });
   it.each([{ MESSAGE: "ERROR failed" }, { PRIORITY: "3", MESSAGE: "failed" }, { PRIORITY: "0" }])(
     "detects ERROR lines and journal error priorities without exposing messages %j", async (entry) => {

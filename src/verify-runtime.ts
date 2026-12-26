@@ -6,7 +6,7 @@ import { postWakeHook, resolveHookToken } from "./notification-injector.js";
 import type { createImajinDefaultRouter } from "./imajin-default-routing.js";
 import type { SpeakerResolution } from "./channel-speaker.js";
 import type { WsServiceStatus } from "./ws-service.js";
-import { fail, pass, type Verdict } from "./verify.js";
+import { fail, pass, unavailableReason, type Verdict } from "./verify.js";
 import { verifyArtifact, type LoadedArtifact } from "./verify-artifact.js";
 import { PluginServiceRuntime } from "./plugin-service-runtime.js";
 
@@ -28,6 +28,32 @@ function ownerFacts(host: any, identity: AgentIdentity) {
   return { ownerDid, channelUid: typeof target === "string" ? target.replace(/^telegram:/, "") : undefined,
     channel: direct?.channel ?? "telegram" };
 }
+/** Match host account overrides; never borrow another bot's allowlist. */
+function telegramAdmission(host: any, agentId: string): any {
+  const root = host?.channels?.telegram;
+  const accounts = root?.accounts ?? {};
+  const bound = [...new Set<string>((host?.bindings ?? [])
+    .filter((binding: any) => binding.agentId === agentId && binding.match?.channel === "telegram")
+    .map((binding: any) => binding.match.accountId)
+    .filter((id: unknown): id is string => typeof id === "string" && id !== "*" && id.length > 0))];
+  if (bound.length > 1) return undefined;
+  const ids = Object.keys(accounts);
+  const singleAccount = ids.length === 1 ? ids[0] : undefined;
+  const fallback = Object.hasOwn(accounts, "default") ? "default" : singleAccount;
+  const accountId = bound[0] ?? root?.defaultAccount ?? fallback;
+  if (ids.length && (!accountId || !Object.hasOwn(accounts, accountId))) return undefined;
+  const account = accountId ? accounts[accountId] : undefined;
+  const merged = { ...root, ...account, enabled: root?.enabled !== false && account?.enabled !== false };
+  // Host mergeAccountConfig preserves concrete root admission when the account
+  // supplies only "*"; a concrete account list still overrides the root.
+  if (Array.isArray(root?.allowFrom) && Array.isArray(account?.allowFrom)
+    && root.allowFrom.some((id: unknown) => String(id).trim() && String(id).trim() !== "*")
+    && account.allowFrom.some((id: unknown) => String(id).trim() === "*")) {
+    const concrete = account.allowFrom.filter((id: unknown) => String(id).trim() !== "*");
+    merged.allowFrom = concrete.length ? concrete : root.allowFrom;
+  }
+  return merged;
+}
 export function verifyConfiguration(host: any, identity: AgentIdentity, agentId: string): Verdict {
   const { ownerDid, channelUid, channel } = ownerFacts(host, identity);
   const principal = identity.config.actAs ?? identity.config.did;
@@ -35,15 +61,17 @@ export function verifyConfiguration(host: any, identity: AgentIdentity, agentId:
     return fail("Configured owner DID or acting principal missing/invalid");
   }
   // The implementation's default is true; false and non-booleans must not pass.
-  if ((identity.config.autoAcceptOwnerConnections ?? true) !== true) {
+  if (identity.config.autoAcceptOwnerConnections !== undefined && identity.config.autoAcceptOwnerConnections !== true) {
     return fail("autoAcceptOwnerConnections must be true (explicitly or by supported default)");
   }
   if (channel !== "telegram" || !channelUid || !/^\d+$/.test(channelUid)) {
     return fail("Telegram owner channelUid must be an explicit numeric directSend target");
   }
-  const telegram = host?.channels?.telegram;
-  if (telegram?.enabled === false || telegram?.dmPolicy !== "allowlist"
-    || !Array.isArray(telegram.allowFrom) || !telegram.allowFrom.map(String).includes(channelUid)) {
+  const telegram = telegramAdmission(host, agentId);
+  if (!telegram) return fail("not automatable: Telegram account ambiguous or missing; configure the selected agent's Telegram account binding/defaultAccount");
+  if (telegram.enabled === false || telegram.dmPolicy !== "allowlist"
+    || !Array.isArray(telegram.allowFrom) || !telegram.allowFrom
+      .map((id: unknown) => String(id).trim().replace(/^(telegram|tg):/i, "").trim()).includes(channelUid)) {
     return fail("Telegram owner missing from explicit allowlist admission settings");
   }
   const derived = deriveWakeSessionKey(`agent:${agentId}:warp-events`, "verify", []);
@@ -108,14 +136,14 @@ export function createVerifyRuntime(deps: VerifyRuntimeDeps) {
         const idempotencyKey = `imajin-verify:${randomUUID()}`;
         const sessionKey = deriveWakeSessionKey(base, idempotencyKey, [idempotencyKey]);
         const { token } = await resolveHookToken(deps.api, notifications.hookToken);
-        if (!token) return fail("Wake hook credential unavailable");
+        if (!token) return fail("not automatable: gateway wake context requires the selected agent's hookToken or IMAJIN_WAKE_HOOK_TOKEN");
         const result = await postWakeHook({
           gatewayPort: host?.gateway?.port ?? 18789, hooksPath: notifications.hooksPath ?? "/hooks",
           hookToken: token, agentId, sessionKey, idempotencyKey, deliver: false,
           name: "imajin-verify", message: "Post-deploy wake verification. Reply OK only. Do not use tools.",
         });
         return result.ok && result.runId ? pass("Derived wake admitted by real hooks/agent path", { runId: result.runId, sessionKey })
-          : fail("Derived wake not admitted with a correlated run ID");
+          : fail("Derived wake not admitted with a correlated run ID; check hooks credential, allowedAgentIds, path and gateway port");
       },
       "owner-telegram": async (agentId, identity, host) => {
         const { ownerDid, channelUid, channel } = ownerFacts(host, identity);
@@ -151,8 +179,8 @@ export function registerVerifyGateway(api: any): void {
     try {
       const probe = PluginServiceRuntime.owner()?.verifyProbe;
       respond(true, probe ? await probe(params) : fail("not automatable: plugin service not started"));
-    } catch {
-      respond(true, fail("not automatable: live probe unavailable, refused or malformed"));
+    } catch (error) {
+      respond(true, fail(unavailableReason(error, "Gateway runtime probe")));
     }
   }, { scope: "operator.admin" });
 }

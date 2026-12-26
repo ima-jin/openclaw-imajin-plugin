@@ -37,6 +37,12 @@ describe("loaded plugin evidence", () => {
     });
     expect(verifyArtifact(loaded, "aaaaaaa", f.install).status).toBe("FAIL");
   });
+  it("explains why a load-path checkout is not a recorded install and names the migration dependency", () => {
+    const f = fixture();
+    expect(verifyArtifact(f.loaded, "abcdef1", undefined)).toMatchObject({
+      status: "FAIL", reason: expect.stringMatching(/plugins\.load\.paths.*#266/),
+    });
+  });
   it("selects an executable fallback only from the fixed absolute allowlist", async () => {
     const available = vi.fn(async (path: string) => path === "/usr/local/bin/git");
     expect(await resolveArtifactGit(available)).toBe("/usr/local/bin/git");
