@@ -168,9 +168,14 @@ export function createVerifyRuntime(deps: VerifyRuntimeDeps) {
         : fail("not automatable: loaded entry evidence unavailable");
     }
     const identity = deps.getIdentity(agentId);
-    const verdict = !identity ? fail("Selected agent identity unresolved; no fallback identity")
-      : Object.hasOwn(probes, input.check)
-        ? await probes[input.check](agentId, identity, deps.getConfig(), input) : fail("Unknown verification check");
+    let verdict: Verdict;
+    if (!identity) {
+      verdict = fail("Selected agent identity unresolved; no fallback identity");
+    } else if (Object.hasOwn(probes, input.check)) {
+      verdict = await probes[input.check](agentId, identity, deps.getConfig(), input);
+    } else {
+      verdict = fail("Unknown verification check");
+    }
     return input.check === "config" && deps.configWarnings?.length
       ? { ...verdict, warnings: [...deps.configWarnings] } : verdict;
   };
