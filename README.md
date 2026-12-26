@@ -7,6 +7,14 @@ Licensed under [Apache-2.0](LICENSE).
 OpenClaw plugin for [Imajin](https://imajin.ai), the trust layer for AI agents.
 Imajin is in alpha.
 
+## Workspace manifest contract (#247)
+
+The [approved C1 specification](docs/workspace-manifest.md) defines explicit
+agent/principal/member-private ownership, safe relative paths, stable path/asset
+indexes and owner/context-isolated cache keys. Definitions and personal/org
+negative fixtures only: no workspace sync, new permission system or runtime
+integration is enabled.
+
 ## Remote OAuth MCP tools (#270)
 
 `imajin_remote_mcp` calls an owner's approved outside MCP tools through the
