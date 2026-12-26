@@ -2,6 +2,7 @@
  * DM notification adapter, not a registered OpenClaw channel.
  * Kernel notify-message.ts sends a preview, so read the full message as the
  * agent before dispatch. Never turn a delegated owner's conversation into input.
+ * Agent senders must retain peer limits even when they are controllers.
  */
 import { join } from "node:path";
 import { dmDid, type ChatMessage, type ImajinChat } from "./chat.js";
