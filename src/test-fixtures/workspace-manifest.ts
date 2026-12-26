@@ -28,7 +28,7 @@ export const refusedCategories: readonly unknown[] = [
 
 export const unsafePaths: readonly unknown[] = [
   "", null, undefined, 3, {}, "/root.md", "//server/share.md",
-  "C:/root.md", "C:root.md", "\\\\server\\share.md", "a\\b.md",
+  "C:/root.md", "C:root.md", String.raw`\\server\share.md`, String.raw`a\b.md`,
   "../outside.md", "a/../b.md", "./a.md", "a/./b.md", "a//b.md", "a/",
   "a\u0000.md", "a\n.md", "a\r.md", "a\t.md", "a\u007f.md", "a\u0085.md",
   "a.md\n", "a.md\r\n", "a.md\u2028", "a.md\u2029",

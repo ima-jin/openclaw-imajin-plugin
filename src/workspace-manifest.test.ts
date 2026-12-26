@@ -140,7 +140,7 @@ describe("portable relative paths and exclusions", () => {
   );
   it("accepts the total path length boundary", () => {
     const path = ["a".repeat(255), "b".repeat(255), "c".repeat(255), "d".repeat(254), "e"].join("/");
-    expect(path.length).toBe(1024);
+    expect(path).toHaveLength(1024);
     expect(workspacePath(path)).toBe(path);
   });
 });

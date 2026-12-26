@@ -5,7 +5,7 @@ const EXCLUDED_NAMES = new Set([
   "credentials.json", "tokens.json", "config.json", "auth-profiles.json", "service-account.json",
   "package-lock.json", "pnpm-lock.yaml", "yarn.lock",
 ]);
-const RESERVED_DEVICE = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9]) *(?:\.|$)/i;
+const RESERVED_DEVICE = /^(?:con|prn|aux|nul|com\d|lpt\d) *(?:\.|$)/i;
 const KEY_MATERIAL = /^(?:imajin-keys-.*\.json|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|.*\.(?:pem|key|p12|pfx|keystore))$/i;
 
 function safeSegment(segment: string): void {
