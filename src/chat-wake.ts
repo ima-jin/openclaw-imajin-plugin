@@ -12,6 +12,7 @@ import type { WsNotificationsConfig } from "./notification-injector.js";
 import type { NotificationFrame } from "./ws-service.js";
 import { PeerBudgets, PeerToolGate, PEER_PAUSE_NOTE, peerSessionKey, peerSettings, untrustedPeerText } from "./peer-boundaries.js";
 import { hydratePeerHistory } from "./peer-history.js";
+import { isHumanSenderSubtype } from "./peer-sender.js";
 
 interface ReplyPayload { text?: string; mediaUrl?: string; mediaUrls?: string[] }
 interface DispatchParams {
@@ -62,7 +63,7 @@ export function createChatWakeHandler(
   deps: {
     agentId: string; agentDid: string;
     actingDid?: string;
-    isController: (agentDid: string, did: string) => Promise<boolean>;
+    isController: (agentDid: string, did: string) => Promise<boolean | undefined>;
     senderType: (did: string) => Promise<"agent" | "human">;
     chat: Pick<ImajinChat, "getMessages" | "sendMessage">;
     sendFrame: (frame: unknown) => void;
@@ -135,10 +136,19 @@ export function createChatWakeHandler(
     // Delegated composition carries only chat authority, even when fromDid is
     // a controller. Use persisted attribution, never notification owner claims.
     const directComposition = message.composedBy == null || message.composedBy === message.fromDid;
-    const commandAuthorized = directComposition && await deps.isController(deps.agentDid, message.fromDid);
+    const controller = directComposition
+      ? await deps.isController(deps.agentDid, message.fromDid).catch(() => undefined) : false;
+    const commandAuthorized = controller === true;
     // A delegated bot cannot launder its text through a controller's DID.
     const author = directComposition ? message.fromDid : message.composedBy!;
-    const peer = !commandAuthorized && await deps.senderType(author) === "agent";
+    // Controller authority never determines turn trust. Only persisted sender
+    // attribution / live kernel identity may establish a human main-session turn.
+    // Unknown kinds and unavailable lookups consume the same budget as agents.
+    const senderKind = message.senderSubtype
+      ?? await deps.senderType(message.fromDid).catch(() => undefined);
+    const authorKind = directComposition ? senderKind
+      : await deps.senderType(author).catch(() => undefined);
+    const peer = controller === undefined || !isHumanSenderSubtype(senderKind) || !isHumanSenderSubtype(authorKind);
     if (disposed) throw new Error("DM adapter retired");
     const current = api.runtime?.config?.current?.() ?? api.config ?? {};
     if (peer) {

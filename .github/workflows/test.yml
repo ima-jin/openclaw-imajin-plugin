@@ -37,6 +37,12 @@ jobs:
       - run: npm ci --omit=peer --ignore-scripts
       - run: npm run typecheck
       - run: npm run build
+      - name: Record agent-controller peer wake fixture
+        run: node scripts/record-agent-controller-wake.mjs > "$RUNNER_TEMP/agent-controller-wake.jsonl"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-controller-wake
+          path: ${{ runner.temp }}/agent-controller-wake.jsonl
       - name: Extract pinned memory host contract (no install or runtime startup)
         run: |
           mkdir -p "$RUNNER_TEMP/openclaw-pinned"

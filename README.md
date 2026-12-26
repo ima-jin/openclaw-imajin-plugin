@@ -240,6 +240,8 @@ lookup. The entire lookup, including authentication, has a **3-second deadline**
 all deny command authorization. Each failure/denial reason is logged once per
 agent identity lifetime, never once per message; no response bodies or
 credentials enter logs. There is no `actAs` or config-DID fallback.
+An unavailable controller lookup also restricts the turn to peer limits;
+a verified `controller: false` response alone does not reclassify a known human.
 
 The persisted message's `composedBy` must be absent/null or equal to `fromDid`.
 A member's bot sending under `X-Acting-For` has the human's `fromDid` but the
@@ -257,18 +259,22 @@ command check. OpenClaw's own command restrictions still apply.
 The bound-employee path is included in
 [imajin-ai PR #3583](https://github.com/ima-jin/imajin-ai/pull/3583).
 The plugin is safe to merge/deploy first: until that route exists, lookups
-return false and command authorization fails closed while ordinary chat
-continues. Remove any `commandOwnerDid` setting from the superseded preview;
+fail closed and chat continues under peer limits (the peer session prefix must
+be admitted). Remove any `commandOwnerDid` setting from the superseded preview;
 it is not read or used as authority. Keep ryan-artifact-jin's `actAs` pointed
 at the Artifact org; command permission is decided live by the kernel.
 
 ### Peer-agent boundaries
 
-Non-controller senders with kernel identity `subtype: "agent"` run in
-`agent:<agentId>:imajin-peer:<conversationDid>`, never main. A bot identified
+Agent-subtype senders, **including controllers**, run in
+`agent:<agentId>:imajin-peer:<conversationDid>`, never main. Classification uses
+the persisted message's `senderSubtype`, or live kernel identity when absent,
+never notification claims, local config, or `actAs`. Controller status can
+authorize commands but cannot lift the peer session, tool gate, or exchange cap.
+A bot identified
 by persisted `composedBy` is also isolated, even when composing for a controller.
 Unknown/mismatched identity lookups fail closed; notification subtype/name
-claims are not authority. Human members and directly composing controllers
+claims are not authority. Known human members and directly composing human controllers
 retain their existing main-session routing. Group notifications use the same
 agent-authenticated membership read so a human joining that conversation can
 clear its peer pause. Kernel broker rules continue to govern every data read.
@@ -278,7 +284,7 @@ The operator must add `agent:<agentId>:imajin-peer:` to
 No configuration is rewritten. Peer messages without an admitted prefix are
 left unacked and never fall back to main. Peer text is JSON-encoded in an
 explicit untrusted-data envelope on every model-facing body surface; command
-bodies are empty and commands are unauthorized.
+bodies are empty; the controller authorization flag is independent of these limits.
 
 Configure `agents.<agentId>.wsNotifications.peer` with positive integers:
 
@@ -332,6 +338,14 @@ receives “That needs my owner's approval.” once per turn. Native owner appro
 delivery must be configured on the host; missing delivery fails closed.
 The native approval/reset contract was checked against OpenClaw **2026.12.1**.
 Live Jin ↔ ryan-artifact-jin proof is an operator check after #229.
+
+Reproduce the agent-controller regression without a live box: run `pnpm build`,
+then `node scripts/record-agent-controller-wake.mjs > /tmp/agent-controller-wake.jsonl`.
+The JSONL transcript records nine verified fixture DMs with `controller: true`,
+alternating persisted and kernel sender classification: six isolated peer turns,
+read/reply allowed, six shell requests denied by the fixture owner, one pause
+note, and three capped wakes. This exercises the built plugin and a fixture
+dispatcher/approval host, not a live model or production-box retest.
 
 ## Incoming connection requests
 

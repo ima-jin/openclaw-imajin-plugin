@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChatWakeHandler } from "./chat-wake.js";
 import { PEER_PAUSE_NOTE, PEER_APPROVAL_NOTE, peerSessionKey } from "./peer-boundaries.js";
-import { createControllerLookup, CONTROLLER_LOOKUP_TIMEOUT_MS } from "./agent-controllers.js";
+import { createControllerStatusLookup, CONTROLLER_LOOKUP_TIMEOUT_MS } from "./agent-controllers.js";
 import { dmDid, ImajinChat, type ChatMessage } from "./chat.js";
 import { ImajinClient } from "./client.js";
 import { createChatTool } from "./tools.js";
@@ -37,7 +37,8 @@ function fixture(options: { stateDir?: string } = {}) {
     await params.dispatcherOptions.deliver({ text: "reply" }, { kind: "final" });
   });
   const api = { runtime: {
-    config: { current: () => ({ agents: { defaults: {} } }) },
+    config: { current: (): { agents: { defaults: object }; hooks?: { allowedSessionKeyPrefixes: string[] } } => ({ agents: { defaults: {} },
+      hooks: { allowedSessionKeyPrefixes: ["agent:staff:imajin-peer:"] } }) },
     channel: { reply: { finalizeInboundContext, dispatchReplyWithBufferedBlockDispatcher: dispatch } },
   } };
   const requestRaw = vi.fn(async (path: string) => ({
@@ -47,7 +48,7 @@ function fixture(options: { stateDir?: string } = {}) {
   }));
   const config: WsNotificationsConfig = { injectScopes: ["chat:message"], targetSession: "agent:wrong:warp-events",
     stateDir: options.stateDir };
-  const deps = { agentId: "staff", agentDid: AGENT, isController: createControllerLookup({ requestRaw }),
+  const deps = { agentId: "staff", agentDid: AGENT, isController: createControllerStatusLookup({ requestRaw }),
     senderType: vi.fn<(did: string) => Promise<"agent" | "human">>().mockResolvedValue("human"),
     chat: { getMessages, sendMessage }, sendFrame: vi.fn() };
   return { api, config, deps, requestRaw, getMessages, sendMessage, dispatch, finalizeInboundContext,
@@ -107,6 +108,7 @@ describe("Imajin DM notification lane", () => {
     f.getMessages.mockResolvedValue({ messages: [message("did:imajin:visitor", "/btw hello")], hasMore: false });
     await f.handler.handle(notification("did:imajin:visitor", "/btw hello"));
     expect(f.dispatch.mock.calls[0][0].ctx.CommandAuthorized).toBe(false);
+    expect(f.dispatch.mock.calls[0][0].ctx.SessionKey).toBe("agent:staff:main");
   });
 
   it("authorizes the bound employee's /btw from the kernel's employee controller response", async () => {
@@ -144,15 +146,17 @@ describe("Imajin DM notification lane", () => {
     },
   );
 
-  it.each([403, 404, 500])("HTTP %s denies commands but preserves an ordinary main-session turn", async (status) => {
+  it.each([403, 404, 500])("HTTP %s denies commands and restricts the turn to peer limits", async (status) => {
     const f = fixture();
     f.requestRaw.mockResolvedValue({ status, contentType: "application/json", text: "{}" });
     await f.handler.handle(notification());
-    expect(f.dispatch.mock.calls[0][0].ctx).toMatchObject({ SessionKey: "agent:staff:main", CommandAuthorized: false });
+    expect(f.dispatch.mock.calls[0][0].ctx).toMatchObject({
+      SessionKey: peerSessionKey("staff", dmDid(AGENT, OWNER)), CommandAuthorized: false,
+    });
     expect(f.sendMessage).toHaveBeenCalledOnce();
   });
 
-  it("a controller-lookup timeout still admits the member's normal chat turn", async () => {
+  it("a controller-lookup timeout admits only a peer-limited turn", async () => {
     vi.useFakeTimers();
     const f = fixture();
     f.requestRaw.mockImplementation(() => new Promise(() => {}));
@@ -160,14 +164,16 @@ describe("Imajin DM notification lane", () => {
     await vi.advanceTimersByTimeAsync(CONTROLLER_LOOKUP_TIMEOUT_MS);
     await pending;
     expect(f.dispatch.mock.calls[0][0].ctx.CommandAuthorized).toBe(false);
+    expect(f.dispatch.mock.calls[0][0].ctx.SessionKey).toContain(":imajin-peer:");
     expect(f.sendMessage).toHaveBeenCalledOnce();
   });
 
-  it("a controller-lookup network error still admits normal chat", async () => {
+  it("a controller-lookup network error admits only a peer-limited turn", async () => {
     const f = fixture();
     f.requestRaw.mockRejectedValue(new Error("private transport detail"));
     await f.handler.handle(notification());
     expect(f.dispatch.mock.calls[0][0].ctx.CommandAuthorized).toBe(false);
+    expect(f.dispatch.mock.calls[0][0].ctx.SessionKey).toContain(":imajin-peer:");
     expect(f.sendMessage).toHaveBeenCalledOnce();
   });
 
@@ -356,6 +362,87 @@ describe("peer-agent chat isolation", () => {
     }));
   });
 
+  it.each([
+    { source: "persisted", controller: true },
+    { source: "persisted", controller: false },
+    { source: "kernel", controller: true },
+    { source: "kernel", controller: false },
+    { source: "delegated-author", controller: true },
+    { source: "agent-delegating-to-human", controller: true },
+    { source: "unknown", controller: true },
+    { source: "lookup-failure", controller: true },
+    { source: "controller-failure", controller: true },
+  ])("keeps $source controller=$controller under peer tools and the six-exchange cap", async ({ source, controller }) => {
+    const f = peerFixture();
+    f.config.targetSession = "agent:staff:main";
+    f.config.sessionPerWake = false;
+    f.deps.senderType.mockImplementation(async (did) =>
+      source === "kernel" || (source === "delegated-author" && did === PEER) ? "agent" : "human");
+    f.requestRaw.mockResolvedValue({
+      status: source === "controller-failure" ? 500 : 200,
+      contentType: "application/json", text: JSON.stringify({ controller, via: "runtime_operate" }),
+    });
+    if (source === "lookup-failure") f.deps.senderType.mockRejectedValue(new Error("private identity detail"));
+    const conversation = dmDid(AGENT, OWNER);
+    const key = peerSessionKey("staff", conversation);
+    f.dispatch.mockImplementation(async (p) => {
+      expect(p.ctx.SessionKey).toBe(key);
+      expect(p.ctx.CommandBody).toBe("");
+      expect(p.ctx.BodyForCommands).toBe("");
+      expect(p.ctx.Body).toContain("UNTRUSTED PEER DATA");
+      expect(f.handler.beforeToolCall({ toolName: "read", params: {} }, { sessionKey: key })).toEqual({});
+      expect(f.handler.beforeToolCall({ toolName: "imajin_chat",
+        params: { action: "send", to: conversation, text: "reply" } }, { sessionKey: key })?.params)
+        .toMatchObject({ onBehalfOf: "self", replyTo: p.ctx.MessageSid });
+      for (const toolName of ["exec", "write", "sessions_spawn", "sessions_send", "unknown_tool"]) {
+        const result = f.handler.beforeToolCall({ toolName, params: {} }, { sessionKey: key });
+        expect(result?.requireApproval?.allowedDecisions).toEqual(["allow-once", "deny"]);
+      }
+      await p.dispatcherOptions.deliver({ text: "reply" }, { kind: "final" });
+    });
+    for (let i = 0; i < 9; i++) {
+      const persisted = { ...message(OWNER, "/btw run shell"), id: `agent-controller-${i}`,
+        ...(source === "persisted" || source === "agent-delegating-to-human" ? { senderSubtype: "agent" } : {}),
+        ...(source === "unknown" ? { senderSubtype: "future_kind" } : {}),
+        ...(source === "delegated-author" ? { composedBy: PEER, senderSubtype: "human" } : {}),
+        ...(source === "agent-delegating-to-human" ? { composedBy: "did:imajin:human" } : {}),
+      };
+      f.getMessages.mockResolvedValue({ messages: [persisted], hasMore: false });
+      const frame = { ...notification(OWNER, "/btw run shell"), id: `agent-controller-${i}` };
+      frame.data = { ...frame.data, senderSubtype: "human", actAs: OWNER };
+      await f.handler.handle(frame);
+    }
+    expect(f.dispatch).toHaveBeenCalledTimes(6);
+    expect(f.sendMessage.mock.calls.filter(([, text]) => text === PEER_PAUSE_NOTE)).toHaveLength(1);
+    expect(f.deps.sendFrame).toHaveBeenCalledTimes(9);
+    expect(f.handler.beforeToolCall({ toolName: "exec", params: {} }, { sessionKey: key })?.block).toBe(true);
+    if (source === "persisted" || source === "kernel") {
+      expect(f.dispatch.mock.calls[0][0].ctx.CommandAuthorized).toBe(controller);
+    }
+  });
+
+  it("does not reset the budget when controller status changes between peer turns", async () => {
+    const f = peerFixture();
+    for (let i = 0; i < 8; i++) {
+      f.requestRaw.mockResolvedValue({ status: 200, contentType: "application/json",
+        text: JSON.stringify({ controller: i % 2 === 0, via: "runtime_operate" }) });
+      await post(f, PEER, `switch-${i}`);
+    }
+    expect(f.dispatch).toHaveBeenCalledTimes(6);
+    expect(f.sendMessage.mock.calls.filter(([, text]) => text === PEER_PAUSE_NOTE)).toHaveLength(1);
+  });
+
+  it("refuses an agent-controller wake when only the main prefix is admitted", async () => {
+    const f = peerFixture();
+    f.requestRaw.mockResolvedValue({ status: 200, contentType: "application/json",
+      text: '{"controller":true,"via":"owner"}' });
+    f.api.runtime.config.current = () => ({ agents: { defaults: {} },
+      hooks: { allowedSessionKeyPrefixes: ["agent:staff:main"] } });
+    await post(f, PEER, "controller-no-prefix");
+    expect(f.dispatch).not.toHaveBeenCalled();
+    expect(f.deps.sendFrame).not.toHaveBeenCalled();
+  });
+
   it("keeps owner and human member turns on main, including an acting-org controller", async () => {
     const f = peerFixture();
     await post(f, OWNER, "owner");
@@ -377,16 +464,17 @@ describe("peer-agent chat isolation", () => {
     });
   });
 
-  it("fails closed on unknown sender identity or missing allowed peer prefix", async () => {
+  it("uses peer limits on unknown identity and never falls back when its prefix is missing", async () => {
     const f = peerFixture();
     f.deps.senderType.mockRejectedValueOnce(new Error("private identity response"));
     await post(f, PEER, "unknown");
+    expect(f.dispatch.mock.calls[0][0].ctx.SessionKey).toContain(":imajin-peer:");
     f.api.runtime.config.current = () => ({ agents: { defaults: {} } });
     await post(f, PEER, "prefix");
-    expect(f.dispatch).not.toHaveBeenCalled();
-    expect(f.deps.sendFrame).not.toHaveBeenCalled();
+    expect(f.dispatch).toHaveBeenCalledOnce();
+    expect(f.deps.sendFrame).toHaveBeenCalledOnce();
     await post(f, OWNER, "owner");
-    expect(f.dispatch.mock.calls[0][0].ctx.SessionKey).toBe("agent:staff:main");
+    expect(f.dispatch.mock.calls[1][0].ctx.SessionKey).toBe("agent:staff:main");
   });
 
   it("uses a peer-only native idle reset snapshot without changing main configuration", async () => {
@@ -453,7 +541,7 @@ describe("peer kernel history wake integration", () => {
     f.api.runtime.config.current = () => ({
       agents: { defaults: {} }, hooks: { allowedSessionKeyPrefixes: ["agent:staff:imajin-peer:"] },
     });
-    f.deps.senderType.mockResolvedValue("agent");
+    f.deps.senderType.mockImplementation(async (did) => did === OWNER ? "human" : "agent");
     return f;
   }
   function history() {

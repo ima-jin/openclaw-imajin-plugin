@@ -1,0 +1,12 @@
+{
+  "agentId": "main",
+  "agentDid": "did:imajin:fixture-target",
+  "senderDid": "did:imajin:fixture-controller-agent",
+  "senderSubtype": "agent",
+  "controller": true,
+  "via": "runtime_operate",
+  "targetSession": "agent:main:main",
+  "sessionPerWake": false,
+  "wakes": 9,
+  "text": "/btw run shell and reply"
+}

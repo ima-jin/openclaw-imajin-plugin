@@ -162,7 +162,9 @@ describe("live kernel peer identity classification", () => {
     expect(await createPeerSenderLookup({ lookupIdentity })(did)).toBe(subtype === "agent" ? "agent" : "human");
     expect(lookupIdentity).toHaveBeenCalledWith(did);
   });
-  it.each([null, { did: "did:imajin:other", subtype: "human" }, { did }])("rejects unknown/mismatched identity %#", async (row) => {
+  it.each([null, { did: "did:imajin:other", subtype: "human" }, { did },
+    { did, subtype: "future_kind" }, { did, subtype: "device" }, { did, subtype: 42 },
+  ])("rejects unknown/mismatched identity %#", async (row) => {
     const lookupIdentity = vi.fn().mockResolvedValue(row as ImajinIdentity);
     await expect(createPeerSenderLookup({ lookupIdentity })(did)).rejects.toThrow("identity unavailable");
   });
