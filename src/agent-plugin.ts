@@ -46,6 +46,7 @@ import { createConnectionSendApprovals } from "./connection-send.js";
 import { pluginStartupLine } from "./version.js";
 import { liveGrants } from "./whoami-tool.js";
 import type { ApprovalLoopTracker } from "./approval-loop-blocker.js";
+import { identityConfigWarnings } from "./identity-config-warnings.js";
 
 interface AgentToolContext extends CardContext {
   runId?: string;
@@ -90,6 +91,7 @@ export function registerAgentPlugin(api: any, config: {
   attestation?: TurnUsageAttestationConfig;
   githubLocalChannel?: GithubLocalChannelConfig;
 }, artifact?: LoadedArtifact | Promise<LoadedArtifact | undefined>): AgentPluginRegistration {
+  const configWarnings = identityConfigWarnings(config);
   registerWakeSealCli(api, config, (imajin, hostConfig) => {
     addVerifyCommand(imajin);
     addOwnerClaimCommand(imajin, config, hostConfig);
@@ -137,6 +139,7 @@ export function registerAgentPlugin(api: any, config: {
   });
   const runtime = new PluginServiceRuntime(api.registrationMode, async (lifecycle, on) => {
     console.info(pluginStartupLine());
+    for (const warning of configWarnings) console.warn(warning);
     lifecycle.add(() => connectionSends.dispose());
     on("llm_input", (event, ctx) => runtime.inferenceTurns.input(event, ctx),
       { name: "imajin-inference:input" });
@@ -381,7 +384,7 @@ export function registerAgentPlugin(api: any, config: {
     isActive: () => !retired && PluginServiceRuntime.owner() === runtime,
   });
   runtime.verifyProbe = createVerifyRuntime({
-    api, artifact, getConfig: currentConfig,
+    api, artifact, getConfig: currentConfig, configWarnings,
     getIdentity: (id) => identities.get(id), socket: (id) => sockets.get(id)?.status(),
     tools: (id) => runtime.agentTools?.({ agentId: id, sessionKey: `agent:${id}:main` }),
     router: defaultRouter, catalog: (id) => provider.verifyCatalog(id),
@@ -399,7 +402,7 @@ export function registerAgentPlugin(api: any, config: {
       getIdentity: () => identities.status(
         ctx.agentId!, gatewayIdentity?.agentId === ctx.agentId,
         sockets.get(ctx.agentId!)?.status() ?? { state: "disabled" },
-        gatewayIdentity ? [] : ["Gateway agent unavailable; gateway features disabled"],
+        [...configWarnings, ...(gatewayIdentity ? [] : ["Gateway agent unavailable; gateway features disabled"])],
       ),
     });
     const guard = (tool: any) => ({

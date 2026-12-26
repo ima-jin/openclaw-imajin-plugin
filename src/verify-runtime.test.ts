@@ -6,6 +6,7 @@ import { ImajinCatalogCache } from "./imajin-provider.js";
 import { PluginServiceRuntime } from "./plugin-service-runtime.js";
 import { createChannelSpeakerResolver } from "./channel-speaker.js";
 import { createChannelLinkHandler } from "./channel-link.js";
+import { identityConfigWarnings } from "./identity-config-warnings.js";
 
 function fixture(actAs?: string) {
   const identity = { config: {
@@ -36,6 +37,30 @@ function fixture(actAs?: string) {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("gateway runtime probes", () => {
+  it.each([true, false])("keeps the duplicate warning advisory on passing and failing config checks (%s)", async (valid) => {
+    const f = fixture();
+    const warnings = identityConfigWarnings({ agents: { main: f.identity.config }, did: f.identity.config.did });
+    f.deps.configWarnings = warnings;
+    if (!valid) f.identity.config.autoAcceptOwnerConnections = false;
+    expect(await f.probe({ agentId: "main", check: "config" })).toMatchObject({
+      status: valid ? "PASS" : "FAIL", warnings,
+    });
+  });
+  it("adds no config warnings for a map-only runtime", async () => {
+    const f = fixture();
+    f.deps.configWarnings = identityConfigWarnings({ agents: { main: f.identity.config } });
+    expect(await f.probe({ agentId: "main", check: "config" })).not.toHaveProperty("warnings");
+  });
+  it("still reports duplication when the selected identity is unresolved, without fallback", async () => {
+    const f = fixture();
+    const warnings = identityConfigWarnings({ agents: {}, did: "ignored" });
+    f.deps.configWarnings = warnings;
+    vi.mocked(f.deps.getIdentity).mockReturnValue(undefined);
+    expect(await f.probe({ agentId: "main", check: "config" })).toMatchObject({
+      status: "FAIL", reason: "Selected agent identity unresolved; no fallback identity", warnings,
+    });
+    expect(f.identity.client.authenticatedCookie).not.toHaveBeenCalled();
+  });
   it.each([undefined, "did:imajin:org"])("ignores legacy top-level auto-accept in context %s", (actAs) => {
     const f = fixture(actAs);
     f.host.plugins.entries.imajin.config.autoAcceptOwnerConnections = false;

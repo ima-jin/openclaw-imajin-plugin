@@ -18,6 +18,7 @@ import { CHANNEL_LINK_FAILURE } from "./channel-link.js";
 import * as approvalsBridge from "./gateway-approvals-bridge.js";
 import type { ApprovalSource, ApprovalSourceRequest } from "./sources/types.js";
 import { pluginStartupLine } from "./version.js";
+import { identityConfigWarnings } from "./identity-config-warnings.js";
 
 const mocks = vi.hoisted(() => ({
   signer: vi.fn(),
@@ -1611,8 +1612,12 @@ describe("per-agent plugin registration", () => {
     }));
   }
 
-  it.each([undefined, "did:imajin:business"])("reports only the caller's map identity with acting principal %s", async (actAs) => {
+  it.each([
+    { actAs: undefined, duplicates: false }, { actAs: "did:imajin:business", duplicates: false },
+    { actAs: undefined, duplicates: true }, { actAs: "did:imajin:business", duplicates: true },
+  ])("reports only the caller's map identity ($actAs, duplicates=$duplicates)", async ({ actAs, duplicates }) => {
     statusTransport();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const protectedValue = randomUUID();
     const main = { ...agent("main"), actAs };
     const artifact = {
@@ -1623,12 +1628,21 @@ describe("per-agent plugin registration", () => {
       did, publicKey: (did === main.did ? "ab" : "cd").repeat(32), signChallenge: vi.fn(),
       privateKey: protectedValue, seed: protectedValue, token: protectedValue,
     }));
-    const registry = register({
+    const config = {
       nodeUrl: "https://kernel.invalid", gatewayAgent: "main", agents: { main, artifact },
-      did: "did:imajin:must-not-borrow", keypairPath: "/must-not-read",
+      ...(duplicates ? { did: main.did, keypairPath: protectedValue, actAs: "did:imajin:must-not-borrow" } : {}),
       modelDiscovery: { refreshIntervalMs: 0 }, loops: { enabled: false }, attestation: { enabled: false },
-    });
+    };
+    const registry = register(config);
+    expect(warn.mock.calls.filter(([line]) => String(line).includes("Duplicate top-level identity"))).toEqual([]);
+    const warnings = identityConfigWarnings(config);
     await registry.start();
+    await registry.start();
+    expect(warn.mock.calls.filter(([line]) => String(line).includes("Duplicate top-level identity")))
+      .toEqual(warnings.map((warning) => [warning]));
+    const verification = await PluginServiceRuntime.owner()!.verifyProbe!({ agentId: "main", check: "config" });
+    if (duplicates) expect(verification).toMatchObject({ warnings });
+    else expect(verification).not.toHaveProperty("warnings");
     for (const [id, own, other] of [["main", main, artifact], ["artifact", artifact, main]] as const) {
       const tool = registry.agentTools({ agentId: id }).find((entry) => entry.name === "imajin_status");
       const report = await tool.execute("status", { agentId: other.did });
@@ -1636,7 +1650,7 @@ describe("per-agent plugin registration", () => {
       expect(body.identity).toMatchObject({
         agentId: id, mode: "map", did: own.did, isGatewayAgent: id === "main",
         keypairSource: `${own.keypair.source}:${own.keypair.id}`,
-        auth: null, ws: { state: "open" }, warnings: [],
+        auth: null, ws: { state: "open" }, warnings,
       });
       expect(body.identity.actAs).toBe(actAs);
       expect(body.identity.publicKey).toMatch(/^[a-f0-9]{12}$/);
@@ -1651,6 +1665,11 @@ describe("per-agent plugin registration", () => {
       expect(JSON.stringify(report)).not.toContain(protectedValue);
     }
     expect(mocks.signer).toHaveBeenCalledTimes(2);
+    expect(mocks.signer.mock.calls.map(([, ref, did]) => ({ ref, did }))).toEqual([
+      { ref: main.keypair, did: main.did }, { ref: artifact.keypair, did: artifact.did },
+    ]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(protectedValue);
+    expect(JSON.stringify(verification)).not.toContain(protectedValue);
     expect(ImajinClient.prototype.requestRaw).not.toHaveBeenCalled(); // discovery never uses a session
     expect(fetch).toHaveBeenCalledTimes(8); // health, metadata, own mint and authenticated MCP per caller
     const mcpCalls = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/mcp"));

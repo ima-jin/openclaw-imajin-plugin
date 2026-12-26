@@ -14,6 +14,7 @@ export interface CheckResult {
   name: VerifyName;
   status: "PASS" | "FAIL";
   reason: string;
+  warnings?: string[];
   evidence?: Record<string, unknown>;
 }
 const TURN_SECONDS = 120;

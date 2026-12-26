@@ -6,7 +6,6 @@ Licensed under [Apache-2.0](LICENSE).
 
 OpenClaw plugin for [Imajin](https://imajin.ai), the trust layer for AI agents.
 Imajin is in alpha.
-<!-- #245: document map-mode identity precedence and duplicate-field warnings. -->
 
 ## Remote OAuth MCP tools (#270)
 
@@ -853,6 +852,18 @@ needed or performed by this retirement.
 
 With a map present, retired top-level `did`, `keypairPath`, `actAs`, `warp`
 and `wsNotifications` remain accepted but **inert for runtime authority**.
+When any of the top-level identity fields `did`, `keypairPath` or `actAs`
+are also set, startup emits one warning listing only those field names and
+stating that **the `agents` map wins**, even if the values match a map entry.
+The same warning appears in `imajin_status` at `identity.warnings` and
+`openclaw imajin verify` (a `WARN` line in text, or the config check's `warnings`
+array with `--json`). It is advisory: it does not fail verification or change
+identity selection. Map-only configuration produces no duplicate warning.
+Multi-principal map mode remains supported; this warning adds no removal,
+deprecation or migration and does not change the existing #155 registration
+behavior. Keep all per-agent settings, including `autoAcceptOwnerConnections`,
+under `agents.<id>`, not at the plugin config's top level.
+
 `attestation.serviceUrl`, `attestation.internalApiKey`,
 `ATTESTATION_INTERNAL_API_KEY`, `approvals.notifyWebhookSecret` and
 `IMAJIN_NOTIFY_WEBHOOK_SECRET` no longer authorize activity. Signed usage
@@ -904,7 +915,13 @@ In `openclaw.json`:
           "agents": {
             "main": {
               "did": "did:imajin:MAIN_AGENT_PUBLIC_DID",
-              "keypair": { "source": "store", "provider": "sealed", "id": "main-identity" }
+              "keypair": { "source": "store", "provider": "sealed", "id": "main-identity" },
+              "actAs": "did:imajin:MAIN_ACTING_PRINCIPAL",
+              "autoAcceptOwnerConnections": true
+            },
+            "tenant": {
+              "did": "did:imajin:TENANT_AGENT_PUBLIC_DID",
+              "keypair": { "source": "store", "provider": "sealed", "id": "tenant-identity" }
             }
           }
         }
@@ -916,6 +933,8 @@ In `openclaw.json`:
 
 - **`nodeUrl`** (required) — URL of the Imajin node
 - **`agents`** (required) — exact host agent IDs mapped to their own DID and sealed keypair SecretRef.
+- **`agents.<id>.actAs`** (optional) — that agent's acting principal; never changes its signing identity.
+- **`agents.<id>.autoAcceptOwnerConnections`** (optional) — that agent's owner-connection policy; defaults to `true`.
 - **`gatewayAgent`** (optional) — exact map key for gateway approvals, commands and publishing; missing/unresolved disables those features.
 - **`agents.<id>.warp.usdPerCredit`** (optional) — USD estimate per Warp credit; defaults to `0.0154` ($100 per 6,500 credits, approximately).
 - **`attestation`** (optional) — configures the `agent_end` → `agent.turn.usage` hook (#1843):
