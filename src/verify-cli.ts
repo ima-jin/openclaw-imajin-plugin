@@ -16,7 +16,8 @@ export function addVerifyCommand(imajin: any, deps: () => VerifyDeps = createVer
           const sha = typeof loadedCommit === "string" ? loadedCommit.slice(0, 7) : "unknown sha";
           const version = check.name === "plugin" && typeof loadedVersion === "string"
             ? ` [v${loadedVersion}; ${sha}]` : "";
-          return `${check.status} ${check.id}. ${check.name}: ${check.reason}${version}`;
+          return [`${check.status} ${check.id}. ${check.name}: ${check.reason}${version}`,
+            ...(check.warnings ?? []).map((warning) => `WARN ${warning}`)].join("\n");
         }).join("\n")) + "\n");
       process.exitCode = report.ok ? 0 : 1;
     });

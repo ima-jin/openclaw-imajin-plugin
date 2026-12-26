@@ -33,6 +33,16 @@ function fixture() {
 const options = { agent: "main", expect: "abcdef123", service: "openclaw-gateway.service" };
 
 describe("ten independent rollback-gating checks", () => {
+  it("preserves config warnings through the full verification report without failing", async () => {
+    const deps = fixture();
+    const original = deps.probe.getMockImplementation()!;
+    const warnings = ["[imajin-plugin] Duplicate top-level identity fields: did; the agents map wins"];
+    deps.probe.mockImplementation(async (params) => params.check === "config"
+      ? { ...pass("configured"), warnings } : original(params));
+    const report = await runVerify(options, deps);
+    expect(report.ok).toBe(true);
+    expect(report.checks[3]).toMatchObject({ status: "PASS", warnings });
+  });
   it("passes only when every real-path adapter passes, in stable order", async () => {
     const deps = fixture();
     const report = await runVerify(options, deps);

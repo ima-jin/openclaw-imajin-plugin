@@ -14,6 +14,7 @@ export interface CheckResult {
   name: VerifyName;
   status: "PASS" | "FAIL";
   reason: string;
+  warnings?: string[];
   evidence?: Record<string, unknown>;
 }
 const TURN_SECONDS = 120;
@@ -42,7 +43,7 @@ export function pass(reason: string, evidence?: Record<string, unknown>) {
 export function fail(reason: string, evidence?: Record<string, unknown>) {
   return { status: "FAIL" as const, reason, ...(evidence ? { evidence } : {}) };
 }
-export type Verdict = ReturnType<typeof pass> | ReturnType<typeof fail>;
+export type Verdict = (ReturnType<typeof pass> | ReturnType<typeof fail>) & Pick<CheckResult, "warnings">;
 
 /** Never return raw subprocess, credential, journal, model or transport text. */
 export async function runVerify(options: VerifyOptions, deps: VerifyDeps): Promise<VerifyReport> {

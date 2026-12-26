@@ -12,6 +12,7 @@ import { PluginServiceRuntime } from "./plugin-service-runtime.js";
 
 export interface VerifyRuntimeDeps {
   api: any;
+  configWarnings?: string[];
   artifact?: LoadedArtifact | Promise<LoadedArtifact | undefined>;
   getConfig(): any;
   getIdentity(id: string): AgentIdentity | undefined;
@@ -167,9 +168,16 @@ export function createVerifyRuntime(deps: VerifyRuntimeDeps) {
         : fail("not automatable: loaded entry evidence unavailable");
     }
     const identity = deps.getIdentity(agentId);
-    if (!identity) return fail("Selected agent identity unresolved; no fallback identity");
-    return Object.hasOwn(probes, input.check)
-      ? probes[input.check](agentId, identity, deps.getConfig(), input) : fail("Unknown verification check");
+    let verdict: Verdict;
+    if (!identity) {
+      verdict = fail("Selected agent identity unresolved; no fallback identity");
+    } else if (Object.hasOwn(probes, input.check)) {
+      verdict = await probes[input.check](agentId, identity, deps.getConfig(), input);
+    } else {
+      verdict = fail("Unknown verification check");
+    }
+    return input.check === "config" && deps.configWarnings?.length
+      ? { ...verdict, warnings: [...deps.configWarnings] } : verdict;
   };
 }
 

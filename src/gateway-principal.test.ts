@@ -713,8 +713,12 @@ describe("map-mode gateway principal (#139)", () => {
       expect(bridgeStart).not.toHaveBeenCalled();
       expect(mocks.loopback).not.toHaveBeenCalled();
       expect(registration.getGatewayIdentity()).toBeUndefined();
-      expect(console.warn).toHaveBeenCalledTimes(1);
-      expect(console.warn).toHaveBeenCalledWith("[imajin-plugin] missing or unresolvable gatewayAgent; approvals and session commands disabled");
+      expect(vi.mocked(console.warn).mock.calls).toEqual([
+        ["[imajin-plugin] Duplicate top-level identity fields: did, keypairPath; "
+          + "the agents map wins; top-level identity fields are ignored for runtime authority. "
+          + "Configure per-agent settings under agents.<id>."],
+        ["[imajin-plugin] missing or unresolvable gatewayAgent; approvals and session commands disabled"],
+      ]);
       for (const socket of mocks.sockets) {
         socket.frame?.(await command("session.approve", { approvalId: "native" }));
         expect(socket.send).not.toHaveBeenCalled();
