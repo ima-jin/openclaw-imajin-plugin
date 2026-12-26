@@ -7,7 +7,7 @@ import type { ImajinCatalogProposalState } from "./sources/imajin-catalog.js";
 export const APPROVALS_STATE_FILENAME = "approvals-bridge-state.json";
 
 export interface StoredApprovalProposal {
-  requester?: ApprovalSourceRequest["requester"];
+  requester?: NonNullable<ApprovalSourceRequest["requester"]>;
   signerDid?: string;
   actAs?: string;
   sourceId: string;

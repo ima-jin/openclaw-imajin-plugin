@@ -181,7 +181,7 @@ export function registerGatewayFeatures(
     inventory?: SessionInventory;
     imajinCatalog?: NonNullable<StartGatewayApprovalsBridgeDeps["imajinCatalog"]>;
     connectionSendSource?: ApprovalSource;
-    getRequesterIdentity?: StartGatewayApprovalsBridgeDeps["getRequesterIdentity"];
+    getRequesterIdentity?: NonNullable<StartGatewayApprovalsBridgeDeps["getRequesterIdentity"]>;
     approvalLoopTracker?: ApprovalLoopTracker;
   } = {},
 ): { approvalBridge?: ApprovalBridge; handleFrame: (frame: unknown) => boolean } {

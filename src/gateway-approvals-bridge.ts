@@ -1171,30 +1171,40 @@ export class GatewayApprovalsBridge {
       === canonicalize([b?.agentId ?? null, b?.sessionKey ?? null]);
   }
 
+  private resolveRequesterIdentity(
+    getRequester: NonNullable<GatewayApprovalsBridgeConfig["getRequester"]>,
+    request: Pick<ApprovalSourceRequest, "requester" | "owner">,
+    expectedDid?: string,
+    expectedActAs?: string,
+  ): ApprovalRequester {
+    const context = request.requester;
+    const agentId = context && approvalRequesterAgentId(context);
+    if (!agentId) throw new Error("Approval requester identity unavailable");
+    if (request.owner?.sessionKey && request.owner.sessionKey !== context!.sessionKey) {
+      throw new Error("Approval requester ownership conflict");
+    }
+    const identity = getRequester(agentId);
+    if (!identity || (expectedDid && (identity.signer.did !== expectedDid || identity.actAs !== expectedActAs))) {
+      throw new Error("Approval requester identity unavailable");
+    }
+    identity.assertCurrent?.();
+    return identity;
+  }
+
   private requestAuthority(
     sourceId: string,
     request: Pick<ApprovalSourceRequest, "requester" | "owner">,
     expectedDid?: string,
     expectedActAs?: string,
   ): { signer: MessageSigner; kernel: KernelNotifyClient; actAs?: string;
-    assertCurrent?: () => void; publishBinding?: ApprovalRequesterIdentity["publishApprovalBinding"] } {
+    assertCurrent?: () => void; publishBinding?: NonNullable<ApprovalRequesterIdentity["publishApprovalBinding"]> } {
     const getRequester = this.config.getRequester;
     if (getRequester) {
       // A reset owner is the command's target, not its operator originator.
       const administration = ["system-agent", "imajin-catalog", "session-reset"].includes(sourceId)
         && request.requester === undefined && (sourceId === "session-reset" || !request.owner);
       if (!administration) {
-        const context = request.requester;
-        const agentId = context && approvalRequesterAgentId(context);
-        if (!agentId) throw new Error("Approval requester identity unavailable");
-        if (request.owner?.sessionKey && request.owner.sessionKey !== context!.sessionKey) {
-          throw new Error("Approval requester ownership conflict");
-        }
-        const identity = getRequester(agentId);
-        if (!identity || (expectedDid && (identity.signer.did !== expectedDid || identity.actAs !== expectedActAs))) {
-          throw new Error("Approval requester identity unavailable");
-        }
-        identity.assertCurrent?.();
+        const identity = this.resolveRequesterIdentity(getRequester, request, expectedDid, expectedActAs);
         return {
           signer: { did: identity.signer.did, signer: identity.signer },
           kernel: identity.kernel, actAs: identity.actAs, assertCurrent: identity.assertCurrent,

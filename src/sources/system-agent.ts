@@ -50,7 +50,7 @@ export type GatewayApprovalStatus = "pending" | "allowed" | "denied" | "expired"
 
 /** Current-state projection synthesized from the runtime-visible pending list. */
 export interface GatewayApprovalSnapshot {
-  requester?: ApprovalSourceRequest["requester"];
+  requester?: NonNullable<ApprovalSourceRequest["requester"]>;
   status: GatewayApprovalStatus;
   expiresAtMs?: number;
   presentation?: { proposalHash?: string; [key: string]: unknown };
