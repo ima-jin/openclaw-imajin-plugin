@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createControllerLookup, CONTROLLER_LOOKUP_TIMEOUT_MS } from "./agent-controllers.js";
+import { createControllerLookup, createControllerStatusLookup, CONTROLLER_LOOKUP_TIMEOUT_MS } from "./agent-controllers.js";
 import { ImajinClient } from "./client.js";
 
 const AGENT = "did:imajin:agent";
@@ -16,6 +16,18 @@ function response(body: unknown, status = 200) {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("live agent controllers", () => {
+  it("distinguishes a verified non-controller from an unavailable lookup for chat routing", async () => {
+    const f = fixture();
+    const lookup = createControllerStatusLookup(f.client, f.warn);
+    f.client.requestRaw.mockResolvedValueOnce(response({ controller: false, via: null }))
+      .mockResolvedValueOnce(response({}, 500))
+      .mockResolvedValueOnce(response({ controller: "true" }))
+      .mockRejectedValueOnce(new Error("private transport detail"));
+    expect(await lookup(AGENT, HUMAN)).toBe(false);
+    expect(await lookup(AGENT, HUMAN)).toBeUndefined();
+    expect(await lookup(AGENT, HUMAN)).toBeUndefined();
+    expect(await lookup(AGENT, HUMAN)).toBeUndefined();
+  });
   it.each(["owner", "employee", "org_owner", "org_admin", "runtime_operate"])("accepts the kernel's %s controller", async (via) => {
     const f = fixture();
     f.client.requestRaw.mockResolvedValue(response({ controller: true, via }));

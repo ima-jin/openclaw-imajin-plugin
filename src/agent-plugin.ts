@@ -1,6 +1,6 @@
 import { ImajinChat } from "./chat.js";
 import { createChatWakeHandler } from "./chat-wake.js";
-import { createControllerLookup } from "./agent-controllers.js";
+import { createControllerStatusLookup } from "./agent-controllers.js";
 import { createConnectionRequestService } from "./connection-requests.js";
 import { AgentIdentities, AGENT_TOOL_NAMES, agentNotifications, resolveAgentSigner, type AgentIdentityConfig, type AgentIdentity } from "./agent-identities.js";
 import { registerGatewayFeatures, type ApprovalBridgeSettings, type SessionCommandsSettings } from "./gateway-features.js";
@@ -268,7 +268,7 @@ export function registerAgentPlugin(api: any, config: {
         agentId, agentDid: identity.config.did, actingDid: identity.config.actAs,
         withPromptingMessage: (messageId, dispatch, sessionKey) =>
           runtime.inferenceTurns.withMessage(agentId, messageId, dispatch, sessionKey),
-        isController: createControllerLookup(identity.client),
+        isController: createControllerStatusLookup(identity.client),
         senderType: createPeerSenderLookup(identity.client),
         chat: new ImajinChat(identity.client, identity.config.did),
         sendFrame: (frame) => ws.send(frame),

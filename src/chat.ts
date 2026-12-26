@@ -12,6 +12,8 @@ export interface ChatMessage {
   id: string;
   conversationDid: string;
   fromDid: string;
+  /** Kernel-persisted sender kind, never a notification or local config claim. */
+  senderSubtype?: string | null;
   /** Bot that composed under delegation; absent/null means authored directly. */
   composedBy?: string | null;
   content: { type: string; text: string } | string;

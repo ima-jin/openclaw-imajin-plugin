@@ -27,6 +27,15 @@ export function createControllerLookup(
   client: Pick<ImajinClient, "requestRaw">,
   warn: (message: string) => void = console.warn,
 ) {
+  const lookup = createControllerStatusLookup(client, warn);
+  return async (agentDid: string, did: string): Promise<boolean> => await lookup(agentDid, did) === true;
+}
+
+/** undefined distinguishes unavailable authority from a verified non-controller. */
+export function createControllerStatusLookup(
+  client: Pick<ImajinClient, "requestRaw">,
+  warn: (message: string) => void = console.warn,
+) {
   const warned = new Set<FailureReason | "unknown_via">();
   function warnOnce(reason: FailureReason | "unknown_via"): void {
     if (!warned.has(reason)) {
@@ -36,12 +45,12 @@ export function createControllerLookup(
         : `[imajin-chat] controller lookup denied: ${reason}`);
     }
   }
-  function deny(reason: FailureReason): false {
+  function deny(reason: FailureReason): false | undefined {
     warnOnce(reason);
-    return false;
+    return reason === "not_controller" ? false : undefined;
   }
 
-  return async (agentDid: string, did: string): Promise<boolean> => {
+  return async (agentDid: string, did: string): Promise<boolean | undefined> => {
     if (!validateDid(agentDid) || !validateDid(did)) return deny("invalid_did");
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
