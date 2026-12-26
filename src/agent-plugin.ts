@@ -45,6 +45,7 @@ import type { LoadedArtifact } from "./verify-artifact.js";
 import { createConnectionSendApprovals } from "./connection-send.js";
 import { pluginStartupLine } from "./version.js";
 import { liveGrants } from "./whoami-tool.js";
+import type { ApprovalLoopTracker } from "./approval-loop-blocker.js";
 
 interface AgentToolContext extends CardContext {
   runId?: string;
@@ -224,7 +225,9 @@ export function registerAgentPlugin(api: any, config: {
       let horizon: ReturnType<typeof registerGatewayPublishing>;
       if (agentId === config.gatewayAgent) {
         gatewayIdentity = { ...identity, agentId, ws };
-        horizon = registerGatewayPublishing(getGatewayIdentity()!, { ...config, nodeUrl: config.nodeUrl! }, agentLifecycle, agentOn);
+        let approvalLoopTracker: ApprovalLoopTracker | undefined;
+        horizon = registerGatewayPublishing(getGatewayIdentity()!, { ...config, nodeUrl: config.nodeUrl! }, agentLifecycle, agentOn,
+          (tracker) => { approvalLoopTracker = tracker; });
         gatewayFeatures = registerGatewayFeatures(api, {
           nodeUrl: config.nodeUrl!,
           did: identity.config.did, actAs: identity.config.actAs, signer: identity.signer,
@@ -233,6 +236,7 @@ export function registerAgentPlugin(api: any, config: {
           sessionCommands: config.sessionCommands,
         }, identity.client, ws, agentLifecycle, {
           connectionSendSource: connectionSends.source,
+          approvalLoopTracker,
           getRequesterIdentity: (requesterId) => {
             if (!lifecycle.active || !agentLifecycle.active) return undefined;
             const requester = identities.get(requesterId);

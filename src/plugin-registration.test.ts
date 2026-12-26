@@ -428,7 +428,7 @@ describe("process-wide plugin registration (#86)", () => {
     expect(JSON.parse(publish.mock.calls[0][1].body)).toMatchObject({
       scope: "operator.approval.requested", data: { proposalId: "proposal" },
     });
-    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(8)); // No global loop tracker in map mode.
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(10)); // Includes one loop sweep and one native expiry, never stacked.
     registrations[2].ws.stop();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -579,7 +579,7 @@ describe("process-wide plugin registration (#86)", () => {
     await start();
     await ready();
     expect(publish).toHaveBeenCalledOnce();
-    expect(vi.getTimerCount()).toBe(8); // Map runtime, discovery, helpers, pollers, entitlement and usage.
+    expect(vi.getTimerCount()).toBe(10); // Also restores one approval-loop sweep and one native expiry.
     replacement.emit(record);
     await vi.advanceTimersByTimeAsync(1);
     expect(publish).toHaveBeenCalledOnce();

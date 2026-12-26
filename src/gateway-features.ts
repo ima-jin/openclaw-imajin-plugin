@@ -13,6 +13,7 @@ import { ApprovalExecutionRegistry } from "./approval-execution.js";
 import type { RegistrationLifecycle } from "./registration-lifecycle.js";
 import { createSessionResetApprovals, executeApprovedSessionReset, type SessionResetApprovals } from "./session-reset-approval.js";
 import type { ApprovalSource } from "./sources/types.js";
+import type { ApprovalLoopTracker } from "./approval-loop-blocker.js";
 
 /** `plugins.entries.imajin.config.approvalBridge` (openclaw.json, #1816). */
 export interface ApprovalBridgeSettings {
@@ -181,6 +182,7 @@ export function registerGatewayFeatures(
     imajinCatalog?: NonNullable<StartGatewayApprovalsBridgeDeps["imajinCatalog"]>;
     connectionSendSource?: ApprovalSource;
     getRequesterIdentity?: StartGatewayApprovalsBridgeDeps["getRequesterIdentity"];
+    approvalLoopTracker?: ApprovalLoopTracker;
   } = {},
 ): { approvalBridge?: ApprovalBridge; handleFrame: (frame: unknown) => boolean } {
   const { loopLifecycle, inventory, imajinCatalog } = options;
@@ -244,7 +246,7 @@ export function registerGatewayFeatures(
     stateDir: config.wsNotifications?.stateDir,
     directSend: config.wsNotifications?.directSend,
     // #64: a pending approval blocks its owning loop on the loops rail.
-    loopTracker: loopLifecycle?.tracker,
+    loopTracker: options.approvalLoopTracker ?? loopLifecycle?.tracker,
     executionRegistry: approvalExecutions,
     publishApprovalBinding: (attestation) => {
       wsService.send({ type: "loop.approval.bound", attestation });

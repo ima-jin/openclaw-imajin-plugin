@@ -258,6 +258,51 @@ describe("map-mode gateway principal (#139)", () => {
     expect(exec.stop).toHaveBeenCalledOnce();
   });
 
+  it.each(["main", "tenant"])("binds a live %s approval only when an existing tracker proves ownership", async (agentId) => {
+    const record = {
+      id: "bound-exec", createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000,
+      request: { command: "test", agentId, sessionKey: `agent:${agentId}:main` },
+    };
+    let pending = false;
+    const exec = {
+      start: vi.fn(async () => {}), stop: vi.fn(),
+      client: {
+        list: vi.fn(async () => pending ? [record] : []), resolve: vi.fn(async () => ({ applied: true })),
+        onRequested: vi.fn(), onFinished: vi.fn(),
+      },
+    };
+    mocks.exec.mockResolvedValue(exec);
+    const registration = register({
+      approvals: { enabled: true, operatorDid: "did:imajin:operator", sources: ["gateway-exec"] },
+      attestation: { enabled: false },
+    });
+    await registration.start();
+    await vi.waitFor(() => expect(exec.client.onRequested).toHaveBeenCalled());
+    await registration.emit("session_start", { sessionId: "main-native" }, { agentId: "main", sessionKey: "agent:main:main" });
+    // Tenant publishing remains intentionally disabled under #154's ruling.
+    await registration.emit("session_start", { sessionId: "tenant-native" }, { agentId: "tenant", sessionKey: "agent:tenant:main" });
+    pending = true;
+    exec.client.onRequested.mock.calls[0][0](record);
+    await vi.waitFor(() => expect(wire.some(row => row.body?.scope === "operator.approval.requested")).toBe(true));
+    if (agentId === "main") {
+      await vi.waitFor(() => expect(mocks.sockets[0].send).toHaveBeenCalledOnce());
+      const { type, attestation } = mocks.sockets[0].send.mock.calls[0][0];
+      expect(type).toBe("loop.approval.bound");
+      expect(attestation.payload).toMatchObject({
+        agentDid: main.did, loopId: deriveLoopId(main.did, "openclaw.session", "main-native"),
+        approvalId: record.id,
+      });
+      expect(await verifyMessage(attestation, main.publicKey)).toBe(true);
+      await mocks.sockets[0].connected?.();
+      expect(mocks.sockets[0].send).toHaveBeenCalledTimes(2);
+    } else {
+      await mocks.sockets[0].connected?.();
+      expect(mocks.sockets[0].send).not.toHaveBeenCalled();
+    }
+    expect(mocks.sockets[1].send).not.toHaveBeenCalled();
+    await registration.stop();
+  });
+
   function register(overrides: Record<string, unknown> = {}) {
     const services: any[] = [];
     const hooks = new Map<string, Array<(...args: any[]) => unknown>>();

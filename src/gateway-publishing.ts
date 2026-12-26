@@ -7,6 +7,7 @@ import { createTurnUsageAttestationHandler, type TurnUsageAttestationConfig } fr
 import type { RegistrationLifecycle } from "./registration-lifecycle.js";
 import type { RuntimeHookRegister } from "./plugin-service-runtime.js";
 import { registerGatewayUsage } from "./gateway-usage.js";
+import type { ApprovalLoopTracker } from "./approval-loop-blocker.js";
 
 interface PublishingConfig {
   nodeUrl: string;
@@ -60,6 +61,7 @@ export function registerGatewayPublishing(
   config: PublishingConfig,
   lifecycle: RegistrationLifecycle,
   on: RuntimeHookRegister,
+  onLoopTracker?: (tracker: ApprovalLoopTracker | undefined) => void,
 ) {
   const { agentId, signer, client } = identity;
   const { did, actAs } = identity.config;
@@ -71,6 +73,7 @@ export function registerGatewayPublishing(
       return scoped ? handler(scoped.event, scoped.ctx) : undefined;
     }, options),
   }, { nodeUrl: config.nodeUrl, did, actAs, signer, client, signal: lifecycle.signal, config: config.loops });
+  onLoopTracker?.(loops?.tracker);
 
   registerGatewayUsage({
     agentId, nodeUrl: config.nodeUrl, signer, principal: actAs,

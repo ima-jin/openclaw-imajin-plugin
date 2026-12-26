@@ -8,7 +8,7 @@ import { approvalRequesterAgentId, type ApprovalRequester, type ApprovalRequeste
 import { ApprovalExecutionRegistry, type ApprovalLoopBinding } from "./approval-execution.js";
 import { ApprovalsStateStore } from "./approvals-state.js";
 import { ApprovalsCursorStore, APPROVAL_DECIDED_EVENT_TYPE } from "./approvals-catchup.js";
-import { GatewayApprovalsBridge, type KernelApprovalRequestedPayload, type KernelBusEventFrame } from "./gateway-approvals-bridge.js";
+import { GatewayApprovalsBridge, KernelNotifyError, type KernelApprovalRequestedPayload, type KernelBusEventFrame } from "./gateway-approvals-bridge.js";
 import { createGatewayExecSource, type GatewayExecApprovalRecord } from "./sources/gateway-exec.js";
 import type { ApprovalSource } from "./sources/types.js";
 
@@ -151,6 +151,26 @@ describe("gateway-wide approval requester attribution", () => {
     expect(f.tenant.publishApprovalBinding).not.toHaveBeenCalled();
     expect(f.main.publishApprovalBinding).not.toHaveBeenCalled();
     expect(f.registry.getBinding(f.record.id)).toBeUndefined();
+  });
+
+  it("rejects a local loop owner that conflicts with trusted requester context", async () => {
+    const f = setup();
+    const [request] = await f.source.list();
+    vi.spyOn(f.source, "list").mockResolvedValue([{ ...request, owner: { sessionKey: "agent:main:main" } }]);
+    await f.bridge.reconcile();
+    expect(f.tenant.signer.signChallenge).not.toHaveBeenCalled();
+    expect(f.main.signer.signChallenge).not.toHaveBeenCalled();
+    expect(f.client.resolve.mock.calls).toEqual([[f.record.id, "deny"]]);
+  });
+
+  it("never retries tenant notification rejection with gateway credentials", async () => {
+    const f = setup();
+    f.tenant.kernel.publishApprovalRequested.mockRejectedValue(new KernelNotifyError(403, "unavailable"));
+    await f.bridge.reconcile();
+    expect(f.tenant.kernel.publishApprovalRequested).toHaveBeenCalledOnce();
+    expect(f.main.kernel.publishApprovalRequested).not.toHaveBeenCalled();
+    expect(f.main.signer.signChallenge).not.toHaveBeenCalled();
+    expect(f.client.resolve.mock.calls).toEqual([[f.record.id, "deny"]]);
   });
 
   it.each(["system-agent", "imajin-catalog", "session-reset"])("keeps genuine %s administration on the gateway", async (sourceId) => {
