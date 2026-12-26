@@ -638,7 +638,8 @@ export function createWarpTool(client: ImajinClient, config: WarpToolConfig = {}
       "Dispatch and control Warp cloud agents through the Imajin kernel (#1428, #1639). " +
       "Attribution follows the acting principal's sealed Warp key (run stamped {username}-jin), " +
       "never the human. Actions: " +
-      "dispatch (fire a cloud agent with a prompt; optional skillSpec 'owner/repo:skill' and " +
+      "dispatch (fire a cloud agent with a prompt; optional host selects an exact self-hosted worker " +
+      "with no default or hosted fallback; optional skillSpec 'owner/repo:skill' and " +
       "mcpServers map to compose skills + scoped MCP servers; optional conversationId to continue " +
       "an existing conversation and parentRunId for an orchestration hierarchy (#1939)), " +
       "get_run (read a run's lifecycle state + session link by runId; optional compact), " +
@@ -710,6 +711,12 @@ export function createWarpTool(client: ImajinClient, config: WarpToolConfig = {}
         environmentId: {
           type: "string" as const,
           description: "Optional Warp cloud environment UID to run in (for dispatch)",
+        },
+        host: {
+          type: "string" as const,
+          description:
+            "Optional exact self-hosted worker ID (for dispatch), forwarded unchanged. " +
+            "The kernel refuses unknown/foreign workers with 403; no retry or hosted fallback.",
         },
         conversationId: {
           type: "string" as const,
@@ -824,6 +831,7 @@ export function createWarpTool(client: ImajinClient, config: WarpToolConfig = {}
         modelId?: string;
         basePrompt?: string;
         environmentId?: string;
+        host?: string;
         conversationId?: string;
         parentRunId?: string;
         skillSpec?: string;
@@ -860,6 +868,7 @@ export function createWarpTool(client: ImajinClient, config: WarpToolConfig = {}
                 ...(params.environmentId === undefined
                   ? {}
                   : { environmentId: params.environmentId }),
+                ...(params.host === undefined ? {} : { host: params.host }),
                 ...(params.conversationId === undefined
                   ? {}
                   : { conversationId: params.conversationId }),

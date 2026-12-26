@@ -642,6 +642,24 @@ release containing imajin-ai PR #3253 and the plugin release containing this
 tool: Artifact-Jin calls it from its own Telegram session. No release version
 is assigned by this feature PR.
 
+### Warp self-hosted worker dispatch (#257)
+
+Call `imajin_warp` with `{ "action": "dispatch", "prompt": "Run the tests",
+"host": "imajin-ml" }` to select an exact self-hosted worker ID. `host` is an
+optional string forwarded unchanged to `POST /warp/api/dispatch`: no trimming,
+default, or field at all when omitted. Omitting it preserves the existing
+request body byte-for-byte. `environmentId` remains an independent parameter.
+
+The kernel validates the worker for the acting principal and maps `host` to
+Warp's `config.worker_host`. `get_run` and `list_runs` preserve the kernel's
+top-level `host` in both full and `compact: true` output, in text and structured
+`details`; older runs may omit it or return `null`.
+
+Unknown or foreign workers return a clear tool error retaining the kernel's
+403 status and message. Other 4xx errors are also surfaced unchanged, with no
+retry, authority switch, or fallback to Warp-hosted execution. Worker
+registration and authorization remain kernel-owned (imajin-ai PR #3692).
+
 ### Warp environment discovery (#131)
 
 Use `imajin_warp action:list_environments` to read all environments visible to
