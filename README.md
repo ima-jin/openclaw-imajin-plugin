@@ -6,6 +6,7 @@ Licensed under [Apache-2.0](LICENSE).
 
 OpenClaw plugin for [Imajin](https://imajin.ai), the trust layer for AI agents.
 Imajin is in alpha.
+<!-- #245: document map-mode identity precedence and duplicate-field warnings. -->
 
 ## Remote OAuth MCP tools (#270)
 
