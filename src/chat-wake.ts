@@ -5,6 +5,7 @@
  * Agent senders must retain peer limits even when they are controllers.
  */
 import { join } from "node:path";
+import { AsyncResource } from "node:async_hooks";
 import { dmDid, type ChatMessage, type ImajinChat } from "./chat.js";
 import { validateDid } from "./client.js";
 import { NotificationDedupStore } from "./notification-state-store.js";
@@ -13,6 +14,25 @@ import type { NotificationFrame } from "./ws-service.js";
 import { PeerBudgets, PeerToolGate, PEER_PAUSE_NOTE, peerSessionKey, peerSettings, untrustedPeerText } from "./peer-boundaries.js";
 import { hydratePeerHistory } from "./peer-history.js";
 import { isHumanSenderSubtype } from "./peer-sender.js";
+import type { ChatDeliveryFailure } from "./chat-delivery-failure.js";
+
+// Like core's shared/detached-async-context.ts, capture the module-load root,
+// never the service-start/socket callback's short-lived gateway admission.
+const inboundRootKey = Symbol.for("imajin.chat.inboundRoot");
+const inboundState = globalThis as typeof globalThis & { [inboundRootKey]?: AsyncResource };
+const inboundRoot = inboundState[inboundRootKey] ??= new AsyncResource("imajin.chat-inbound");
+export const CHAT_DRAIN_RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
+
+function isGatewayDraining(error: unknown): boolean {
+  // The optional host can load another copy of the error class.
+  return error instanceof Error && error.name === "GatewayDrainingError";
+}
+
+class DispatchFailure extends Error {
+  constructor(readonly attempts: number, readonly draining: boolean) {
+    super("DM dispatch did not complete");
+  }
+}
 
 interface ReplyPayload { text?: string; mediaUrl?: string; mediaUrls?: string[] }
 interface DispatchParams {
@@ -67,6 +87,7 @@ export function createChatWakeHandler(
     senderType: (did: string) => Promise<"agent" | "human">;
     chat: Pick<ImajinChat, "getMessages" | "sendMessage">;
     sendFrame: (frame: unknown) => void;
+    reportFailure: (failure: ChatDeliveryFailure) => Promise<void>;
     withPromptingMessage?: (messageId: string, dispatch: () => Promise<unknown>, sessionKey: string) => Promise<unknown>;
   },
 ) {
@@ -80,6 +101,7 @@ export function createChatWakeHandler(
   const limits = peerSettings(config.peer);
   let disposed = false;
   let queue = Promise.resolve();
+  let cancelRetry: (() => void) | undefined;
   let admitted: InboundAddress | undefined;
   const peerGate = new PeerToolGate(deps.agentId, async (turn, text) => {
     if (disposed) return;
@@ -117,14 +139,17 @@ export function createChatWakeHandler(
     });
   }
 
-  async function admitPeer(message: ChatMessage, address: DmAddress, current: Record<string, unknown>): Promise<boolean> {
+  function assertPeerPrefix(current: Record<string, unknown>, key: string) {
     const hooks = current.hooks as { allowedSessionKeyPrefixes?: unknown } | undefined;
     const prefixes = hooks?.allowedSessionKeyPrefixes;
-    const key = peerSessionKey(deps.agentId, address.conversation);
     if (!Array.isArray(prefixes) || !prefixes.some((prefix) =>
       typeof prefix === "string" && prefix.length > 0 && key.startsWith(prefix))) {
       throw new Error("Peer session prefix not admitted by hooks configuration");
     }
+  }
+
+  async function admitPeer(message: ChatMessage, address: DmAddress, current: Record<string, unknown>): Promise<boolean> {
+    assertPeerPrefix(current, peerSessionKey(deps.agentId, address.conversation));
     const result = await budgets.admit(address.conversation);
     if (result === "allow") return true;
     console.info("[imajin-chat] peer wake dropped: conversation exchange cap");
@@ -162,17 +187,43 @@ export function createChatWakeHandler(
     if (disposed) throw new Error("DM adapter retired");
     const incoming = peer ? untrustedPeerText(author, textOf(message)!) : textOf(message)!;
     const text = history ? `${incoming}\n\n${history}` : incoming;
-    return { peer, author, selectedKey, text, commandAuthorized, current };
+    return { peer, author, selectedKey, text, commandAuthorized };
   }
 
   async function dispatch(message: ChatMessage, address: DmAddress) {
+    // Charge admission/history once, not once per failed gateway admission.
+    const turn = await prepareTurn(message, address);
+    if (!turn) return;
+    for (let attempt = 0; ; attempt++) {
+      if (disposed) throw new Error("DM adapter retired");
+      try {
+        await dispatchAttempt(message, address, turn, attempt + 1);
+        return;
+      } catch (error) {
+        if (!(error instanceof DispatchFailure) || !error.draining ||
+            attempt >= CHAT_DRAIN_RETRY_DELAYS_MS.length || disposed) throw error;
+        await new Promise<void>((resolve) => {
+          const finish = () => { clearTimeout(timer); cancelRetry = undefined; resolve(); };
+          const timer = setTimeout(finish, CHAT_DRAIN_RETRY_DELAYS_MS[attempt]);
+          cancelRetry = finish;
+        });
+      }
+    }
+  }
+
+  async function dispatchAttempt(
+    message: ChatMessage, address: DmAddress,
+    turn: NonNullable<Awaited<ReturnType<typeof prepareTurn>>>, attempts: number,
+  ) {
+    // Resolve after all async preparation, and again on every retry. A reload
+    // may replace the facade while membership/history is being read.
     const reply = api.runtime?.channel?.reply;
     if (!reply?.finalizeInboundContext || !reply.dispatchReplyWithBufferedBlockDispatcher) {
       throw new Error("OpenClaw inbound reply runtime unavailable");
     }
-    const turn = await prepareTurn(message, address);
-    if (!turn) return;
-    const { peer, author, selectedKey, text, commandAuthorized, current } = turn;
+    const { peer, author, selectedKey, text, commandAuthorized } = turn;
+    const current = api.runtime?.config?.current?.() ?? api.config ?? {};
+    if (peer) assertPeerPrefix(current, selectedKey);
     const ctx = reply.finalizeInboundContext({
       Body: text, BodyForAgent: text, RawBody: text,
       CommandBody: peer ? "" : text, BodyForCommands: peer ? "" : text,
@@ -186,6 +237,7 @@ export function createChatWakeHandler(
     });
     admitted = { channelId: "imajin", sessionKey: selectedKey, senderId: message.fromDid, messageId: message.id };
     let deliveryFailed = false;
+    let deliveryStarted = false;
     try {
       if (peer) peerGate.bind(address.conversation, address.sender, message.id);
       // Core resetByType only accepts direct/group/thread, not arbitrary
@@ -199,16 +251,23 @@ export function createChatWakeHandler(
       const invoke = () => reply.dispatchReplyWithBufferedBlockDispatcher({
         ctx, cfg,
         dispatcherOptions: {
-          deliver: (payload, info) => deliver(message, address, payload, info),
+          deliver: (payload, info) => {
+            deliveryStarted = true;
+            return deliver(message, address, payload, info);
+          },
           onError() { deliveryFailed = true; },
         },
       });
       await (deps.withPromptingMessage ? deps.withPromptingMessage(message.id, invoke, selectedKey) : invoke());
+    } catch (error) {
+      // Never replay a partially delivered turn, a delivery callback failure,
+      // or an arbitrary model/tool failure whose effects may already exist.
+      throw new DispatchFailure(attempts, !deliveryStarted && !deliveryFailed && isGatewayDraining(error));
     } finally {
       admitted = undefined;
       if (peer) peerGate.release(selectedKey);
     }
-    if (disposed || deliveryFailed) throw new Error("DM dispatch did not complete");
+    if (disposed || deliveryFailed) throw new DispatchFailure(attempts, false);
   }
 
   async function process(frame: NotificationFrame) {
@@ -240,10 +299,26 @@ export function createChatWakeHandler(
         ctx[key as keyof InboundAddress] === value);
     },
     handle(frame: NotificationFrame): Promise<void> {
-      const next = queue.then(() => process(frame));
-      queue = next.catch(() => { console.warn("[imajin-chat] DM delivery unavailable"); });
+      // Socket callbacks inherit service startup's async-local root. Merely
+      // rereading the dispatch function or using setTimeout retains that root.
+      const next = inboundRoot.runInAsyncScope(() => queue.then(() => process(frame)));
+      queue = next.catch(async (error: unknown) => {
+        if (disposed) return; // Reconnect redrives the still-unacked frame.
+        console.warn("[imajin-chat] DM delivery unavailable");
+        const address = notificationAddress(frame, deps.agentDid);
+        if (!address) return;
+        try {
+          await deps.reportFailure({
+            notificationId: frame.id, conversationDid: address.conversation,
+            attempts: error instanceof DispatchFailure ? error.attempts : 1,
+            reason: error instanceof DispatchFailure && error.draining ? "gateway_draining" : "delivery_unavailable",
+          });
+        } catch {
+          console.error("[imajin-chat] delivery failure signal unavailable; notification remains unacked");
+        }
+      });
       return queue;
     },
-    dispose() { disposed = true; admitted = undefined; peerGate.dispose(); },
+    dispose() { disposed = true; cancelRetry?.(); admitted = undefined; peerGate.dispose(); },
   };
 }

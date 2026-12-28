@@ -315,6 +315,27 @@ be admitted). Remove any `commandOwnerDid` setting from the superseded preview;
 it is not read or used as authority. Keep ryan-artifact-jin's `actAs` pointed
 at the Artifact org; command permission is decided live by the kernel.
 
+### DM delivery recovery
+
+Inbound DM work runs outside the socket's retired gateway startup admission
+context. The reply runtime is acquired after message/history preparation and
+again on each retry, including after a reload. A `GatewayDrainingError` thrown
+before any reply delivery/error callback activity retries after **1, 2, then 4
+seconds** (four attempts total); peer admission and history are prepared once
+for that retry sequence. Other failures and partially delivered turns are not
+automatically replayed.
+
+Only successful dispatch is deduped and acknowledged. Exhausted/other failures
+remain unacked for the kernel's reconnect replay and publish a signed
+`loop.blocked` event on the existing `/api/loops` rail, with `blockedOnYou: true`,
+the agent, notification/conversation identifiers, attempt count and a fixed
+recovery summary. No message text or raw error is included. Publishing uses
+the affected agent's sealed signer and configured acting principal; an acting
+principal requires its existing `loops:publish` delegation. A refused/unavailable
+failure-event transport is logged separately and still does not ack the DM.
+Operators should restore gateway health, then reconnect to redrive unacked
+notifications. Disposing the adapter cancels its pending retry.
+
 ### Peer-agent boundaries
 
 Agent-subtype senders, **including controllers**, run in

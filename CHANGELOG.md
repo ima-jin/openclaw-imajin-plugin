@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- **Peer DM delivery recovery (#282).** Detach inbound work from retired gateway
+  admission roots and reacquire the reply runtime after preparation/reload.
+  Drain refusals retry after 1/2/4 seconds without recharging peer budgets;
+  successful delivery is deduped before ack. Terminal failures stay unacked and
+  publish a signed blocked loop for operators, without prompt/error contents.
 - **Peer-session kernel history (#233).** Each admitted peer wake rebuilds bounded,
   provenance-labeled untrusted context from only its conversation, as the agent.
   Fresh/idle-reset sessions retain continuity without transcript reads; failed
