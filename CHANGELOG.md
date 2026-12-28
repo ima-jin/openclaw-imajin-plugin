@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Peer DM drain/restart delivery recovery is being tracked in #282.
 - **Peer-session kernel history (#233).** Each admitted peer wake rebuilds bounded,
   provenance-labeled untrusted context from only its conversation, as the agent.
   Fresh/idle-reset sessions retain continuity without transcript reads; failed
