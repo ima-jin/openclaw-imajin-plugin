@@ -1,5 +1,6 @@
 import { ImajinChat } from "./chat.js";
 import { createChatWakeHandler } from "./chat-wake.js";
+import { createChatDeliveryFailureReporter } from "./chat-delivery-failure.js";
 import { createControllerStatusLookup } from "./agent-controllers.js";
 import { createConnectionRequestService } from "./connection-requests.js";
 import { AgentIdentities, AGENT_TOOL_NAMES, agentNotifications, resolveAgentSigner, type AgentIdentityConfig, type AgentIdentity } from "./agent-identities.js";
@@ -267,6 +268,8 @@ export function registerAgentPlugin(api: any, config: {
       });
       agentLifecycle.add(injector.dispose);
       senders.set(agentId, injector.reportWake);
+      const chatAbort = new AbortController();
+      agentLifecycle.add(() => chatAbort.abort());
       const chat = createChatWakeHandler(api, notifications, {
         agentId, agentDid: identity.config.did, actingDid: identity.config.actAs,
         withPromptingMessage: (messageId, dispatch, sessionKey) =>
@@ -275,6 +278,12 @@ export function registerAgentPlugin(api: any, config: {
         senderType: createPeerSenderLookup(identity.client),
         chat: new ImajinChat(identity.client, identity.config.did),
         sendFrame: (frame) => ws.send(frame),
+        reportFailure: createChatDeliveryFailureReporter({
+          nodeUrl: config.nodeUrl!, did: identity.config.did,
+          principal: identity.config.actAs ?? identity.config.did,
+          signer: identity.signer, client: identity.client,
+          agentId, signal: chatAbort.signal,
+        }),
       });
       chatHandlers.set(agentId, chat);
       agentOn("before_tool_call", (event, ctx) => chat.beforeToolCall(event, ctx),

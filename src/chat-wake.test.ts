@@ -2,8 +2,9 @@ import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createChatWakeHandler } from "./chat-wake.js";
+import { CHAT_DRAIN_RETRY_DELAYS_MS, createChatWakeHandler } from "./chat-wake.js";
 import { PEER_PAUSE_NOTE, PEER_APPROVAL_NOTE, peerSessionKey } from "./peer-boundaries.js";
 import { createControllerStatusLookup, CONTROLLER_LOOKUP_TIMEOUT_MS } from "./agent-controllers.js";
 import { dmDid, ImajinChat, type ChatMessage } from "./chat.js";
@@ -50,7 +51,7 @@ function fixture(options: { stateDir?: string } = {}) {
     stateDir: options.stateDir };
   const deps = { agentId: "staff", agentDid: AGENT, isController: createControllerStatusLookup({ requestRaw }),
     senderType: vi.fn<(did: string) => Promise<"agent" | "human">>().mockResolvedValue("human"),
-    chat: { getMessages, sendMessage }, sendFrame: vi.fn() };
+    chat: { getMessages, sendMessage }, sendFrame: vi.fn(), reportFailure: vi.fn().mockResolvedValue(undefined) };
   return { api, config, deps, requestRaw, getMessages, sendMessage, dispatch, finalizeInboundContext,
     handler: createChatWakeHandler(api, config, deps) };
 }
@@ -266,6 +267,185 @@ describe("Imajin DM notification lane", () => {
     expect(f.dispatch).toHaveBeenCalledOnce();
   });
 
+  it("does not inherit a released service/socket gateway root after restart", async () => {
+    const roots = new AsyncLocalStorage<{ released: boolean }>();
+    const root = { released: false };
+    const { f, socket } = roots.run(root, () => ({ f: fixture(), socket: new AsyncResource("test-kernel-socket") }));
+    root.released = true;
+    const normal = f.dispatch.getMockImplementation()!;
+    f.dispatch.mockImplementation(async (params) => {
+      // Core checks the inherited root before command admission, independently
+      // of whether the global gateway is draining.
+      expect(roots.getStore()?.released).not.toBe(true);
+      await normal(params);
+    });
+    await socket.runInAsyncScope(() => f.handler.handle(notification()));
+    expect(f.sendMessage).toHaveBeenCalledOnce();
+    expect(f.deps.sendFrame).toHaveBeenCalledOnce();
+    socket.emitDestroy();
+  });
+
+  it("reacquires the reply facade after a reload during asynchronous turn preparation", async () => {
+    const f = fixture();
+    const fresh = vi.fn(f.dispatch.getMockImplementation()!);
+    f.deps.senderType.mockImplementation(async () => {
+      f.api.runtime.channel.reply = {
+        finalizeInboundContext: vi.fn((ctx) => ctx), dispatchReplyWithBufferedBlockDispatcher: fresh,
+      };
+      return "human";
+    });
+    await f.handler.handle(notification());
+    expect(f.dispatch).not.toHaveBeenCalled();
+    expect(fresh).toHaveBeenCalledOnce();
+    expect(f.sendMessage).toHaveBeenCalledOnce();
+    expect(f.deps.sendFrame).toHaveBeenCalledOnce();
+  });
+
+  function draining() {
+    return Object.assign(new Error("private gateway detail"), { name: "GatewayDrainingError" });
+  }
+
+  it("retries a drain once with a fresh facade, delivering and acking once without double-charging peer budgets", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.deps.senderType.mockResolvedValue("agent");
+    f.config.peer = { maxConsecutiveExchanges: 1 };
+    f.handler = createChatWakeHandler(f.api, f.config, f.deps);
+    const fresh = vi.fn(f.dispatch.getMockImplementation()!);
+    f.dispatch.mockImplementation(async () => {
+      f.api.runtime.channel.reply = {
+        finalizeInboundContext: vi.fn((ctx) => ctx), dispatchReplyWithBufferedBlockDispatcher: fresh,
+      };
+      throw draining();
+    });
+    const pending = f.handler.handle(notification());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.dispatch).toHaveBeenCalledOnce();
+    expect(f.deps.sendFrame).not.toHaveBeenCalled();
+    expect(f.handler.admits({ channelId: "imajin", sessionKey: peerSessionKey("staff", dmDid(AGENT, OWNER)),
+      senderId: OWNER, messageId: "msg-dm" })).toBe(false);
+    await vi.advanceTimersByTimeAsync(CHAT_DRAIN_RETRY_DELAYS_MS[0] - 1);
+    expect(fresh).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(fresh).toHaveBeenCalledOnce();
+    expect(f.sendMessage).toHaveBeenCalledOnce();
+    expect(f.deps.sendFrame).toHaveBeenCalledOnce();
+    expect(f.deps.sendFrame).toHaveBeenCalledWith({ type: "notification_ack", id: "ntf-dm" });
+    expect(f.deps.reportFailure).not.toHaveBeenCalled();
+    await f.handler.handle({ ...notification(), id: "duplicate-message" });
+    expect(fresh).toHaveBeenCalledOnce();
+    expect(f.sendMessage).toHaveBeenCalledOnce();
+    expect(f.sendMessage.mock.calls.some(([, text]) => text === PEER_PAUSE_NOTE)).toBe(false);
+  });
+
+  it("serializes duplicate frames received during backoff without another successful dispatch", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.dispatch.mockRejectedValueOnce(draining());
+    const first = f.handler.handle(notification());
+    const duplicate = f.handler.handle(notification());
+    await vi.advanceTimersByTimeAsync(1_000);
+    await Promise.all([first, duplicate]);
+    expect(f.dispatch).toHaveBeenCalledTimes(2); // one refusal, one successful turn
+    expect(f.sendMessage).toHaveBeenCalledOnce();
+    expect(f.deps.sendFrame).toHaveBeenCalledTimes(2); // each push may need re-ack
+  });
+
+  it("bounds exponential drain retries, reports once, and permits later unacked redelivery", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const f = fixture();
+    f.dispatch.mockRejectedValue(draining());
+    const pending = f.handler.handle(notification());
+    await vi.advanceTimersByTimeAsync(0);
+    for (let i = 0; i < CHAT_DRAIN_RETRY_DELAYS_MS.length; i++) {
+      expect(f.dispatch).toHaveBeenCalledTimes(i + 1);
+      await vi.advanceTimersByTimeAsync(CHAT_DRAIN_RETRY_DELAYS_MS[i]);
+    }
+    await pending;
+    expect(f.dispatch).toHaveBeenCalledTimes(4);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(f.deps.sendFrame).not.toHaveBeenCalled();
+    expect(f.deps.reportFailure).toHaveBeenCalledOnce();
+    expect(f.deps.reportFailure).toHaveBeenCalledWith({
+      notificationId: "ntf-dm", conversationDid: dmDid(AGENT, OWNER), attempts: 4, reason: "gateway_draining",
+    });
+    expect(JSON.stringify(f.deps.reportFailure.mock.calls)).not.toContain("private");
+    f.dispatch.mockImplementation(async (p) => { await p.dispatcherOptions.deliver({ text: "reply" }, { kind: "final" }); });
+    await f.handler.handle(notification());
+    expect(f.sendMessage).toHaveBeenCalledOnce();
+    expect(f.deps.sendFrame).toHaveBeenCalledOnce();
+  });
+
+  it.each(["delivered", "delivery-failed", "tool-output", "callback-failed"])(
+    "does not replay a drain after dispatcher activity: %s", async (activity) => {
+      vi.useFakeTimers();
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const f = fixture();
+      f.dispatch.mockImplementation(async (p) => {
+        if (activity === "callback-failed") p.dispatcherOptions.onError();
+        else {
+          if (activity === "delivery-failed") f.sendMessage.mockRejectedValue(draining());
+          await p.dispatcherOptions.deliver({ text: "reply" }, { kind: activity === "tool-output" ? "tool" : "final" });
+        }
+        throw draining();
+      });
+      await f.handler.handle(notification());
+      expect(f.dispatch).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(f.deps.sendFrame).not.toHaveBeenCalled();
+      expect(f.deps.reportFailure).toHaveBeenCalledWith(expect.objectContaining({ attempts: 1, reason: "delivery_unavailable" }));
+    },
+  );
+
+  it("rechecks peer prefix permission on retry without falling back to main", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const f = fixture();
+    f.deps.senderType.mockResolvedValue("agent");
+    f.dispatch.mockRejectedValueOnce(draining());
+    const pending = f.handler.handle(notification());
+    await vi.advanceTimersByTimeAsync(0);
+    f.api.runtime.config.current = () => ({ agents: { defaults: {} }, hooks: { allowedSessionKeyPrefixes: ["agent:staff:main"] } });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await pending;
+    expect(f.dispatch).toHaveBeenCalledOnce();
+    expect(f.sendMessage).not.toHaveBeenCalled();
+    expect(f.deps.sendFrame).not.toHaveBeenCalled();
+    expect(f.deps.reportFailure).toHaveBeenCalledOnce();
+  });
+
+  it("cancels backoff on disposal, leaves the frame unacked, and never invokes a retired facade", async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    f.dispatch.mockRejectedValue(draining());
+    const pending = f.handler.handle(notification());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+    f.handler.dispose();
+    await pending;
+    expect(vi.getTimerCount()).toBe(0);
+    expect(f.dispatch).toHaveBeenCalledOnce();
+    expect(f.deps.sendFrame).not.toHaveBeenCalled();
+    expect(f.deps.reportFailure).not.toHaveBeenCalled();
+  });
+
+  it("isolates failure-report transport failure and continues processing the next message", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const f = fixture();
+    f.dispatch.mockRejectedValueOnce(new Error("private model detail"));
+    f.deps.reportFailure.mockRejectedValueOnce(new Error("private transport detail"));
+    await f.handler.handle(notification());
+    expect(error).toHaveBeenCalledWith("[imajin-chat] delivery failure signal unavailable; notification remains unacked");
+    expect(f.deps.sendFrame).not.toHaveBeenCalled();
+    await f.handler.handle(notification());
+    expect(f.sendMessage).toHaveBeenCalledOnce();
+    expect(f.deps.sendFrame).toHaveBeenCalledOnce();
+    expect(JSON.stringify(error.mock.calls)).not.toContain("private");
+  });
+
   it.each(["forbidden", "missing-runtime", "dispatch", "delivery"])("leaves failures unacked and logs no private diagnostics: %s", async (failure) => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const f = fixture();
@@ -276,6 +456,7 @@ describe("Imajin DM notification lane", () => {
     await f.handler.handle(notification());
     expect(f.deps.sendFrame).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith("[imajin-chat] DM delivery unavailable");
+    expect(f.deps.reportFailure).toHaveBeenCalledOnce();
     expect(JSON.stringify(warn.mock.calls)).not.toContain("private");
   });
 
