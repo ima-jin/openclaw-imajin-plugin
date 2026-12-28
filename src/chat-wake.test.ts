@@ -301,6 +301,24 @@ describe("Imajin DM notification lane", () => {
     expect(f.deps.sendFrame).toHaveBeenCalledOnce();
   });
 
+  it("retains the original detached root when the plugin module is reloaded inside a gateway root", async () => {
+    const roots = new AsyncLocalStorage<{ released: boolean }>();
+    const root = { released: false };
+    const f = fixture();
+    vi.resetModules();
+    const reloaded = await roots.run(root, () => import("./chat-wake.js"));
+    f.handler = reloaded.createChatWakeHandler(f.api, f.config, f.deps);
+    root.released = true;
+    const normal = f.dispatch.getMockImplementation()!;
+    f.dispatch.mockImplementation(async (params) => {
+      expect(roots.getStore()?.released).not.toBe(true);
+      await normal(params);
+    });
+    await roots.run(root, () => f.handler.handle(notification()));
+    expect(f.sendMessage).toHaveBeenCalledOnce();
+    expect(f.deps.sendFrame).toHaveBeenCalledOnce();
+  });
+
   function draining() {
     return Object.assign(new Error("private gateway detail"), { name: "GatewayDrainingError" });
   }

@@ -18,7 +18,9 @@ import type { ChatDeliveryFailure } from "./chat-delivery-failure.js";
 
 // Like core's shared/detached-async-context.ts, capture the module-load root,
 // never the service-start/socket callback's short-lived gateway admission.
-const inboundRoot = new AsyncResource("imajin.chat-inbound");
+const inboundRootKey = Symbol.for("imajin.chat.inboundRoot");
+const inboundState = globalThis as typeof globalThis & { [inboundRootKey]?: AsyncResource };
+const inboundRoot = inboundState[inboundRootKey] ??= new AsyncResource("imajin.chat-inbound");
 export const CHAT_DRAIN_RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
 
 function isGatewayDraining(error: unknown): boolean {

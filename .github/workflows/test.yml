@@ -61,6 +61,12 @@ jobs:
       - run: npm ci --omit=peer --ignore-scripts
       - name: Install pinned published core
         run: npm install --prefix "$RUNNER_TEMP/provider-auth-core" --ignore-scripts --omit=optional --no-audit --no-fund openclaw@2026.12.13
+      - name: Verify DM drain recovery against pinned core
+        env:
+          IMAJIN_OPENCLAW_ROOT: ${{ runner.temp }}/provider-auth-core/node_modules/openclaw
+        run: |
+          npm run build
+          node compat/chat-drain-probe.mjs
       - name: Verify empty-store provider auth
         env:
           IMAJIN_OPENCLAW_ROOT: ${{ runner.temp }}/provider-auth-core/node_modules/openclaw
