@@ -6,6 +6,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { canonicalize } from "./approval-bridge.js";
 import type { UsageRollupAttestation, UsageSummary } from "./usage.js";
 import { RemoteMcpRequestError, remoteMcpConnections, validateRemoteMcpCall, type RemoteMcpCall } from "./remote-mcp.js";
 
@@ -534,8 +535,8 @@ export class ImajinClient {
     return { ...identity, displayName: identity.name ?? identity.displayName };
   }
 
-  async getIdentity(did: string): Promise<ImajinIdentity | null> {
-    const res = await this.get(`/registry/api/identity/${encodeURIComponent(did)}`);
+  async getIdentity(did: string, onBehalfOf?: string): Promise<ImajinIdentity | null> {
+    const res = await this.get(`/registry/api/identity/${encodeURIComponent(did)}`, { onBehalfOf });
     // The public kernel resolver returns a flat DID Document (#1443), not
     // {identity}. Retain compatibility with older wrapped responses (#68).
     const response = res as Record<string, unknown>;
@@ -1249,6 +1250,40 @@ export class ImajinClient {
       return Promise.reject(new Error(`Invalid DID format for onBehalfOf: ${target}`));
     }
     return Promise.resolve(target || this.did);
+  }
+
+  /** Chat proof only: the private key remains inside the resolved sealed signer. */
+  async signChatPayload(
+    expectedDid: string,
+    conversationDid: string,
+    content: Record<string, unknown>,
+    onBehalfOf?: string,
+  ): Promise<{ signature: string; createdAt: string } | undefined> {
+    // Delegated bodies keep their existing wire shape and kernel signing policy.
+    if (await this.resolveActingDid(onBehalfOf) !== this.did) return;
+    if (!this.did || expectedDid !== this.did || this.signer?.did !== this.did) {
+      throw new Error("Agent chat signing key unavailable");
+    }
+    try {
+      // Stored subtype, not a local config claim. Never treat lookup failure as
+      // permission to send an unsigned agent message.
+      const identity = await this.getIdentity(this.did, "self");
+      if (identity?.did !== this.did) throw new Error("Unavailable");
+      if (identity.subtype === "human" || identity.subtype === "presence") return;
+      if (identity.subtype !== "agent" || !this.signer.publicKey
+        || identity.publicKey?.toLowerCase() !== this.signer.publicKey.toLowerCase()) {
+        throw new Error("Unavailable");
+      }
+      const createdAt = new Date().toISOString();
+      const signature = await this.signer.signChallenge(canonicalize({
+        conversationDid, content, fromDid: this.did, createdAt,
+      }));
+      if (!/^[0-9a-f]{128}$/i.test(signature)) throw new Error("Unavailable");
+      return { signature, createdAt };
+    } catch {
+      // Signer/provider/lookup diagnostics may contain secrets; no cause or fallback.
+      throw new Error("Agent chat signing unavailable; message not sent");
+    }
   }
 
   // --- Intention inference (#1620 / the app-as-inference-engine primitive) ---

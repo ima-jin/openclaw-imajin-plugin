@@ -67,8 +67,9 @@ export class ImajinChat {
     // Ensure authenticated
     await this.client.authenticate();
 
+    const content = { type: "text", text };
     const body: Record<string, unknown> = {
-      content: { type: "text", text },
+      content,
       contentType: "text",
     };
     if (opts?.replyToMessageId) {
@@ -78,10 +79,14 @@ export class ImajinChat {
       body.recipientDid = opts.recipientDid;
     }
 
+    const onBehalfOf = opts?.onBehalfOf ?? (conversationDid.startsWith("did:imajin:dm:") ? "self" : undefined);
+    const proof = await this.client.signChatPayload(this.agentDid, conversationDid, content, onBehalfOf);
+    if (proof) Object.assign(body, proof);
+
     const res = await this.client.postRaw(
       `/chat/api/d/${encodeURIComponent(conversationDid)}/messages`,
       body,
-      { onBehalfOf: opts?.onBehalfOf ?? (conversationDid.startsWith("did:imajin:dm:") ? "self" : undefined) },
+      { onBehalfOf },
     );
     return res.message as ChatMessage;
   }
