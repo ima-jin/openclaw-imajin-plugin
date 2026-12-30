@@ -154,11 +154,11 @@ describe("kernel-picked default (#106)", () => {
     expect(router.status().pickedModel).toBeNull();
   });
 
-  it("an authoritative empty list clears the pick; discovery failure keeps the last good pick", async () => {
+  it("an authoritative empty list clears the pick; auth failure retains only a diagnostic pick", async () => {
     const { router, fetcher, cache } = await fixture();
     fetcher.mockRejectedValue(new ImajinDiscoveryError("auth-error", "denied"));
     await cache.refresh();
-    expect(await router.beforeModelResolve({}, following)).toMatchObject({ modelOverride: "a" });
+    expect(await router.beforeModelResolve({}, following)).toBeUndefined();
     fetcher.mockResolvedValue({ data: [] });
     await cache.refresh();
     expect(await router.beforeModelResolve({}, following)).toBeUndefined();
@@ -204,7 +204,7 @@ describe("no direct-provider fallback (#150)", () => {
       const { router, fetcher, cache } = await fixture();
       fetcher.mockRejectedValue(new ImajinDiscoveryError(kind, "untrusted response"));
       await cache.refresh();
-      expect(await router.beforeModelResolve({}, following)).toMatchObject({ providerOverride: "imajin" });
+      expect(await router.beforeModelResolve({}, following)).toBeUndefined();
       expect(router.status().fallbackCount).toBe(0);
     });
 

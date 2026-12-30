@@ -49,7 +49,7 @@ export function createImajinDefaultRouter(deps: {
   // A hook exception is swallowed by host model resolution. The later blocking
   // gate must therefore remember failed admission, not let "default" reach a
   // kernel that may itself resolve an unknown id to its first available brain.
-  const admissions = new Map<string, boolean>();
+  const admissions = new Map<string, { allowed: boolean; modelId?: string }>();
   function tenantDefault(ctx: RoutingContext): boolean {
     if (!deps.cacheForAgent || !deps.gatewayAgent || !ctx.agentId || ctx.agentId === deps.gatewayAgent) return false;
     if (deps.hasIdentity && !deps.hasIdentity(ctx.agentId)) return false;
@@ -66,29 +66,31 @@ export function createImajinDefaultRouter(deps: {
     // A deliberate session/wake override is not an inherited default.
     return !ref || !ctx.modelProviderId || !ctx.modelId || ref === `${ctx.modelProviderId}/${ctx.modelId}`;
   }
-  function admit(ctx: RoutingContext, allowed: boolean): void {
+  function admit(ctx: RoutingContext, allowed: boolean, modelId?: string): void {
     if (!ctx.runId) return;
-    admissions.set(ctx.runId, allowed);
+    admissions.set(ctx.runId, { allowed, modelId });
     if (admissions.size > 500) admissions.delete(admissions.keys().next().value!);
   }
   function defaultAdmission(ctx: RoutingContext) {
-    const allowed = ctx.runId ? admissions.get(ctx.runId) : undefined;
-    if (allowed === false || ((followsDefault(ctx) || tenantDefault(ctx)) && allowed !== true)) {
+    const admission = ctx.runId ? admissions.get(ctx.runId) : undefined;
+    const policy = admission?.modelId ? readRoutingPolicy(deps.getConfig) : undefined;
+    if (admission?.allowed === false
+      || ((followsDefault(ctx) || tenantDefault(ctx)) && admission?.allowed !== true)
+      || (admission?.modelId && (!policy || !isImajinModelAllowedByPolicy(policy.allow, admission.modelId)))) {
       return block("Kernel default model unavailable or denied by live policy");
     }
   }
   async function identityAdmission(agentId: string, ctx: RoutingContext) {
     // Explicit model.primary, session and CLI selections can skip automatic
     // routing entirely. Admission must consult the caller's own discovery,
-    // not a remembered routing success or the last-good models on a failure.
+    // not a remembered routing success or another identity's last-good models.
     const prefix = `Imajin agents.${agentId} kernel discovery`;
     try {
       if (!deps.cacheForAgent) return block(`${prefix} unavailable: agent catalog missing`);
-      const state = await (await deps.cacheForAgent(agentId)).get();
-      if (state.outcome !== "ok") {
-        const status = state.httpStatus === undefined ? "" : ` HTTP ${state.httpStatus}`;
-        return block(`${prefix} refused (${state.outcome}${status}): ${state.error ?? "no usable kernel route"}`);
-      }
+      const cache = await deps.cacheForAgent(agentId);
+      await cache.get();
+      const failure = cache.admissionFailure();
+      if (failure) return block(`${prefix} refused: ${failure}`);
       return defaultAdmission(ctx);
     } catch {
       // Identity/secret-provider exceptions may contain private material.
@@ -106,9 +108,18 @@ export function createImajinDefaultRouter(deps: {
         fallbackCount: 0, lastReason: null, lastFallbackAt: null,
       };
     },
-    beforeAgentRun(_event: unknown, ctx: RoutingContext = {}) {
-      if (ctx.agentId && deps.hasIdentity?.(ctx.agentId)) return identityAdmission(ctx.agentId, ctx);
-      return defaultAdmission(ctx);
+    beforeAgentRun(event: unknown, ctx: RoutingContext = {}) {
+      const preserveText = (decision: ReturnType<typeof block> | undefined) => {
+        const prompt = (event as { prompt?: unknown } | null)?.prompt;
+        if (!decision || typeof prompt !== "string" || !prompt) return decision;
+        // This gate runs before generation. Preserve the submitted text in the
+        // host's visible block notice, not logs or a cross-session retry queue.
+        return { ...decision, message: `${decision.message}\n\nUnsent text (not delivered):\n${prompt}` };
+      };
+      if (ctx.agentId && deps.hasIdentity?.(ctx.agentId)) {
+        return identityAdmission(ctx.agentId, ctx).then(preserveText);
+      }
+      return preserveText(defaultAdmission(ctx));
     },
     onAgentEnd(_event: unknown, ctx: RoutingContext = {}) {
       if (ctx.runId) admissions.delete(ctx.runId);
@@ -124,7 +135,7 @@ export function createImajinDefaultRouter(deps: {
       // Refresh stale discovery, but never spend through a direct-provider fallback (#150).
       if (state.outcome === "unreachable") state = await cache.refresh();
       state = cache.peek() ?? state;
-      if (deps.cacheForAgent && state.outcome !== "ok" && state.outcome !== "empty") return;
+      if (cache.admissionFailure() && state.outcome !== "empty") return;
       // Re-read live policy after IO; never bypass a concurrent restriction.
       const policy = readRoutingPolicy(deps.getConfig);
       if (!policy) return;
@@ -135,7 +146,7 @@ export function createImajinDefaultRouter(deps: {
         return;
       }
       if (!isImajinModelAllowedByPolicy(policy.allow, model.id)) return;
-      admit(ctx, true);
+      admit(ctx, true, model.id);
       return { providerOverride: IMAJIN_PROVIDER_ID, modelOverride: model.id };
     },
   };
