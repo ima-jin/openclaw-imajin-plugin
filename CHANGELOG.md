@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Self-authored agent chat payload signing tracked in #280.
 - **Peer-session kernel history (#233).** Each admitted peer wake rebuilds bounded,
   provenance-labeled untrusted context from only its conversation, as the agent.
   Fresh/idle-reset sessions retain continuity without transcript reads; failed
