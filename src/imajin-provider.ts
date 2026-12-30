@@ -426,13 +426,38 @@ export class ImajinCatalogCache {
     this.assertIdentity?.();
     const state = this.state;
     if (this.refusal) return this.refusal;
-    if (!state || state.lastGoodAtMs === null) return "catalog-never-loaded: no successful kernel catalog";
+    if (state?.lastGoodAtMs === undefined || state.lastGoodAtMs === null) return "catalog-never-loaded: no successful kernel catalog";
     if (state.outcome === "ok") return;
     if (state.models.length === 0) return "catalog-empty: no usable kernel route";
     const age = this.now() - state.lastGoodAtMs;
     if (this.maxStaleMs <= 0 || age < 0 || age >= this.maxStaleMs) {
       return "transport-unavailable-stale-window-expired: last-good catalog exceeds modelDiscovery.maxStaleMs";
     }
+  }
+
+  private recordFailedAttempt(
+    err: unknown, previous: ImajinCatalogCacheState | null, approvalGeneration: number,
+  ): ImajinCatalogCacheState {
+    const message = err instanceof Error ? err.message : String(err);
+    const failure =
+      err instanceof ImajinDiscoveryError ? err : new ImajinDiscoveryError("unreachable", message);
+    const transient = failure.kind === "unreachable" || (failure.kind === "route-error"
+      && failure.httpStatus !== undefined && failure.httpStatus >= 500 && failure.httpStatus <= 599);
+    if (!transient) {
+      const status = failure.httpStatus === undefined ? "" : ` HTTP ${failure.httpStatus}`;
+      this.refusal = `${failure.kind === "auth-error" ? "approval-revoked-or-refused" : failure.kind}${status}: ${failure.message}`;
+    }
+    this.stale = approvalGeneration !== this.approvalGeneration;
+    this.state = {
+      models: previous?.models ?? [],
+      fetchedAtMs: this.now(),
+      outcome: failure.kind,
+      error: failure.message,
+      ...(failure.httpStatus === undefined ? {} : { httpStatus: failure.httpStatus }),
+      lastGoodAtMs: previous?.lastGoodAtMs ?? null,
+    };
+    this.logFailure(failure, this.state.models.length);
+    return this.state;
   }
 
   /** Forces the next `get()`/`refresh()` to refetch, regardless of remaining TTL. The last good catalog is kept until then. */
@@ -508,26 +533,7 @@ export class ImajinCatalogCache {
       this.logSuccess(models);
       return this.state;
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      const failure =
-        err instanceof ImajinDiscoveryError ? err : new ImajinDiscoveryError("unreachable", message);
-      const transient = failure.kind === "unreachable" || (failure.kind === "route-error"
-        && failure.httpStatus !== undefined && failure.httpStatus >= 500 && failure.httpStatus <= 599);
-      if (!transient) {
-        const status = failure.httpStatus === undefined ? "" : ` HTTP ${failure.httpStatus}`;
-        this.refusal = `${failure.kind === "auth-error" ? "approval-revoked-or-refused" : failure.kind}${status}: ${failure.message}`;
-      }
-      this.stale = approvalGeneration !== this.approvalGeneration;
-      this.state = {
-        models: previous?.models ?? [],
-        fetchedAtMs: this.now(),
-        outcome: failure.kind,
-        error: failure.message,
-        ...(failure.httpStatus === undefined ? {} : { httpStatus: failure.httpStatus }),
-        lastGoodAtMs: previous?.lastGoodAtMs ?? null,
-      };
-      this.logFailure(failure, this.state.models.length);
-      return this.state;
+      return this.recordFailedAttempt(err, previous, approvalGeneration);
     }
   }
 
