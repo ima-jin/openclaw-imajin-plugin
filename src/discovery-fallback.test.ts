@@ -4,6 +4,7 @@ import { AgentCatalogs } from "./agent-catalogs.js";
 import type { AgentIdentity } from "./agent-identities.js";
 import { ImajinClient } from "./client.js";
 import { AgentInferenceAuth } from "./inference-auth.js";
+import { createAgentModelsFetcher } from "./inference-discovery.js";
 import { createImajinDefaultRouter } from "./imajin-default-routing.js";
 import { ImajinCatalogCache, ImajinDiscoveryError, registerImajinProvider } from "./imajin-provider.js";
 
@@ -18,9 +19,31 @@ function identity(id: string): AgentIdentity {
   };
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("bounded discovery fallback boundaries (#273)", () => {
+  it.each([401, 403, 404, 429])("does not downgrade HTTP %s to transport when its body is unreadable", async (status) => {
+    const main = identity("main");
+    const auth = new AgentInferenceAuth("https://kernel.invalid", () => main);
+    vi.spyOn(auth, "credential").mockResolvedValue({ token: "fixture-token", expiresAt: Date.now() + 60_000 });
+    const wire = vi.fn().mockResolvedValue(Response.json(list));
+    const cache = new ImajinCatalogCache(
+      createAgentModelsFetcher(auth, "main", "https://kernel.invalid", "/models", wire),
+      60_000, Date.now, logger);
+    await cache.refresh();
+    const refused = Response.json({}, { status });
+    vi.spyOn(refused, "text").mockRejectedValue(new Error("private body failure"));
+    wire.mockResolvedValue(refused);
+    await cache.refresh();
+    expect(cache.admissionFailure()).toContain(status === 401 || status === 403
+      ? "approval-revoked-or-refused" : "route-error");
+    expect(cache.admissionFailure()).toContain(`HTTP ${status}`);
+    expect(cache.admissionFailure()).not.toContain("private body failure");
+    wire.mockRejectedValue(new Error("timeout"));
+    await cache.refresh();
+    expect(cache.admissionFailure()).toContain(`HTTP ${status}`);
+  });
+
   it.each(["other-agent", "signer-generation", "act-as", "cleared"] as const)(
     "does not borrow a last-good catalog across %s", async (boundary) => {
       const fetcher = vi.fn().mockResolvedValue(list);

@@ -46,7 +46,11 @@ export function createAgentModelsFetcher(
     }
     let text: string;
     try { text = await response.text(); }
-    catch { throw new ImajinDiscoveryError("unreachable", "kernel model discovery body unavailable"); }
+    catch {
+      if (response.ok) throw new ImajinDiscoveryError("unreachable", "kernel model discovery body unavailable");
+      // A truncated denial must not become a transport failure eligible for fallback.
+      text = "";
+    }
     if (!response.ok) {
       const detail = kernelErrorDetail(text, token);
       const kind = response.status === 401 || response.status === 403 ? "auth-error" : "route-error";
