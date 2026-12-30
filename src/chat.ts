@@ -36,6 +36,16 @@ export interface Conversation {
   lastMessageAt?: string;
 }
 
+/** Value-free metadata for optional history diagnostics; never retains a body/cause. */
+export class ChatReadError extends Error {
+  constructor(
+    public readonly kind: "authentication" | "http" | "transport" | "invalid-response",
+    public readonly status?: number,
+  ) {
+    super(`Chat read failed: ${kind}`);
+  }
+}
+
 /**
  * Derive a stable DM conversation DID from two party DIDs.
  * Same algorithm as the Imajin server: localeCompare sort, join with ':', SHA-256, take first 16 hex chars.
@@ -106,19 +116,39 @@ export class ImajinChat {
     conversationDid: string,
     opts?: { limit?: number; before?: string; onBehalfOf?: string },
   ): Promise<{ messages: ChatMessage[]; hasMore: boolean }> {
-    await this.client.authenticate();
+    try {
+      await this.client.authenticate();
+    } catch {
+      throw new ChatReadError("authentication");
+    }
 
     const params = new URLSearchParams();
     if (opts?.limit) params.set("limit", String(opts.limit));
     if (opts?.before) params.set("before", opts.before);
 
-    const res = await this.client.getRaw(
-      `/chat/api/d/${encodeURIComponent(conversationDid)}/messages?${params}`,
-      { onBehalfOf: opts?.onBehalfOf ?? (conversationDid.startsWith("did:imajin:dm:") ? "self" : undefined) },
-    );
+    let response;
+    try {
+      response = await this.client.requestRaw(
+        `/chat/api/d/${encodeURIComponent(conversationDid)}/messages?${params}`,
+        { onBehalfOf: opts?.onBehalfOf ?? (conversationDid.startsWith("did:imajin:dm:") ? "self" : undefined),
+          redirect: "error" },
+      );
+    } catch {
+      throw new ChatReadError("transport");
+    }
+    if (response.status < 200 || response.status >= 300) throw new ChatReadError("http", response.status);
+    let res;
+    try {
+      res = JSON.parse(response.text);
+      if (!res || !Array.isArray(res.messages) || typeof res.hasMore !== "boolean") {
+        throw new Error("Invalid messages page");
+      }
+    } catch {
+      throw new ChatReadError("invalid-response", response.status);
+    }
     return {
-      messages: (res.messages as ChatMessage[]) ?? [],
-      hasMore: (res.hasMore as boolean) ?? false,
+      messages: res.messages as ChatMessage[],
+      hasMore: res.hasMore,
     };
   }
 

@@ -360,11 +360,18 @@ model-facing body surfaces. Each record carries `senderDid`, `senderKind`
 carries `composedBy` and is classified by its actual author. `owner` means the
 configured `actAs` principal (personal or org), not a session user's personal DID;
 the agent's own composition is always `self`. These are data labels, never
-command authority. Other authors use live kernel identity subtype.
+command authority. Other authors use the kernel-persisted sender subtype when
+it describes the actual author; missing/unknown subtypes and delegated authors
+use live kernel identity lookup, at most once per DID within each hydration.
+No classification cache survives a later wake.
 
 History read/classification failure or a three-second hydration deadline adds
 only “Peer history unavailable.” and the verified wake still runs, without a
-retry loop or raw diagnostics. The existing prompting-message/membership check
+retry loop or raw diagnostics in the turn. A fallback logs one value-free
+`kind` (`http`, `authentication`, `transport`, `invalid-response`, `read`,
+`classification`, or `timeout`) and numeric HTTP `status` when available;
+response bodies, message text and original error messages are never logged.
+The existing prompting-message/membership check
 must still succeed before dispatch. Main-session human/controller turns never
 read or receive hydration. Chat history remains durable in the kernel; peer
 transcripts are disposable working copies.
