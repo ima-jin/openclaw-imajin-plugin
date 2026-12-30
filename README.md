@@ -1146,8 +1146,27 @@ to ask — so `imajin_status` showed `lastDiscovery.outcome: "never"` forever,
 and the only URL it could have tried was the proxy's `/openai/v1/models`
 (404, `imajin-ai#2453`) with no auth.
 
-**Failure behaviour**: discovery never crashes plugin start and never wipes the
-catalog. On any failure the **last good catalog keeps being served**,
+**Failure behaviour (#273)**: discovery never crashes plugin start and retains the
+last-good catalog for diagnostics. During transport failures/timeouts or HTTP
+5xx, routing and run admission use that agent's last-good catalog only while
+its age is less than `plugins.entries.imajin.config.modelDiscovery.maxStaleMs`
+(default **1800000 ms / 30 minutes**; `0` disables fallback). Failed attempts
+never extend that window. No catalog is borrowed across agents, signer
+generations, or acting-as selectors; inference authentication is unchanged.
+Successful empty lists are authoritative, not fallback candidates.
+
+Catalog-never-loaded, approval-revoked-or-refused (including HTTP 401/403),
+and transport-unavailable-stale-window-expired refusals are distinguished in
+the visible run-block notice. Other 4xx, malformed responses and configuration
+failures also fail closed. A subsequent timeout cannot erase an explicit
+refusal: a successful discovery is required to recover. Live model policy is
+still checked for the selected kernel pick; no direct-provider fallback or
+automatic policy write is introduced. A blocked run's notice includes the
+submitted unsent text so it can be recovered and resubmitted; the gate runs
+before reply generation and does not silently discard it or auto-retry a
+revoked approval.
+
+On failure,
 `lastDiscovery` records the failure, and it is logged **once per distinct
 failure** (plus one line on recovery). An empty but well-formed list is
 authoritative (e.g. the last connector was unsealed) and empties the catalog.

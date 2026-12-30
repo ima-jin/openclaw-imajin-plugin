@@ -99,6 +99,10 @@
       "help": "Kernel route (relative to nodeUrl) the catalog is discovered from. Default /infer/v1/models/usable \u2014 the OpenAI-shaped list of the principal's usable brains (imajin-ai#2201). Note /infer/v1/models is the Anthropic model-catalog passthrough, not this list.",
       "placeholder": "/infer/v1/models/usable"
     },
+    "modelDiscovery.maxStaleMs": {
+      "label": "Imajin Model Provider: Last-Good Catalog Window (ms)",
+      "help": "Maximum catalog age during discovery transport/5xx outages. Default 1800000 (30 min); 0 disables fallback. Never bypasses an authorization refusal, identity change, or live model policy."
+    },
     "loops.enabled": {
       "label": "Loop Lifecycle Events: Enabled",
       "help": "Publish signed loop.started/progress/blocked/finished events for primary sessions, subagents, cron automations and keepers to the kernel loops rail (POST /api/loops, #46). Default on for the resolved gatewayAgent sealed identity; set false to opt out. Lifecycle metadata only \u2014 never transcript content. When actAs names a principal other than the agent DID, the kernel requires an active loops:publish delegation grant from that principal."
@@ -384,6 +388,13 @@
         "description": "Model discovery for the imajin OpenClaw model provider (#55): GET <nodeUrl><modelsPath> with the agent's DID session at plugin start and every refreshIntervalMs.",
         "additionalProperties": false,
         "properties": {
+          "maxStaleMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "default": 1800000,
+            "description": "Maximum last-good catalog age during transport/5xx discovery failures; 0 disables fallback. Explicit refusals remain fail-closed until successful discovery."
+          },
           "refreshIntervalMs": {
             "type": "number",
             "description": "Periodic re-discovery interval in ms. Default 300000 (5 min). Values below 10000 are raised to 10000. 0 disables the periodic refresh; discovery still runs at plugin start and on kernel connector notifications."

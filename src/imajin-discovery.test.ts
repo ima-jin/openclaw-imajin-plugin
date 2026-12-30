@@ -12,6 +12,7 @@ import {
   projectImajinCatalogRows,
   registerImajinProvider,
   resolveDiscoveryRefreshIntervalMs,
+  resolveDiscoveryMaxStaleMs,
   resolveImajinKernelModelsPath,
   resolveImajinKernelModelsUrl,
   startImajinModelDiscovery,
@@ -231,6 +232,57 @@ describe("createImajinKernelModelsFetcher failure modes", () => {
 });
 
 describe("ImajinCatalogCache discovery outcomes", () => {
+  it("distinguishes a never-loaded catalog from an expired transport fallback", async () => {
+    const fetcher = vi.fn().mockRejectedValue(new ImajinDiscoveryError("unreachable", "timeout"));
+    const cache = new ImajinCatalogCache(fetcher, 60_000, Date.now, quietLogger());
+    expect(cache.admissionFailure()).toContain("catalog-never-loaded");
+    await cache.refresh();
+    expect(cache.admissionFailure()).toContain("catalog-never-loaded");
+  });
+
+  it.each([0, 1234])("enforces configured maxStaleMs=%s without extending it on failures", async (window) => {
+    let now = 0;
+    const fetcher = vi.fn().mockResolvedValue(KERNEL_LIST);
+    const cache = new ImajinCatalogCache(fetcher, 60_000, () => now, quietLogger(), undefined, window);
+    await cache.refresh();
+    expect(cache.admissionFailure()).toBeUndefined();
+    fetcher.mockRejectedValue(new ImajinDiscoveryError("unreachable", "timeout"));
+    now = Math.max(0, window - 1);
+    await cache.refresh();
+    if (window > 0) expect(cache.admissionFailure()).toBeUndefined();
+    now = window;
+    expect(cache.admissionFailure()).toContain("transport-unavailable-stale-window-expired");
+  });
+
+  it.each([
+    ["auth-error", 401], ["auth-error", 403], ["route-error", 400],
+    ["route-error", 404], ["route-error", 429], ["malformed", undefined],
+    ["unconfigured", undefined], ["route-error", undefined],
+  ] as const)("does not fall back on %s/%s, including after a subsequent timeout", async (kind, status) => {
+    const fetcher = vi.fn().mockResolvedValue(KERNEL_LIST);
+    const cache = new ImajinCatalogCache(fetcher, 60_000, Date.now, quietLogger());
+    await cache.refresh();
+    fetcher.mockRejectedValue(new ImajinDiscoveryError(kind, "refused", status));
+    await cache.refresh();
+    expect(cache.admissionFailure()).toContain(kind === "auth-error" ? "approval-revoked-or-refused" : kind);
+    fetcher.mockRejectedValue(new ImajinDiscoveryError("unreachable", "timeout"));
+    await cache.refresh();
+    expect(cache.admissionFailure()).toContain(kind === "auth-error" ? "approval-revoked-or-refused" : kind);
+  });
+
+  it("does not resurrect models after an authoritative empty response and timeout", async () => {
+    const fetcher = vi.fn().mockResolvedValue(KERNEL_LIST);
+    const cache = new ImajinCatalogCache(fetcher, 60_000, Date.now, quietLogger());
+    await cache.refresh();
+    fetcher.mockResolvedValue({ data: [] });
+    await cache.refresh();
+    expect(cache.admissionFailure()).toContain("catalog-empty");
+    fetcher.mockRejectedValue(new ImajinDiscoveryError("unreachable", "timeout"));
+    await cache.refresh();
+    expect(cache.peek()?.models).toEqual([]);
+    expect(cache.admissionFailure()).toContain("catalog-empty");
+  });
+
   async function cacheFor(steps: Array<unknown | Error>) {
     const fetcher = vi.fn();
     for (const step of steps) {
@@ -407,6 +459,16 @@ describe("startImajinModelDiscovery (#55 — the reason discovery never ran)", (
 });
 
 describe("config resolution", () => {
+  it("defaults maxStaleMs to 30 minutes and permits a custom window or disabled fallback", () => {
+    expect(resolveDiscoveryMaxStaleMs(undefined)).toBe(1_800_000);
+    expect(resolveDiscoveryMaxStaleMs({ maxStaleMs: 1234 })).toBe(1234);
+    expect(resolveDiscoveryMaxStaleMs({ maxStaleMs: 0 })).toBe(0);
+  });
+
+  it.each([-1, 0.1, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "3000", null])(
+    "rejects invalid maxStaleMs %s instead of silently widening the window", (value) => {
+      expect(() => resolveDiscoveryMaxStaleMs({ maxStaleMs: value as number })).toThrow("maxStaleMs");
+    });
   it("defaults the refresh interval to 5 minutes", () => {
     expect(resolveDiscoveryRefreshIntervalMs(undefined)).toBe(DEFAULT_DISCOVERY_REFRESH_INTERVAL_MS);
     expect(DEFAULT_DISCOVERY_REFRESH_INTERVAL_MS).toBe(300_000);

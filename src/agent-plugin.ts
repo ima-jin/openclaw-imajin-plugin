@@ -326,7 +326,7 @@ export function registerAgentPlugin(api: any, config: {
             return;
           }
           if (isImajinCatalogInvalidationScope(frame.scope)) {
-            provider.invalidateAgent(agentId);
+            provider.invalidateAgent(agentId, frame.scope === "connector.credential.unsealed");
           }
           void injector.inject(frame).catch(() => console.warn("[imajin-plugin] agent notification delivery failed"));
         }

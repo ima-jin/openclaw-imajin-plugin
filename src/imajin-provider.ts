@@ -60,10 +60,11 @@
  * ## Failure contract (#55)
  * A failed fetch (kernel unreachable, route error, auth rejection, malformed
  * body) NEVER crashes plugin start and NEVER wipes the catalog: the last good
- * catalog keeps being served, `lastDiscovery` records what went wrong, and the
+ * catalog remains visible to status, `lastDiscovery` records what went wrong, and the
  * failure is logged once per distinct failure (not once per retry). An empty
  * but well-formed list IS authoritative (e.g. the last connector was
- * unsealed) and replaces the catalog.
+ * unsealed) and replaces the catalog. Admission uses retained catalogs only
+ * for transport/5xx failures within maxStaleMs and never after known refusal.
  */
 
 import { AgentInferenceAuth } from "./inference-auth.js";
@@ -93,6 +94,7 @@ export const DEFAULT_KERNEL_MODELS_PATH = "/infer/v1/models/usable";
 export const DEFAULT_DISCOVERY_REFRESH_INTERVAL_MS = 300_000;
 /** Floor for the configurable interval, so a typo can't hammer the kernel. */
 export const MIN_DISCOVERY_REFRESH_INTERVAL_MS = 10_000;
+export const DEFAULT_DISCOVERY_MAX_STALE_MS = 30 * 60_000;
 
 /**
  * Non-secret placeholder marker for the imajin provider's synthetic
@@ -179,6 +181,8 @@ export function isDirectModelRef(value: unknown): value is string {
 
 /** Discovery config (`plugins.entries.imajin.config.modelDiscovery`, #55). */
 export interface ImajinModelDiscoveryConfig {
+  /** Maximum age of a last-good catalog during transport/5xx failures; 0 disables fallback. */
+  maxStaleMs?: number;
   /** Periodic refresh interval in ms. `0` disables the periodic refresh (start-up discovery still runs). */
   refreshIntervalMs?: number;
   /** Kernel route to discover against. Default {@link DEFAULT_KERNEL_MODELS_PATH}. */
@@ -269,6 +273,15 @@ export function projectImajinCatalogRows(
 }
 
 // --- Config resolution ---
+
+export function resolveDiscoveryMaxStaleMs(config: ImajinModelDiscoveryConfig | undefined): number {
+  const raw = config?.maxStaleMs;
+  if (raw === undefined) return DEFAULT_DISCOVERY_MAX_STALE_MS;
+  if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 0) {
+    throw new Error("modelDiscovery.maxStaleMs must be a non-negative safe integer");
+  }
+  return raw;
+}
 
 export function resolveImajinInferProxyBaseUrl(
   config: { inferProxyBaseUrl?: string } | undefined,
@@ -390,6 +403,9 @@ const consoleLogger: ImajinDiscoveryLogger = {
  * sugar, and for the failure contract.
  */
 export class ImajinCatalogCache {
+  // A later timeout must not erase a known refusal. Only successful discovery clears it.
+  private refusal: string | undefined;
+  private approvalGeneration = 0;
   private state: ImajinCatalogCacheState | null = null;
   private stale = false;
   private inFlight: Promise<ImajinCatalogCacheState> | null = null;
@@ -402,10 +418,54 @@ export class ImajinCatalogCache {
     private readonly now: () => number = Date.now,
     private readonly logger: ImajinDiscoveryLogger = consoleLogger,
     private readonly assertIdentity?: () => void,
+    private readonly maxStaleMs: number = DEFAULT_DISCOVERY_MAX_STALE_MS,
   ) {}
 
+  /** Admission, unlike status, must never use an expired or explicitly refused catalog. */
+  admissionFailure(): string | undefined {
+    this.assertIdentity?.();
+    const state = this.state;
+    if (this.refusal) return this.refusal;
+    if (state?.lastGoodAtMs === undefined || state.lastGoodAtMs === null) return "catalog-never-loaded: no successful kernel catalog";
+    if (state.outcome === "ok") return;
+    if (state.models.length === 0) return "catalog-empty: no usable kernel route";
+    const age = this.now() - state.lastGoodAtMs;
+    if (this.maxStaleMs <= 0 || age < 0 || age >= this.maxStaleMs) {
+      return "transport-unavailable-stale-window-expired: last-good catalog exceeds modelDiscovery.maxStaleMs";
+    }
+  }
+
+  private recordFailedAttempt(
+    err: unknown, previous: ImajinCatalogCacheState | null, approvalGeneration: number,
+  ): ImajinCatalogCacheState {
+    const message = err instanceof Error ? err.message : String(err);
+    const failure =
+      err instanceof ImajinDiscoveryError ? err : new ImajinDiscoveryError("unreachable", message);
+    const transient = failure.kind === "unreachable" || (failure.kind === "route-error"
+      && failure.httpStatus !== undefined && failure.httpStatus >= 500 && failure.httpStatus <= 599);
+    if (!transient) {
+      const status = failure.httpStatus === undefined ? "" : ` HTTP ${failure.httpStatus}`;
+      this.refusal = `${failure.kind === "auth-error" ? "approval-revoked-or-refused" : failure.kind}${status}: ${failure.message}`;
+    }
+    this.stale = approvalGeneration !== this.approvalGeneration;
+    this.state = {
+      models: previous?.models ?? [],
+      fetchedAtMs: this.now(),
+      outcome: failure.kind,
+      error: failure.message,
+      ...(failure.httpStatus === undefined ? {} : { httpStatus: failure.httpStatus }),
+      lastGoodAtMs: previous?.lastGoodAtMs ?? null,
+    };
+    this.logFailure(failure, this.state.models.length);
+    return this.state;
+  }
+
   /** Forces the next `get()`/`refresh()` to refetch, regardless of remaining TTL. The last good catalog is kept until then. */
-  invalidate(): void {
+  invalidate(approvalRevoked = false): void {
+    if (approvalRevoked) {
+      this.approvalGeneration++;
+      this.refusal = "approval-revoked-or-refused: connector credential unsealed";
+    }
     this.stale = true;
   }
 
@@ -448,8 +508,12 @@ export class ImajinCatalogCache {
 
   private async runAttempt(): Promise<ImajinCatalogCacheState> {
     const previous = this.state;
+    const approvalGeneration = this.approvalGeneration;
     try {
       const body = await this.fetcher();
+      if (approvalGeneration !== this.approvalGeneration) {
+        throw new ImajinDiscoveryError("auth-error", "connector approval changed during discovery");
+      }
       if (!isImajinModelsListResponse(body)) {
         throw new ImajinDiscoveryError(
           "malformed",
@@ -458,6 +522,7 @@ export class ImajinCatalogCache {
       }
       const models = projectImajinCatalogRows(body, this.logger);
       const at = this.now();
+      this.refusal = undefined;
       this.stale = false;
       this.state = {
         models,
@@ -468,20 +533,7 @@ export class ImajinCatalogCache {
       this.logSuccess(models);
       return this.state;
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      const failure =
-        err instanceof ImajinDiscoveryError ? err : new ImajinDiscoveryError("unreachable", message);
-      this.stale = false;
-      this.state = {
-        models: previous?.models ?? [],
-        fetchedAtMs: this.now(),
-        outcome: failure.kind,
-        error: failure.message,
-        ...(failure.httpStatus === undefined ? {} : { httpStatus: failure.httpStatus }),
-        lastGoodAtMs: previous?.lastGoodAtMs ?? null,
-      };
-      this.logFailure(failure, this.state.models.length);
-      return this.state;
+      return this.recordFailedAttempt(err, previous, approvalGeneration);
     }
   }
 
@@ -779,7 +831,7 @@ export interface RegisteredImajinProvider {
   discoverSelf(agentId: string): Promise<unknown>;
   cacheForAgent(agentId: string): Promise<ImajinCatalogCache>;
   peekAgentCache(agentId: string): ImajinCatalogCache;
-  invalidateAgent(agentId: string): void;
+  invalidateAgent(agentId: string, approvalRevoked?: boolean): void;
   refreshAfterAuthorization(agentId: string): Promise<string[]>;
   cache: ImajinCatalogCache;
   baseUrl: string;
@@ -814,7 +866,8 @@ export function registerImajinProvider(
   const modelsPath = resolveImajinKernelModelsPath(config?.modelDiscovery);
   const refreshIntervalMs = resolveDiscoveryRefreshIntervalMs(config?.modelDiscovery);
   const auth = new AgentInferenceAuth(options.nodeUrl, options.getIdentity ?? (() => undefined));
-  const catalogs = new AgentCatalogs(auth, options.nodeUrl, modelsPath, options);
+  const catalogs = new AgentCatalogs(auth, options.nodeUrl, modelsPath, options,
+    resolveDiscoveryMaxStaleMs(config?.modelDiscovery));
   const runtimeModel = (model: ImajinRuntimeModel) => ({
     ...model, provider: IMAJIN_PROVIDER_ID, api: model.api ?? "openai-completions",
     baseUrl: familyBaseUrl(baseUrl, model.api ?? "openai-completions"),
@@ -864,7 +917,7 @@ export function registerImajinProvider(
     discoverSelf: (agentId) => auth.discoverSelf(agentId),
     cacheForAgent: (agentId) => catalogs.forAgent(agentId),
     peekAgentCache: (agentId) => catalogs.peekAgent(agentId),
-    invalidateAgent: (agentId) => catalogs.invalidate(agentId),
+    invalidateAgent: (agentId, approvalRevoked) => catalogs.invalidate(agentId, approvalRevoked),
     get cache() { return catalogs.peekGateway(); },
     refreshAfterAuthorization: async (agentId) => {
       auth.forget(agentId);

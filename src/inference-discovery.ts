@@ -16,6 +16,15 @@ function kernelErrorDetail(text: string, token: string): string {
   }
 }
 
+async function readDiscoveryBody(response: Response): Promise<string> {
+  try { return await response.text(); }
+  catch {
+    if (response.ok) throw new ImajinDiscoveryError("unreachable", "kernel model discovery body unavailable");
+    // A truncated denial must not become a transport failure eligible for fallback.
+    return "";
+  }
+}
+
 /** Discovery uses exactly the same app+jwt and configured selector as inference. */
 export function createAgentModelsFetcher(
   auth: AgentInferenceAuth, agentId: string, nodeUrl: string | undefined, modelsPath: string,
@@ -44,9 +53,7 @@ export function createAgentModelsFetcher(
     if (auth.identity(agentId) !== identity || identity.config.actAs !== selector) {
       throw new InferenceAuthError(agentId, "identity runtime changed during discovery");
     }
-    let text: string;
-    try { text = await response.text(); }
-    catch { throw new ImajinDiscoveryError("unreachable", "kernel model discovery body unavailable"); }
+    const text = await readDiscoveryBody(response);
     if (!response.ok) {
       const detail = kernelErrorDetail(text, token);
       const kind = response.status === 401 || response.status === 403 ? "auth-error" : "route-error";

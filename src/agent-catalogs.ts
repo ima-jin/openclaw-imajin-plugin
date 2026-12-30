@@ -23,6 +23,7 @@ export class AgentCatalogs {
     private readonly nodeUrl: string | undefined,
     private readonly modelsPath: string,
     private readonly options: AgentCatalogOptions,
+    private readonly maxStaleMs?: number,
   ) {
     this.empty = this.cache(options.fetcher ?? (() => Promise.reject(
       new ImajinDiscoveryError("unconfigured", "Discovery requires a configured agent identity"),
@@ -30,7 +31,7 @@ export class AgentCatalogs {
   }
 
   private cache(fetcher: ImajinCatalogFetcher): ImajinCatalogCache {
-    return new ImajinCatalogCache(fetcher, 60_000, Date.now, this.options.logger);
+    return new ImajinCatalogCache(fetcher, 60_000, Date.now, this.options.logger, undefined, this.maxStaleMs);
   }
 
   async forAgent(agentId: string): Promise<ImajinCatalogCache> {
@@ -41,14 +42,14 @@ export class AgentCatalogs {
       const selector = identity.config.actAs;
       const assertCurrent = () => {
         if (this.auth.identity(agentId) !== identity || identity.config.actAs !== selector
-          || this.entries.get(agentId)?.identity !== identity) {
+          || this.entries.get(agentId) !== entry) {
           throw new InferenceAuthError(agentId, "identity runtime changed during discovery");
         }
       };
       entry = { identity, selector: identity.config.actAs,
         cache: new ImajinCatalogCache(this.options.fetcher ?? createAgentModelsFetcher(
           this.auth, agentId, this.nodeUrl, this.modelsPath,
-        ), 60_000, Date.now, this.options.logger, assertCurrent) };
+        ), 60_000, Date.now, this.options.logger, assertCurrent, this.maxStaleMs) };
       this.entries.set(agentId, entry);
     }
     return entry.cache;
@@ -71,8 +72,10 @@ export class AgentCatalogs {
     const cache = this.options.fetcher && !this.options.agentIds
       ? this.empty : await this.forAgent(await this.signer(ctx));
     const state = await cache.get();
-    if (state.outcome === "auth-error" || state.outcome === "unconfigured") {
-      throw new ImajinDiscoveryError(state.outcome, state.error ?? "Agent catalog unavailable", state.httpStatus);
+    const failure = cache.admissionFailure();
+    if (failure && state.outcome !== "empty") {
+      throw new ImajinDiscoveryError(
+        state.outcome === "ok" ? "unreachable" : state.outcome, failure, state.httpStatus);
     }
     return state.models;
   }
@@ -83,9 +86,9 @@ export class AgentCatalogs {
 
   peekAgent(agentId: string): ImajinCatalogCache { return this.entries.get(agentId)?.cache ?? this.empty; }
 
-  invalidate(agentId: string): void {
+  invalidate(agentId: string, approvalRevoked = false): void {
     const cache = this.entries.get(agentId)?.cache;
-    cache?.invalidate();
+    cache?.invalidate(approvalRevoked);
     if (cache) void cache.refresh();
   }
 

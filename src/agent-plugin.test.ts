@@ -1212,8 +1212,8 @@ describe("identity discovery admission across entry points (#170)", () => {
     const resolve = () => Promise.all(registry.emit("before_model_resolve", {}, {
       ...ctx, modelProviderId: "anthropic", modelId: "claude-sonnet-5-5",
     }));
-    const gate = async () => {
-      const decisions = await Promise.all(registry.emit("before_agent_run", { prompt: "test", messages: [] }, ctx));
+    const gate = async (prompt = "test") => {
+      const decisions = await Promise.all(registry.emit("before_agent_run", { prompt, messages: [] }, ctx));
       return decisions.find((decision: any) => decision?.outcome === "block");
     };
     return { registry, fetcher, resolve, gate, ctx };
@@ -1248,6 +1248,53 @@ describe("identity discovery admission across entry points (#170)", () => {
     expect(await gate()).toMatchObject({
       outcome: "block", message: expect.stringContaining("connection_not_loaded"),
     });
+    await registry.stop();
+  });
+
+  it.each(entryPoints.flatMap((entryPoint) =>
+    (["timeout", 500, 502, 503, 504] as const).map((failure) => ({ entryPoint, failure }))))
+  ("$entryPoint sends with last-good discovery after $failure, then explicitly refuses at expiry", async ({ entryPoint, failure }) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { registry, fetcher, resolve, gate } = await routingFixture(entryPoint, "ok");
+    await resolve();
+    expect(await gate()).toBeUndefined();
+    const goodAt = Date.now();
+    fetcher.mockImplementation(async (url) => {
+      if (!String(url).endsWith("/infer/v1/models/usable")) return Response.json({ ok: true });
+      if (failure === "timeout") throw new DOMException("Timed out", "TimeoutError");
+      return Response.json({ error: { code: "DB_ACQUIRE_TIMEOUT" } }, { status: failure });
+    });
+    vi.setSystemTime(goodAt + 61_000);
+    await resolve();
+    expect(await gate()).toBeUndefined();
+    vi.setSystemTime(goodAt + 30 * 60_000 - 1);
+    await resolve();
+    expect(await gate()).toBeUndefined();
+    // The most recent failed fetch is still inside its 60s TTL. Expiry must
+    // use lastGoodAt, not that fetch time or a remembered run admission.
+    vi.setSystemTime(goodAt + 30 * 60_000);
+    const text = "Please retain this reply verbatim.\nSecond line.";
+    expect(await gate(text)).toMatchObject({
+      outcome: "block",
+      message: expect.stringContaining(`Unsent text (not delivered):\n${text}`),
+      reason: expect.stringContaining("transport-unavailable-stale-window-expired"),
+    });
+    await registry.stop();
+  });
+
+  it("does not let an outage erase a known approval refusal, and recovers only after success", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { registry, fetcher, gate } = await routingFixture("model.primary", "ok");
+    expect(await gate()).toBeUndefined();
+    fetcher.mockImplementation(async () => Response.json({ code: "connection_unavailable" }, { status: 403 }));
+    vi.setSystemTime(Date.now() + 61_000);
+    expect(await gate()).toMatchObject({ reason: expect.stringContaining("approval-revoked-or-refused") });
+    fetcher.mockRejectedValue(new Error("private transport detail"));
+    vi.setSystemTime(Date.now() + 61_000);
+    expect(await gate()).toMatchObject({ reason: expect.stringContaining("approval-revoked-or-refused") });
+    fetcher.mockResolvedValue(Response.json({ data: [{ id: "a", owned_by: "xai" }] }));
+    vi.setSystemTime(Date.now() + 61_000);
+    expect(await gate()).toBeUndefined();
     await registry.stop();
   });
 
@@ -1494,7 +1541,7 @@ describe("agent-signed model discovery (imajin-ai#3198)", () => {
       agents: { main: agent("main"), tenant: agent("tenant") }, modelDiscovery: { refreshIntervalMs: 0 },
     });
     await registry.start();
-    if (status === 500) expect((await registry.providers[0].catalog.run()).provider.models).toEqual([]);
+    if (status === 500) await expect(registry.providers[0].catalog.run()).rejects.toThrow("catalog-never-loaded");
     else await expect(registry.providers[0].catalog.run()).rejects.toThrow("membership_required");
     await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
     expect(request).not.toHaveBeenCalled();
