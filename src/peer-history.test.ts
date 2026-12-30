@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hydratePeerHistory, PEER_HISTORY_TIMEOUT_MS, PEER_HISTORY_UNAVAILABLE } from "./peer-history.js";
 import { peerSettings } from "./peer-boundaries.js";
-import type { ChatMessage } from "./chat.js";
+import { ChatReadError, type ChatMessage } from "./chat.js";
 
 const SELF = "did:imajin:self";
 const OWNER = "did:imajin:owner";
@@ -128,17 +128,79 @@ describe("kernel peer history", () => {
     expect(await fixture().run()).toBe("");
   });
 
+  it.each([true, false])("loads a full page within the deadline with persisted subtype=%s", async (persisted) => {
+    vi.useFakeTimers();
+    const messages = Array.from({ length: 20 }, (_, i) => ({
+      ...row(i + 1), ...(persisted ? { senderSubtype: "agent" } : {}),
+    }));
+    const f = fixture(messages);
+    f.identity.senderType.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return "agent";
+    });
+    const result = f.run();
+    await vi.advanceTimersByTimeAsync(PEER_HISTORY_TIMEOUT_MS);
+    expect(records(await result)).toHaveLength(20);
+    expect(f.identity.senderType).toHaveBeenCalledTimes(persisted ? 0 : 1);
+  });
+
+  it.each(["agent", "human", "business", "org"])("uses persisted %s subtype without an identity read", async (senderSubtype) => {
+    const f = fixture([{ ...row(1), senderSubtype }]);
+    expect(records(await f.run())[0].senderKind).toBe(senderSubtype === "agent" ? "agent" : "human");
+    expect(f.identity.senderType).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, null, "", "unknown"])("looks up missing/unknown subtype %s afresh on each wake", async (senderSubtype) => {
+    const f = fixture([{ ...row(1), senderSubtype }, { ...row(2), senderSubtype }]);
+    expect(records(await f.run()).map((record) => record.senderKind)).toEqual(["agent", "agent"]);
+    f.identity.senderType.mockResolvedValue("human");
+    expect(records(await f.run()).map((record) => record.senderKind)).toEqual(["human", "human"]);
+    expect(f.identity.senderType).toHaveBeenCalledTimes(2);
+  });
+
+  it("never applies the fromDid subtype to a delegated author", async () => {
+    const f = fixture([
+      { ...row(1, HUMAN), senderSubtype: "human", composedBy: PEER },
+      { ...row(2), senderSubtype: "agent", composedBy: HUMAN },
+      { ...row(3, OWNER), senderSubtype: "human", composedBy: SELF },
+    ]);
+    expect(records(await f.run()).map((record) => record.senderKind)).toEqual(["agent", "human", "self"]);
+    expect(f.identity.senderType.mock.calls).toEqual([[HUMAN], [PEER]]);
+  });
+
+  it.each([401, 403, 404, 500])("logs only status/kind once on HTTP %s, with bounded fallback and no retry", async (status) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const f = fixture([row(1, PEER, "private message body")]);
+    f.getMessages.mockRejectedValue(new ChatReadError("http", status));
+    expect(await f.run({ historyMaxChars: 10 })).toBe(PEER_HISTORY_UNAVAILABLE.slice(0, 10));
+    expect(warn.mock.calls).toEqual([[`[imajin-chat] peer history unavailable: kind=http status=${status}`]]);
+    expect(f.getMessages).toHaveBeenCalledOnce();
+    expect(f.identity.senderType).not.toHaveBeenCalled();
+  });
+
   it.each(["read", "classification", "malformed"])("returns only a short unavailable note on %s failure", async (failure) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const f = fixture([row(1)]);
     if (failure === "read") f.getMessages.mockRejectedValue(new Error("private response"));
     if (failure === "classification") f.identity.senderType.mockRejectedValue(new Error("private identity"));
     if (failure === "malformed") f.getMessages.mockResolvedValue({ messages: null });
     expect(await f.run()).toBe(PEER_HISTORY_UNAVAILABLE);
     expect(f.getMessages).toHaveBeenCalledOnce();
+    expect(warn.mock.calls).toEqual([[
+      `[imajin-chat] peer history unavailable: kind=${failure === "malformed" ? "invalid-response" : failure} status=none`,
+    ]]);
+  });
+
+  it("reports malformed text as invalid-response without including its contents", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const f = fixture([{ ...row(1), content: { private: "body" } } as unknown as ChatMessage]);
+    expect(await f.run()).toBe(PEER_HISTORY_UNAVAILABLE);
+    expect(warn.mock.calls).toEqual([["[imajin-chat] peer history unavailable: kind=invalid-response status=none"]]);
   });
 
   it.each(["read", "classification"])("bounds a hung %s and does not start more lookups when it eventually settles", async (stage) => {
     vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const f = fixture([row(1), row(2)]);
     let release!: () => void;
     const pending = new Promise<void>((resolve) => { release = resolve; });
@@ -154,6 +216,7 @@ describe("kernel peer history", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(f.getMessages).toHaveBeenCalledOnce();
     expect(f.identity.senderType).toHaveBeenCalledTimes(stage === "read" ? 0 : 1);
+    expect(warn.mock.calls).toEqual([["[imajin-chat] peer history unavailable: kind=timeout status=none"]]);
   });
 
   it("publishes matching bounded defaults for agent-specific configuration", async () => {

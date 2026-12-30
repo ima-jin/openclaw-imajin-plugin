@@ -644,7 +644,7 @@ describe("chat tool DM identity boundary", () => {
   it.each([OWNER, "did:imajin:org"])("uses agent headers for DM sends/reads when actAs is %s", async (actAs) => {
     const client = new ImajinClient({ nodeUrl: "https://kernel.invalid", did: AGENT, actAs });
     vi.spyOn(client, "authenticate").mockResolvedValue();
-    const fetcher = vi.fn().mockImplementation(async () => Response.json({ message: message(AGENT), messages: [] }));
+    const fetcher = vi.fn().mockImplementation(async () => Response.json({ message: message(AGENT), messages: [], hasMore: false }));
     vi.stubGlobal("fetch", fetcher);
     const chat = new ImajinChat(client, AGENT);
     const tool = createChatTool(chat);
