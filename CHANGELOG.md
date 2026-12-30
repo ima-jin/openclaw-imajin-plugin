@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Self-authored agent text sends and wake replies sign the kernel's canonical
+  payload with the selected sealed agent key, refusing unavailable signing
+  without an unsigned fallback; human, presence and delegated bodies stay unchanged (#280).
 - **Peer-session kernel history (#233).** Each admitted peer wake rebuilds bounded,
   provenance-labeled untrusted context from only its conversation, as the agent.
   Fresh/idle-reset sessions retain continuity without transcript reads; failed

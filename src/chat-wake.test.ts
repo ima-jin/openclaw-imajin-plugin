@@ -642,9 +642,12 @@ describe("chat tool DM identity boundary", () => {
   });
 
   it.each([OWNER, "did:imajin:org"])("uses agent headers for DM sends/reads when actAs is %s", async (actAs) => {
-    const client = new ImajinClient({ nodeUrl: "https://kernel.invalid", did: AGENT, actAs });
+    const publicKey = "ab".repeat(32);
+    const client = new ImajinClient({ nodeUrl: "https://kernel.invalid", did: AGENT, actAs,
+      signer: { did: AGENT, publicKey, signChallenge: async () => "cd".repeat(64) } });
     vi.spyOn(client, "authenticate").mockResolvedValue();
-    const fetcher = vi.fn().mockImplementation(async () => Response.json({ message: message(AGENT), messages: [] }));
+    const fetcher = vi.fn().mockImplementation(async (url: string) => Response.json(url.includes("/registry/")
+      ? { did: AGENT, publicKey, subtype: "agent" } : { message: message(AGENT), messages: [] }));
     vi.stubGlobal("fetch", fetcher);
     const chat = new ImajinChat(client, AGENT);
     const tool = createChatTool(chat);
@@ -652,12 +655,12 @@ describe("chat tool DM identity boundary", () => {
       await tool.execute("call", { action, to: action === "send_dm" ? OWNER : dmDid(AGENT, OWNER), text: "reply" });
     }
     await chat.getDMs(OWNER);
-    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(fetcher).toHaveBeenCalledTimes(5);
     for (const [, init] of fetcher.mock.calls) {
       expect(new Headers(init.headers).get("x-agent-did")).toBe(AGENT);
       expect(new Headers(init.headers).has("x-acting-as")).toBe(false);
     }
     await tool.execute("delegate", { action: "send", to: "did:imajin:conversation", text: "org text", onBehalfOf: actAs });
-    expect(new Headers(fetcher.mock.calls[3][1].headers).get("x-acting-as")).toBe(actAs);
+    expect(new Headers(fetcher.mock.calls[5][1].headers).get("x-acting-as")).toBe(actAs);
   });
 });
